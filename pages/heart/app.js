@@ -395,15 +395,17 @@
       ? "已关闭"
       : (d.sleep?.asleep
         ? "睡眠中"
-        : (d.mode === "shut"
-          ? "回避中"
-          : (outOfWindow
-            ? "未到时段"
-            : (!limit
-              ? "无额度"
-              : (count >= limit
-                ? "今日已满"
-                : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口"))))));
+        : (d.sleep?.chat_delayed
+          ? "陪聊未睡"
+          : (d.mode === "shut"
+            ? "回避中"
+            : (outOfWindow
+              ? "未到时段"
+              : (!limit
+                ? "无额度"
+                : (count >= limit
+                  ? "今日已满"
+                  : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口")))))));
     $("pLast").textContent = fmtAgo(last);
     $("pWaiting").textContent = d.awaiting_reply ? "是" : "否";
 
@@ -425,12 +427,14 @@
         ? (d.sleep.catch_up_nap
           ? `补睡中（${d.sleep.wake} 醒）`
           : (d.sleep.asleep
-            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.stay_up ? " · 熬夜" : "")}）`
-            : (d.sleep.all_nighter_debt
-              ? `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)}/95 补睡）`
-              : (d.sleep.all_nighter
-                ? `${d.sleep.insomnia ? "今晚失眠" : "今晚通宵"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
-                : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : (d.sleep.stay_up ? " 熬夜" : "")}`))))
+            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "")}）`
+            : (d.sleep.chat_delayed
+              ? `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`
+              : (d.sleep.all_nighter_debt
+                ? `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)}/95 补睡）`
+                : (d.sleep.all_nighter
+                  ? `${d.sleep.insomnia ? "今晚失眠" : "今晚通宵"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
+                  : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " 熬夜" : "")}`)))))
         : "关"],
       ["群友模式", cfg.group_everyone
         ? `开 主×${cfg.group_owner_scale ?? 1} 群×${cfg.group_scale ?? 0.5} 负 群${cfg.group_negative_scale ?? 0.35}/主${cfg.group_owner_negative_scale ?? 0.5}`
@@ -466,7 +470,9 @@
     } else if (d.sleep?.asleep) {
       readiness = d.sleep.catch_up_nap
         ? `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
-        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.stay_up ? "，今晚熬夜" : "")}），${d.sleep.wake} 之后才可能开口。`;
+        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : "")}），${d.sleep.wake} 之后才可能开口。`;
+    } else if (d.sleep?.chat_delayed) {
+      readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
     } else if (!proactiveOn) {
       readiness = `主动说话已关闭；你说话${p}会回，但不会主动开口。`;
     } else if (outOfWindow) {
@@ -1037,6 +1043,8 @@
         toast("今天的主动次数已经用完了，这次只跳了心跳");
       } else if (res && res.data && res.data.sleep?.asleep) {
         toast(`${p}睡着了，这次只跳了心跳`);
+      } else if (res && res.data && res.data.sleep?.chat_delayed) {
+        toast(`${p}过了入睡点还在陪聊天，这次只跳了心跳`);
       } else if (res && res.data && res.data.mode === "shut") {
         toast(`${p}在回避，主动说话被冻结，这次只跳了心跳`);
       } else if (

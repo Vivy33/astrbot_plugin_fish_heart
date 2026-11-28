@@ -192,7 +192,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.4.8"
+VERSION = "0.4.9"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -1042,6 +1042,10 @@ def _hits_explain(text: str) -> bool:
     return any(k in (text or "") for k in KW_EXPLAIN)
 # 他说要睡了
 KW_GOODNIGHT = ("晚安", "我睡了", "去睡了", "睡觉了", "先睡", "睡啦", "去睡")
+# 排除“别去睡 / 不要说晚安 / 不想去睡 / 别先睡”等劝留表达，避免把挽留误判成晚安收束
+_GOODNIGHT_NEG_RE = re.compile(
+    r"(?:别|不要|不想|不|还没|没)(?:说|道|跟我说|给我说)?(?:晚安|去睡|先睡|睡觉|睡啦)"
+)
 # 他求助：责任感被唤起
 KW_REQUEST = ("帮我", "帮忙", "怎么办", "怎么做", "教教我", "帮我看看", "看下这个")
 # 他分享东西
@@ -1069,19 +1073,44 @@ ADULT_SOFT_INVITE = (
 ADULT_WEAK_YES = (
     "嗯", "嗯嗯", "好", "好啊", "行", "可以", "可以呀", "当然", "当然可以",
 )
-# 短词“停/不要”不能裸子串匹配；“不要紧/不用/没事”先摘掉。
+# 成人层喊停匹配分层（避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭”误判成暂停）：
+# 1) ADULT_DISCOMFORT_WORDS：身体不适，最高优先级立即暂停；
+# 2) ADULT_STOP_HARD：明确叫停短语（仍按子句排除问句、撒娇波浪号、旁白转述与日常主语）；
+# 3) ADULT_STOP_MID：中等停词（额外排除挽留否定前缀与日常尾词，如“别让我停下 / 雨停下来 / 停止更新”）；
+# 4) ADULT_STOP_EXACT：高歧义短词只认整句独立使用（不含 ?/？/~/～/括号旁白，不剥离 啦/呀/嘛 等撒娇词）；
+#    彻底不再把“不要 / 不可以 / 不行 / 不想 / 退出”做裸子串匹配。
 ADULT_STOP_EXEMPT = ("不要紧", "不要客气", "不客气", "不用", "没事")
-ADULT_STOP = (
-    "不要继续", "不要了", "不要", "不可以", "不行", "不能继续",
-    "停下来", "停止", "停下", "停一下",
-    "别继续", "不想了", "不想", "今天不要", "到此为止", "退出",
+ADULT_STOP_HARD = (
+    "不要继续", "不能继续", "别继续", "到此为止",
     "快停", "赶紧停", "马上停", "立刻停", "快点停",
-    "先停一下", "我不舒服", "有点难受", "我还没准备好",
+    "先停一下", "先暂停", "暂停一下",
+    "暂停成人", "退出成人", "关掉成人", "关闭成人",
 )
-# “等等/结束”只认独立使用：等等我 / 结束语 / 结束了吗 不算喊停。
-ADULT_STOP_RE = re.compile(
-    r"(?:^|[，,。！？!?\s])(?:等等|结束)(?:$|[，,。！？!?\s])"
+ADULT_STOP_MID = ("停下来", "停下", "停一下", "停止")
+ADULT_STOP_EXACT = (
+    "停", "暂停", "不要了", "不想了", "退出", "等等", "结束",
+    "今天不要", "今天不要了", "今天不想了",
+    "真的不要", "真的不要了", "真的不想了", "真不想了",
 )
+# 保持旧常量名兼容（指向硬停短语，供外部或调试检视；不再包含裸短词）
+ADULT_STOP = ADULT_STOP_HARD
+# 挽留/正向否定前缀（“别让我停下 / 不要停下来 / 还没停”）
+_STOP_HEAD_NEG_RE = re.compile(
+    r"(?:不要|别|不想|不能|不可以|不许|不会|并不是|不是|别让(?:我|你)?|不让(?:我|你)?|还没|没)$"
+)
+# 旁白/转述/欲拒还迎前缀（“嘴上说着不要继续 / 假装喊停一下”）
+_STOP_ROLEPLAY_PREFIX_RE = re.compile(
+    r"(?:嘴上|口上|口头|表面|故意|假装|笑着|红着脸|小声|轻轻|口是心非|嘴硬)[^，,。！？!?；;\s]{0,6}(?:说|喊|叫|念|道)?"
+)
+# 日常非亲密主语/宾语（“雨停下来了 / 车快停了 / 地铁停一下 / 服务停止运行 / 心跳停止跳动”）
+_STOP_NON_INTIMATE_HEAD_RE = re.compile(
+    r"(?:雨|雪|风|车|地铁|公交|火车|电梯|机器|程序|脚本|服务|系统|网络|更新|下载|播放|音乐|歌|视频|直播|游戏|时间|心跳|呼吸|工作|项目|活动|比赛)[^，,。！？!?；;\s]{0,3}$"
+)
+_STOP_NON_INTIMATE_TAIL_RE = re.compile(
+    r"^(?:工作|运行|更新|下载|播放|服务|营业|思考|跳动|呼吸|说话|聊天|吵架)"
+)
+# 括号/引号/星号包裹的旁白或动作描写（如 *不要了*、（不要了）、“不要了”）
+_STOP_WRAPPED_RE = re.compile(r"^[\*（(\[「『“\"'].*[\*）)\]」』”\"']$")
 ADULT_ASK_RE = re.compile(
     r"想不想继续|想继续吗|可以继续吗|要继续吗|愿意吗|想要吗|可以吗|想吗"
 )
@@ -1446,6 +1475,14 @@ def new_state() -> dict:
         "last_proactive": 0.0,
         # 睡前兜底上次尝试的时间（失败节流用；成功与否都记）
         "last_guarantee_ts": 0.0,
+        # 睡前 / 固定时段兜底的本周期随机触发点（避免每天卡整点打卡）
+        "guarantee_plan": {
+            "key": "",
+            "lead_min": 0,
+            "target_min": -1,
+            "last_lead": 0,
+            "last_target": -1,
+        },
         # 上一次主动开口的原文：用来避免下次又用同一个开头（尤其是"忙不忙"）
         "last_proactive_text": "",
         # 最近几次主动开口走的话题线（0.4.1）：换着说，别句句都是「想你」
@@ -1493,6 +1530,10 @@ def new_state() -> dict:
         "sleep_insomnia": False,
         "sleep_insomnia_reason": "",
         "sleep_insomnia_checked_day": "",
+        # 陪聊延迟入睡：鱼主临近入睡或过点仍在聊时动态推迟入睡时间，停聊满时长或道晚安后结算
+        "sleep_chat_hold_day": "",
+        "sleep_chat_hold_until_ts": 0.0,
+        "sleep_chat_hold_last_ts": 0.0,
         "last_woken_ts": 0.0,
         # 今夜被吵醒次数（按作息周期自动清零）：区分鱼主与外人/群友，避免迁怒鱼主
         "woken_night": {
@@ -2826,6 +2867,76 @@ class EmotionCore(Star):
                 return True
         return False
 
+    def _is_adult_stop(self, raw: str, probe: str) -> bool:
+        """成人层明确喊停判定：只认身体不适、明确叫停短语与整句独立刹车词。
+
+        避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭 / 退出游戏”等
+        情趣感叹、局部撒娇、转述旁白与日常口语误判成暂停。
+        """
+        if any(p in raw for p in ADULT_DISCOMFORT_WORDS):
+            return True
+
+        # 1) 整句独立刹车词（必须看 raw，防“亲我，不要了”摘词后变裸词；
+        #    排除问句、波浪号撒娇、括号/星号旁白，且不剥离 啦/呀/嘛 等撒娇尾词）
+        if (
+            not re.search(r"[?？~～]", raw)
+            and not _STOP_WRAPPED_RE.match(raw)
+        ):
+            bare = raw.strip("。.！!，,；;… ")
+            if bare in ADULT_STOP_EXACT:
+                return True
+
+        # 2) 明确叫停短语（按子句排除问句、波浪号撒娇、转述旁白、否定与日常主语）
+        for p in ADULT_STOP_HARD:
+            start = 0
+            while True:
+                idx = probe.find(p, start)
+                if idx < 0:
+                    break
+                start = idx + 1
+                cs, ce = self._clause_bounds(probe, idx)
+                clause = probe[cs:ce]
+                head = probe[cs:idx]
+                if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
+                    continue
+                if re.search(r"[~～]", clause):
+                    continue
+                if _STOP_ROLEPLAY_PREFIX_RE.search(head):
+                    continue
+                if _STOP_HEAD_NEG_RE.search(head):
+                    continue
+                if _STOP_NON_INTIMATE_HEAD_RE.search(head):
+                    continue
+                return True
+
+        # 3) 中等停词（停下来/停下/停一下/停止）：额外排除日常宾语尾词
+        for p in ADULT_STOP_MID:
+            start = 0
+            while True:
+                idx = probe.find(p, start)
+                if idx < 0:
+                    break
+                start = idx + 1
+                cs, ce = self._clause_bounds(probe, idx)
+                clause = probe[cs:ce]
+                head = probe[cs:idx]
+                tail = probe[idx + len(p):ce]
+                if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
+                    continue
+                if re.search(r"[~～]", clause):
+                    continue
+                if _STOP_ROLEPLAY_PREFIX_RE.search(head):
+                    continue
+                if _STOP_HEAD_NEG_RE.search(head):
+                    continue
+                if _STOP_NON_INTIMATE_HEAD_RE.search(head):
+                    continue
+                if _STOP_NON_INTIMATE_TAIL_RE.match(tail):
+                    continue
+                return True
+
+        return False
+
     def _update_adult_consent(
         self, event: AstrMessageEvent, text: str, umo: str
     ) -> bool:
@@ -2895,11 +3006,7 @@ class EmotionCore(Star):
         )
         has_discomfort = any(p in raw for p in ADULT_DISCOMFORT_WORDS)
 
-        stop_hit = (
-            any(p in probe for p in ADULT_STOP)
-            or bool(ADULT_STOP_RE.search(probe))
-            or bool(re.search(r"(^|[，,。！？!?\s])停($|[，,。！？!?\s])", probe))
-        )
+        stop_hit = self._is_adult_stop(raw, probe)
         # 身体不适永远优先喊停；否则若同句含明确完成词（如「不要了，我到了」「停一下，完事了」），
         # 交由下面的贤者期结算（贤者期本身就会立即暂停身体层，同时正常掉欲）。
         if stop_hit and (has_discomfort or not (sage_enabled and in_adult and finish_hit)):
@@ -3282,9 +3389,10 @@ class EmotionCore(Star):
         elif (
             sleep_info.get("all_nighter_debt")
             or sleep_info.get("groggy")
+            or sleep_info.get("chat_delayed")
             or (sleep_info.get("in_base_sleep") and (sleep_info.get("stay_up") or sleep_info.get("all_nighter")))
         ):
-            # 深夜熬夜/通宵、通宵天亮后强撑或普通熬夜刚醒没睡饱：只注入轻量状态，不算吵醒也不写盘
+            # 深夜陪聊未睡/熬夜/通宵、通宵天亮后强撑或普通熬夜刚醒没睡饱：只注入轻量状态，不算吵醒也不写盘
             sleep_block = self._sleep_injection(now_dt, for_owner=False)
             if sleep_block:
                 self._attach_injection(request, sleep_block)
@@ -3398,6 +3506,11 @@ class EmotionCore(Star):
                         base["daily_vibe"].pop("disturbed", None)
                         for vk, vv in new_state()["daily_vibe"].items():
                             base["daily_vibe"].setdefault(vk, vv)
+                    if not isinstance(base.get("guarantee_plan"), dict):
+                        base["guarantee_plan"] = dict(new_state()["guarantee_plan"])
+                    else:
+                        for gk, gv in new_state()["guarantee_plan"].items():
+                            base["guarantee_plan"].setdefault(gk, gv)
                     # 旧状态只有单个 last_reward：升级后补成列表，历史那条不丢
                     if not isinstance(base.get("recent_rewards"), list):
                         base["recent_rewards"] = []
@@ -3488,8 +3601,8 @@ class EmotionCore(Star):
                     self.state["last_tick"] = now
                     self._save_state()
                     await self._maybe_proactive()
-                # 睡前兜底不跟心跳对齐：心跳 15–45 分钟一次，30 分钟的
-                # "睡前窗口"很容易整个错过，所以这里每 30 秒看一眼。
+                # 睡前/固定时段兜底不跟心跳对齐：心跳 15–45 分钟一次，
+                # 睡前窗口很容易整个错过，所以这里每 30 秒看一眼（触发分钟每周期随机固定，不整点打卡）。
                 if self._guarantee_due():
                     await self._maybe_proactive(force_guarantee=True)
             except asyncio.CancelledError:
@@ -3542,16 +3655,17 @@ class EmotionCore(Star):
         # （即使关闭主动说话且无人发消息，纯心跳也能按时初始化熬夜/通宵/次晨没睡饱状态）
         now_dt = datetime.now()
         self._sync_sleep_state(now_dt)
-        self._sleep_info(now_dt)
+        sleep_now = self._sleep_info(now_dt)
         in_debt = self._is_in_all_nighter_debt(now_dt)
         in_nap = self._is_in_catch_up_nap(now_dt)
+        in_chat_delay = bool(sleep_now.get("chat_delayed"))
         # 1) 向基线回落（依恋/亲密在 DECAY_RATE 里单独慢一档；
         #    tuning.recovery_scale 只在疲惫/压力高于基线时加速恢复，不拉快反向漂移，也不动依恋/亲密；
-        #    通宵欠觉或正在补睡期间严格不减疲惫）
+        #    通宵欠觉、正在补睡或过点陪聊未睡期间不减疲惫）
         rec_scale = self._recovery_scale()
         for k, base in BASELINE.items():
             cur = float(drives.get(k, base))
-            if k == "fatigue" and (in_debt or in_nap) and cur > base:
+            if k == "fatigue" and (in_debt or in_nap or in_chat_delay) and cur > base:
                 continue
             rate = DECAY_RATE[k]
             if k in ("fatigue", "stress") and cur > base:
@@ -3560,14 +3674,19 @@ class EmotionCore(Star):
                 drives[k] = cur + (base - cur) * rate
             else:
                 drives[k] = base + (cur - base) * (1.0 - rate) ** n
-        # 1.4) 通宵欠觉未补睡时，疲惫随时间稳步上涨，到达 95 且过最早补睡时间后自动入睡补觉
+        # 1.4) 通宵欠觉未补睡时，疲惫随时间稳步上涨，到达 95 且过最早补睡时间后自动入睡补觉；
+        #      陪聊过点超过 30 分钟时，也会轻微叠加疲惫让困意随夜深渐进
         if in_debt and not in_nap:
             f_gain = 3.0 * self._fatigue_scale() * min(n, 8)
             if f_gain > 0:
                 drives["fatigue"] = clamp(float(drives.get("fatigue", BASELINE["fatigue"])) + f_gain)
             self._maybe_start_catch_up_nap(now_dt)
             in_nap = self._is_in_catch_up_nap(now_dt)
-        # 1.5) 睡了一觉：安静够久，疲惫不该还挂在那儿（通宵欠觉或补睡中跳过此重置）
+        elif in_chat_delay and int(sleep_now.get("chat_over_minutes", 0) or 0) >= 30:
+            f_gain = 1.5 * self._fatigue_scale()
+            if f_gain > 0:
+                drives["fatigue"] = clamp(float(drives.get("fatigue", BASELINE["fatigue"])) + f_gain)
+        # 1.5) 睡了一觉：安静够久，疲惫不该还挂在那儿（通宵欠觉、补睡中或陪聊过点跳过此重置）
         last_act = max(
             float(st.get("last_user_msg", 0) or 0),
             float(st.get("last_owner_group_msg", 0) or 0),
@@ -3578,6 +3697,7 @@ class EmotionCore(Star):
         if (
             not in_debt
             and not in_nap
+            and not in_chat_delay
             and last_act
             and time.time() - last_act >= SLEEP_IDLE_HOURS * 3600
         ):
@@ -4836,14 +4956,17 @@ class EmotionCore(Star):
                 self.state["last_owner_group_msg"] = now
             else:
                 self.state["last_private_msg"] = now
-            # 作息：她睡着时被消息吵醒。半小时内只算一次，免得连发几条把她
-            # 越吵越烦；这一下不加责怪，只是困 + 有点烦。
+            # 作息：鱼主在临近入睡或陪聊过点期间继续发消息时，动态顺延入睡（不打断聊天）；
+            # 若她本来已经睡着，则按原逻辑记为被消息吵醒。
             woken = False
             woken_is_owner = (
                 (not is_group)
                 or owner_sender
                 or (not bool(self._cfg_group("enabled", False)))
             )
+            is_goodnight = self._is_goodnight_turn(text, events)
+            if woken_is_owner:
+                self._touch_chat_sleep_delay(now_dt, events, text=text)
             if self._sleep_info(now_dt).get("asleep"):
                 self._bump_woken_night(is_owner=woken_is_owner, now_ts=now, now_dt=now_dt)
                 woken = bool(self._note_woken(now))
@@ -4917,6 +5040,8 @@ class EmotionCore(Star):
             # 回避档：允许她"看见了不回"。必须放在注入之前——被无视的这一轮
             # 不能占用心境报到的名额，否则她下一条真回复会以为自己已经知道心境了。
             if self._maybe_go_silent(event, events, text, is_group):
+                if woken_is_owner:
+                    self._finish_chat_sleep_delay_goodnight(now_dt, events, text=text)
                 self._maybe_start_catch_up_nap(now_dt)
                 self._save_state()
                 return
@@ -4951,14 +5076,23 @@ class EmotionCore(Star):
             if desire_block and self._attach_injection(request, desire_block):
                 self._dbg("已注入主动的欲: %s", desire_block.replace("\n", " / "))
 
-            # 睡眠状态单独注入：它不受心境节流影响，睡着时每一轮都要让她知道
-            sleep_block = self._sleep_injection(now_dt, for_owner=woken_is_owner)
+            # 睡眠状态单独注入：它不受心境节流影响，睡着或陪聊过点时每一轮都要让她知道
+            sleep_block = self._sleep_injection(
+                now_dt, for_owner=woken_is_owner, goodnight=is_goodnight
+            )
             if sleep_block:
                 self._attach_injection(request, sleep_block)
-            # 若本轮对话（仅限鱼主）把情绪型失眠哄好了（且距起床 ≥2h），回完本句后安心睡着；
+            # 若本轮陪聊过点期间鱼主道了晚安，回完本句后安心睡着；
+            # 否则若本轮对话（仅限鱼主）把情绪型失眠哄好了（且距起床 ≥2h），回完本句后安心睡着；
             # 否则若把疲惫推到了 95+（且已过通宵起床缓冲期），回完本句后进入补睡，
             # 避免同一句里前一秒还醒着聊、后一秒就被判成「睡着被吵醒」。
-            if not (woken_is_owner and self._maybe_soothe_insomnia(now_dt, events)):
+            chat_gn_settled = bool(
+                woken_is_owner
+                and self._finish_chat_sleep_delay_goodnight(now_dt, events, text=text)
+            )
+            if not chat_gn_settled and not (
+                woken_is_owner and self._maybe_soothe_insomnia(now_dt, events)
+            ):
                 self._maybe_start_catch_up_nap(now_dt)
 
             # 鱼主主动问起相识第几天 / 生日 / 纪念日时，按需补一段轻量事实（平时 0 消耗，不受心境节流影响）
@@ -5907,11 +6041,101 @@ class EmotionCore(Star):
             return ""
         return last
 
+    def _guarantee_plan_state(self) -> dict:
+        """返回本周期/本窗口的兜底随机触发计划 dict（兼容旧 state 自动补齐）。"""
+        raw = self.state.get("guarantee_plan")
+        if not isinstance(raw, dict):
+            raw = {}
+            self.state["guarantee_plan"] = raw
+        raw.setdefault("key", "")
+        raw.setdefault("lead_min", 0)
+        raw.setdefault("target_min", -1)
+        raw.setdefault("last_lead", 0)
+        raw.setdefault("last_target", -1)
+        return raw
+
+    @staticmethod
+    def _pick_natural_minute(
+        candidates: list[int],
+        clock_min_fn,
+        prev_val: int | None = None,
+        min_sep: int = 4,
+    ) -> int:
+        """从候选分钟中挑选更自然的触发点：尽量避开整点(:00)与连续两天撞点。"""
+        if not candidates:
+            return 1
+        pool = list(candidates)
+        non_hour = [v for v in pool if clock_min_fn(v) != 0]
+        if len(non_hour) >= 4:
+            pool = non_hour
+        if prev_val is not None:
+            far = [v for v in pool if abs(v - prev_val) >= min_sep]
+            if far:
+                pool = far
+        return int(random.choice(pool))
+
+    def _guarantee_lead_for(self, key: str, lo: int, hi: int, anchor_min: int) -> int:
+        """按周期/窗口固定一次「提前多少分钟触发兜底」，重启后保持一致。"""
+        lo = max(1, int(lo))
+        hi = max(lo, int(hi))
+        plan = self._guarantee_plan_state()
+        cur_lead = int(plan.get("lead_min", 0) or 0)
+        if str(plan.get("key") or "") == key and lo <= cur_lead <= hi:
+            return cur_lead
+        prev = cur_lead if cur_lead > 0 else int(plan.get("last_lead", 0) or 0)
+        cands = list(range(lo, hi + 1))
+        lead = self._pick_natural_minute(
+            cands,
+            lambda d: (anchor_min - d) % 60,
+            prev_val=prev if prev > 0 else None,
+            min_sep=4,
+        )
+        if prev > 0:
+            plan["last_lead"] = prev
+        plan["key"] = key
+        plan["lead_min"] = lead
+        self._save_state()
+        t_min = (anchor_min - lead) % 1440
+        self._dbg(
+            "兜底随机点已定（%s）：提前 %d 分钟（约 %02d:%02d）",
+            key, lead, t_min // 60, t_min % 60,
+        )
+        return lead
+
+    def _guarantee_nosleep_target(self, today_str: str) -> int:
+        """关闭作息时的晚间自然兜底时刻（20:30–23:20 内随机，避开整点与昨日相近点）。"""
+        lo, hi = 20 * 60 + 30, 23 * 60 + 20
+        key = f"nosleep:{today_str}"
+        plan = self._guarantee_plan_state()
+        cur_target = int(plan.get("target_min", -1) if plan.get("target_min") is not None else -1)
+        if str(plan.get("key") or "") == key and lo <= cur_target <= hi:
+            return cur_target
+        prev = cur_target if cur_target >= 0 else int(
+            plan.get("last_target", -1) if plan.get("last_target") is not None else -1
+        )
+        target = self._pick_natural_minute(
+            list(range(lo, hi + 1)),
+            lambda m: m % 60,
+            prev_val=prev if prev >= 0 else None,
+            min_sep=15,
+        )
+        if prev >= 0:
+            plan["last_target"] = prev
+        plan["key"] = key
+        plan["target_min"] = target
+        self._save_state()
+        self._dbg(
+            "无作息晚间兜底点已定（%s）：约 %02d:%02d",
+            today_str, target // 60, target % 60,
+        )
+        return target
+
     def _guarantee_due(self, now: datetime | None = None) -> bool:
         """保底开口判定：支持「睡前兜底」与「固定时间段」二选一。
 
-        只回答"该不该试一次"，不判断能不能发——睡着/回避/刚聊过/目标没配
-        这些仍然由 `_maybe_proactive` 照常挡住。
+        每周期 / 每窗口在兜底区间内随机固定一个自然触发分钟（避开整点打卡
+        与连续两天撞点）；只回答"该不该试一次"，不判断能不能发——睡着/回避/
+        刚聊过/目标没配这些仍然由 `_maybe_proactive` 照常挡住。
         """
         sched = self._proactive_schedule_mode()
         if sched not in ("daily_guarantee", "fixed_window"):
@@ -5936,28 +6160,67 @@ class EmotionCore(Star):
                 and int(st.get("proactive_count", 0)) > 0
             ):
                 return False
-            # 固定时段结束前 30 分钟内（或总窗口 ≤30 分钟时进入即保底）尝试补一条
-            return win["remain_minutes"] <= 30
+            # 睡着或陪聊过点等待入睡时直接跳过，避免睡着期间白写 guarantee_plan
+            sleep_now = self._sleep_info(now)
+            if sleep_now.get("asleep") or sleep_now.get("chat_delayed"):
+                return False
+            # 固定时段结束前随机时间触发兜底（常规窗口提前 5–40 分钟，短窗口按比例缩窄）
+            span = max(1, int(win.get("span_minutes", 0) or 0))
+            remain = int(win.get("remain_minutes", 0) or 0)
+            if span >= 60:
+                lo, hi = 5, min(40, max(5, span // 2))
+            elif span >= 15:
+                lo, hi = 3, max(3, int(span * 0.7))
+            else:
+                lo, hi = 1, max(1, span - 1)
+            if remain > hi:
+                return False
+            end_c = parse_clock(str(win.get("end") or ""))
+            em = (end_c[0] * 60 + end_c[1]) if end_c else 0
+            win_key = f"fixed:{int(float(win.get('start_ts', 0.0) or 0.0))}:{span}"
+            lead = self._guarantee_lead_for(win_key, lo, hi, em)
+            return remain <= lead
         if (
             st.get("proactive_day") == today_str
             and int(st.get("proactive_count", 0)) > 0
         ):
             return False
         info = self._sleep_info(now)
-        if not info.get("enabled"):
-            # 没开作息就没有"睡前"这个点：当天第一次心跳就补
-            return True
-        if info.get("asleep"):
+        if info.get("asleep") or info.get("chat_delayed"):
             return False
-        if str(info.get("bedtime") or "") == str(info.get("wake") or ""):
-            return True
-        bedtime = parse_clock(str(info.get("bedtime") or ""))
-        if not bedtime:
-            return True
+        bedtime = (
+            parse_clock(str(info.get("bedtime") or ""))
+            if info.get("enabled")
+            else None
+        )
+        if (
+            not info.get("enabled")
+            or not bedtime
+            or str(info.get("bedtime") or "") == str(info.get("wake") or "")
+        ):
+            # 没开作息（或入睡/起床相同）时避开零点整打卡：晚间 20:30–23:20 随机时刻兜底
+            cur = now.hour * 60 + now.minute
+            if cur < 20 * 60 + 30:
+                return False
+            return cur >= self._guarantee_nosleep_target(today_str)
         cur = now.hour * 60 + now.minute
         bm = bedtime[0] * 60 + bedtime[1]
-        # 睡前 30 分钟内（跨零点也成立：00:10 睡，23:50 时差 20 分钟）
-        return (bm - cur) % 1440 <= 30
+        wake_c = parse_clock(str(info.get("wake") or ""))
+        awake_min = ((bm - (wake_c[0] * 60 + wake_c[1])) % 1440) if wake_c else 1440
+        if awake_min <= 0:
+            awake_min = 1440
+        if awake_min <= 10:
+            lo, hi = 1, max(1, awake_min - 1)
+        else:
+            hi = min(40, max(5, awake_min - 5))
+            lo = min(5, hi)
+        # 睡前随机窗口（常规为睡前 5–40 分钟，跨零点同样成立；避开整点打卡）
+        remain = (bm - cur) % 1440
+        if remain > hi:
+            return False
+        plan_key = f"daily:{today_str}:{bm}"
+        lead = self._guarantee_lead_for(plan_key, lo, hi, bm)
+        return remain <= lead
 
     async def _maybe_proactive(
         self, catch_up: bool = False, force_guarantee: bool = False
@@ -5981,9 +6244,10 @@ class EmotionCore(Star):
             # 回避状态是硬约束：补发也不破例，否则重启会让她在封闭状态下开口
             self._dbg("状态=回避，暂停主动说话")
             return
-        # 作息：睡着时绝不主动开口（哪怕在补发）
-        if self._sleep_info(datetime.now()).get("asleep"):
-            self._dbg("她睡着了，暂停主动说话")
+        # 作息：睡着或陪聊过点等待入睡时绝不主动开口（哪怕在补发）
+        sleep_now = self._sleep_info(datetime.now())
+        if sleep_now.get("asleep") or sleep_now.get("chat_delayed"):
+            self._dbg("她睡着了或正陪聊过点等待入睡，暂停主动说话")
             return
         # 固定时间段模式：窗口外硬禁止主动开口（含开机补发），避免白天上学/上班无人回复加反刍
         win = self._fixed_window_info(datetime.now())
@@ -7398,6 +7662,9 @@ class EmotionCore(Star):
         base_day = self._base_logical_day(dt)
         if not self._cfg("sleep.enabled", True):
             return base_day
+        # 若有已到期（或已跨入距起床 <2h）的陪聊顺延，先结算再判归属逻辑日，
+        # 避免顺延起床 / 通宵在尚未跑心跳时漏延逻辑日。
+        self._settle_expired_chat_hold(dt)
         st = self.state
         dt_ts = dt.timestamp()
         # 1) 顺延起床尚未醒来：仍归属昨夜那一轮
@@ -7669,11 +7936,275 @@ class EmotionCore(Star):
         end_ts = nap_until if nap_until > 0 else an_max
         return end_ts > an_start and an_start <= dt_ts < end_ts
 
+    @staticmethod
+    def _is_goodnight_turn(
+        text: str = "", events: list[str] | None = None
+    ) -> bool:
+        """判断本轮是否为晚安收束（兼容「抱抱，晚安」「乖，早点睡晚安」等复合句）。"""
+        ev_set = set(events or ())
+        if "goodnight" in ev_set:
+            return True
+        if not text or any(ev in NEGATIVE_EVENTS for ev in ev_set):
+            return False
+        cleaned = _GOODNIGHT_NEG_RE.sub("", text)
+        return any(k in cleaned for k in KW_GOODNIGHT)
+
+    def _effective_chat_hold_until(self) -> float:
+        """返回陪聊延迟入睡的有效截止时间戳（热改缩小 chat_delay_minutes 时立即生效）。"""
+        st = self.state
+        hold_until = float(st.get("sleep_chat_hold_until_ts", 0.0) or 0.0)
+        if hold_until <= 0:
+            return 0.0
+        delay_min = self._chat_delay_minutes()
+        if delay_min <= 0:
+            return 0.0
+        last_ts = float(st.get("sleep_chat_hold_last_ts", 0.0) or 0.0)
+        if last_ts > 0:
+            return min(hold_until, last_ts + delay_min * 60)
+        return hold_until
+
+    def _chat_delay_minutes(self) -> int:
+        try:
+            v = int(float(self._cfg("sleep.chat_delay_minutes", 20)))
+        except (TypeError, ValueError):
+            v = 20
+        return max(0, min(120, v))
+
+    def _clear_chat_hold(self) -> None:
+        st = self.state
+        st["sleep_chat_hold_day"] = ""
+        st["sleep_chat_hold_until_ts"] = 0.0
+        st["sleep_chat_hold_last_ts"] = 0.0
+
+    def _clear_oversleep_state(self) -> None:
+        st = self.state
+        st["sleep_oversleep_day"] = ""
+        st["sleep_oversleep_start_ts"] = 0.0
+        st["sleep_oversleep_until_ts"] = 0.0
+
+    def _settle_chat_hold_at(
+        self, sleep_at_ts: float, plan_day: str, b0: int, w: int
+    ) -> None:
+        """将陪聊顺延在 `sleep_at_ts` 时刻结算入睡，并自动衔接普通熬夜 / 顺延起床 / 通宵。"""
+        st = self.state
+        self._clear_chat_hold()
+        sleep_len = (w - b0) % 1440
+        if not plan_day or sleep_len <= 0:
+            return
+        try:
+            bed_dt, _ = self._cycle_window_dts(plan_day, b0, w)
+        except ValueError:
+            return
+        bed_ts = bed_dt.timestamp()
+        if st.get("sleep_day") == plan_day and bool(st.get("sleep_all_nighter")):
+            return
+        old_shift = (
+            int(st.get("sleep_stay_up_minutes", 0) or 0)
+            if st.get("sleep_day") == plan_day and bool(st.get("sleep_stay_up"))
+            else 0
+        )
+        old_wake_shift = (
+            int(st.get("sleep_wake_shift_minutes", 0) or 0)
+            if st.get("sleep_day") == plan_day and bool(st.get("sleep_stay_up"))
+            else 0
+        )
+        planned_bed_ts = bed_ts + old_shift * 60
+        if sleep_at_ts <= planned_bed_ts:
+            return
+        shift_min = max(old_shift, int((sleep_at_ts - bed_ts) // 60))
+        rem_min = sleep_len - shift_min
+        st["sleep_day"] = plan_day
+        if rem_min < 120:
+            # 陪聊到距正常起床不足 2 小时 → 衔接通宵欠觉管线
+            self._clear_oversleep_state()
+            st["sleep_stay_up"] = True
+            st["sleep_all_nighter"] = True
+            st["sleep_stay_up_minutes"] = 0
+            st["sleep_wake_shift_minutes"] = 0
+            st["sleep_insomnia"] = False
+            st["sleep_insomnia_reason"] = ""
+            self._init_stay_up_windows(plan_day, b0, w, 0, 0, True)
+            self._dbg("陪聊过晚（距起床不足 2h），自动转为通宵欠觉")
+            return
+        if shift_min <= 0:
+            return
+        wake_shift = old_wake_shift
+        if rem_min < 240:
+            # 陪聊到距正常起床 2–4 小时 → 衔接顺延起床（补足 5–7h 睡眠，不早于原顺延点）
+            max_extra = max(30, min(300, 1440 - sleep_len - 120))
+            target_lo = min(max(rem_min + 30, 300), rem_min + max_extra)
+            target_hi = min(max(target_lo, min(sleep_len, 420)), rem_min + max_extra)
+            lo_step = max(1, int(round((target_lo - rem_min) / 5.0)))
+            hi_step = max(lo_step, int(round((target_hi - rem_min) / 5.0)))
+            rolled_ws = random.randint(lo_step, hi_step) * 5
+            wake_shift = min(max_extra, max(old_wake_shift, rolled_ws))
+        st["sleep_stay_up"] = True
+        st["sleep_all_nighter"] = False
+        st["sleep_stay_up_minutes"] = shift_min
+        st["sleep_wake_shift_minutes"] = wake_shift
+        if wake_shift > 0:
+            self._init_stay_up_windows(plan_day, b0, w, shift_min, wake_shift, False)
+        self._dbg(
+            "陪聊延迟入睡结算：推迟 %d 分，顺延起床 %d 分",
+            shift_min, wake_shift,
+        )
+
+    def _settle_expired_chat_hold(self, now: datetime | None = None) -> None:
+        """若陪聊延迟入睡已到期、已跨过距起床不足 2h 阈值、或功能被关闭，则立即结算。"""
+        st = self.state
+        raw_hold_until = float(st.get("sleep_chat_hold_until_ts", 0.0) or 0.0)
+        if raw_hold_until <= 0:
+            return
+        if not self._cfg("sleep.enabled", True) or self._chat_delay_minutes() <= 0:
+            self._clear_chat_hold()
+            return
+        hold_until = self._effective_chat_hold_until()
+        if hold_until <= 0:
+            self._clear_chat_hold()
+            return
+        bedtime = parse_clock(str(self._cfg("sleep.bedtime", "23:30")))
+        wake = parse_clock(str(self._cfg("sleep.wake", "07:30")))
+        hold_day = str(st.get("sleep_chat_hold_day") or "")
+        if not bedtime or not wake or not hold_day:
+            self._clear_chat_hold()
+            return
+        b0 = bedtime[0] * 60 + bedtime[1]
+        w = wake[0] * 60 + wake[1]
+        sleep_len = (w - b0) % 1440
+        if sleep_len <= 0:
+            self._clear_chat_hold()
+            return
+        dt = now or datetime.now()
+        dt_ts = dt.timestamp()
+        try:
+            bed_dt, wake_dt = self._cycle_window_dts(hold_day, b0, w)
+        except ValueError:
+            self._clear_chat_hold()
+            return
+        all_nighter_ts = (wake_dt - timedelta(minutes=120)).timestamp()
+        if dt_ts >= hold_until:
+            self._settle_chat_hold_at(hold_until, hold_day, b0, w)
+        elif sleep_len >= 120 and dt_ts >= all_nighter_ts and hold_until > all_nighter_ts:
+            self._settle_chat_hold_at(dt_ts, hold_day, b0, w)
+        elif sleep_len < 120 and dt_ts >= bed_dt.timestamp():
+            self._settle_chat_hold_at(dt_ts, hold_day, b0, w)
+
+    def _touch_chat_sleep_delay(
+        self,
+        now: datetime | None = None,
+        events: list[str] | None = None,
+        text: str = "",
+    ) -> bool:
+        """鱼主聊天时动态维护陪聊延迟入睡窗口（在判定吵醒与睡眠注入之前调用）。"""
+        delay_min = self._chat_delay_minutes()
+        if delay_min <= 0 or not self._cfg("sleep.enabled", True):
+            return False
+        dt = now or datetime.now()
+        info = self._sleep_info(dt)
+        if (
+            not info.get("enabled")
+            or info.get("asleep")
+            or info.get("all_nighter")
+            or info.get("catch_up_nap")
+        ):
+            return False
+        bedtime = parse_clock(str(self._cfg("sleep.bedtime", "23:30")))
+        wake = parse_clock(str(self._cfg("sleep.wake", "07:30")))
+        if not bedtime or not wake:
+            return False
+        b0 = bedtime[0] * 60 + bedtime[1]
+        w = wake[0] * 60 + wake[1]
+        sleep_len = (w - b0) % 1440
+        if sleep_len <= 0:
+            return False
+        plan_day = self._logical_day(dt)
+        bed_dt, wake_dt = self._cycle_window_dts(plan_day, b0, w)
+        st = self.state
+        shift = (
+            int(st.get("sleep_stay_up_minutes", 0) or 0)
+            if st.get("sleep_day") == plan_day and bool(st.get("sleep_stay_up"))
+            else 0
+        )
+        planned_bed_ts = (bed_dt + timedelta(minutes=shift)).timestamp()
+        dt_ts = dt.timestamp()
+
+        if self._is_goodnight_turn(text, events):
+            if dt_ts < planned_bed_ts:
+                # 还没到计划入睡点鱼主就道了晚安：撤销已挂起的顺延，到点正常睡
+                if float(st.get("sleep_chat_hold_until_ts", 0.0) or 0.0) > 0:
+                    self._clear_chat_hold()
+            # 已过计划入睡点时保持清醒回完这句晚安，延后由 _finish_chat_sleep_delay_goodnight 结算
+            return False
+
+        if sleep_len < 120 or (wake_dt.timestamp() - dt_ts) < 120 * 60:
+            return False
+
+        new_until = dt_ts + delay_min * 60
+        already_holding = (
+            str(st.get("sleep_chat_hold_day") or "") == plan_day
+            and self._effective_chat_hold_until() > dt_ts
+        )
+        pre_bed_window = max(30, delay_min) * 60
+        in_pre_bed = (planned_bed_ts - pre_bed_window) <= dt_ts < planned_bed_ts
+        if (already_holding or in_pre_bed) and new_until > planned_bed_ts:
+            st["sleep_chat_hold_day"] = plan_day
+            st["sleep_chat_hold_until_ts"] = new_until
+            st["sleep_chat_hold_last_ts"] = dt_ts
+            return True
+        return False
+
+    def _finish_chat_sleep_delay_goodnight(
+        self,
+        now: datetime | None = None,
+        events: list[str] | None = None,
+        text: str = "",
+    ) -> bool:
+        """陪聊过点期间鱼主道了「晚安」：回完本句后立即结算入睡。"""
+        if not self._is_goodnight_turn(text, events):
+            return False
+        st = self.state
+        hold_day = str(st.get("sleep_chat_hold_day") or "")
+        hold_until = self._effective_chat_hold_until()
+        if not hold_day or hold_until <= 0:
+            return False
+        bedtime = parse_clock(str(self._cfg("sleep.bedtime", "23:30")))
+        wake = parse_clock(str(self._cfg("sleep.wake", "07:30")))
+        if not bedtime or not wake:
+            self._clear_chat_hold()
+            return False
+        b0 = bedtime[0] * 60 + bedtime[1]
+        w = wake[0] * 60 + wake[1]
+        sleep_len = (w - b0) % 1440
+        if sleep_len <= 0:
+            self._clear_chat_hold()
+            return False
+        dt = now or datetime.now()
+        dt_ts = dt.timestamp()
+        try:
+            bed_dt, _ = self._cycle_window_dts(hold_day, b0, w)
+        except ValueError:
+            self._clear_chat_hold()
+            return False
+        shift = (
+            int(st.get("sleep_stay_up_minutes", 0) or 0)
+            if st.get("sleep_day") == hold_day and bool(st.get("sleep_stay_up"))
+            else 0
+        )
+        planned_bed_ts = (bed_dt + timedelta(minutes=shift)).timestamp()
+        if dt_ts < planned_bed_ts:
+            self._clear_chat_hold()
+            return False
+        self._settle_chat_hold_at(dt_ts, hold_day, b0, w)
+        return True
+
     def _sync_sleep_state(self, now: datetime | None = None) -> None:
-        """结算作息状态转换：拖到次晚自动入睡、补睡醒来恢复疲惫、清理过期窗口。"""
+        """结算作息状态转换：陪聊顺延到期、拖到次晚自动入睡、补睡醒来恢复疲惫、清理过期窗口。"""
         st = self.state
         dt = now or datetime.now()
         dt_ts = dt.timestamp()
+
+        # 0) 陪聊延迟入睡到期或跨入距起床 <2h 阈值：优先结算，避免阻塞后续状态推进
+        self._settle_expired_chat_hold(dt)
 
         # 1) 补睡醒来：清除通宵欠觉，疲惫恢复至 30 并记一笔「补睡」
         nap_until = float(st.get("sleep_nap_until_ts", 0.0) or 0.0)
@@ -7716,9 +8247,7 @@ class EmotionCore(Star):
         # 3) 清理已结束的顺延起床 / 刚醒没睡饱标记
         os_until = float(st.get("sleep_oversleep_until_ts", 0.0) or 0.0)
         if os_until > 0 and dt_ts >= os_until:
-            st["sleep_oversleep_day"] = ""
-            st["sleep_oversleep_start_ts"] = 0.0
-            st["sleep_oversleep_until_ts"] = 0.0
+            self._clear_oversleep_state()
         gr_until = float(st.get("sleep_groggy_until_ts", 0.0) or 0.0)
         if gr_until > 0 and dt_ts >= gr_until:
             st["sleep_groggy_start_ts"] = 0.0
@@ -7780,6 +8309,9 @@ class EmotionCore(Star):
             "insomnia": False,
             "insomnia_reason": "",
             "catch_up_nap": False,
+            "chat_delayed": False,
+            "chat_hold_until": "",
+            "chat_over_minutes": 0,
             "in_base_sleep": False,
             "wake_ts": 0.0,
         }
@@ -7825,6 +8357,9 @@ class EmotionCore(Star):
                 "insomnia": bool(st.get("sleep_insomnia")),
                 "insomnia_reason": str(st.get("sleep_insomnia_reason") or ""),
                 "catch_up_nap": True,
+                "chat_delayed": False,
+                "chat_hold_until": "",
+                "chat_over_minutes": 0,
                 "in_base_sleep": in_base_sleep,
                 "wake_ts": nap_until_ts,
             }
@@ -7844,15 +8379,16 @@ class EmotionCore(Star):
             ):
                 try:
                     prev_shift = int(st.get("sleep_stay_up_minutes", 0) or 0)
-                    _, prev_wake_dt = self._cycle_window_dts(prev_day, b0, w)
-                    gr_start = prev_wake_dt.timestamp()
-                    gr_until = (prev_wake_dt + timedelta(hours=2)).timestamp()
-                    if gr_start <= now_ts < gr_until:
-                        pb = (b0 + prev_shift) % 1440
-                        st["sleep_groggy_start_ts"] = gr_start
-                        st["sleep_groggy_until_ts"] = gr_until
-                        st["sleep_groggy_bedtime"] = f"{pb // 60:02d}:{pb % 60:02d}"
-                        st["sleep_groggy_wake"] = base_wake_str
+                    if prev_shift >= 30:
+                        _, prev_wake_dt = self._cycle_window_dts(prev_day, b0, w)
+                        gr_start = prev_wake_dt.timestamp()
+                        gr_until = (prev_wake_dt + timedelta(hours=2)).timestamp()
+                        if gr_start <= now_ts < gr_until:
+                            pb = (b0 + prev_shift) % 1440
+                            st["sleep_groggy_start_ts"] = gr_start
+                            st["sleep_groggy_until_ts"] = gr_until
+                            st["sleep_groggy_bedtime"] = f"{pb // 60:02d}:{pb % 60:02d}"
+                            st["sleep_groggy_wake"] = base_wake_str
                 except Exception:
                     pass
 
@@ -7895,14 +8431,25 @@ class EmotionCore(Star):
             st["sleep_wake_shift_minutes"] = 0
             self._init_stay_up_windows(plan_day, b0, w, 0, 0, True)
 
+        hold_day = str(st.get("sleep_chat_hold_day") or "")
+        hold_until_ts = self._effective_chat_hold_until()
+        chat_hold_active = (
+            sleep_len > 0
+            and not all_nighter
+            and self._chat_delay_minutes() > 0
+            and hold_day == plan_day
+            and hold_until_ts > now_ts
+        )
+
         # 特殊条件触发「失眠」并入通宵：
         # 本来要按点睡、已跨过平时入睡点、本周期尚未判过、且存在合理情绪/生理诱因时才判一次；
-        # stay_up_chance=0（严格按点睡）或日常平静无诱因时绝不触发。
+        # stay_up_chance=0（不随机熬夜/失眠）、正处于陪聊顺延中、或日常平静无诱因时绝不触发。
         if (
             sleep_len > 0
             and chance > 0
             and not stay_up
             and not all_nighter
+            and not (chat_hold_active and hold_until_ts > bed_dt.timestamp())
             and in_base_sleep
             and (wake_dt.timestamp() - now_ts) >= 2 * 3600
             and str(st.get("sleep_insomnia_checked_day") or "") != plan_day
@@ -7933,6 +8480,9 @@ class EmotionCore(Star):
         )
 
         # 用绝对时间戳区间判断本周期是否睡着，避免顺延起床把次日早上的时钟段误判到当天早上
+        chat_delayed = False
+        chat_hold_until = ""
+        chat_over_minutes = 0
         if all_nighter:
             b = b0
             w_eff = w
@@ -7950,7 +8500,13 @@ class EmotionCore(Star):
                 wake_shift = 0
             actual_bed_ts = (bed_dt + timedelta(minutes=shift)).timestamp()
             actual_wake_ts = (wake_dt + timedelta(minutes=wake_shift)).timestamp()
-            asleep = sleep_len > 0 and (actual_bed_ts <= now_ts < actual_wake_ts)
+            if chat_hold_active and hold_until_ts > actual_bed_ts and actual_bed_ts <= now_ts < actual_wake_ts:
+                asleep = False
+                chat_delayed = True
+                chat_hold_until = f"{datetime.fromtimestamp(hold_until_ts):%H:%M}"
+                chat_over_minutes = max(0, int((now_ts - bed_dt.timestamp()) // 60))
+            else:
+                asleep = sleep_len > 0 and (actual_bed_ts <= now_ts < actual_wake_ts)
 
         if actual_wake_ts <= now_ts:
             next_wake_dt = now.replace(hour=w_eff // 60, minute=w_eff % 60, second=0, microsecond=0)
@@ -7975,6 +8531,9 @@ class EmotionCore(Star):
             "insomnia": insomnia,
             "insomnia_reason": insomnia_reason,
             "catch_up_nap": False,
+            "chat_delayed": chat_delayed,
+            "chat_hold_until": chat_hold_until,
+            "chat_over_minutes": chat_over_minutes,
             "in_base_sleep": in_base_sleep,
             "wake_ts": wake_ts,
         }
@@ -8151,13 +8710,21 @@ class EmotionCore(Star):
         return wn
 
     def _sleep_injection(
-        self, now: datetime | None = None, for_owner: bool = True
+        self,
+        now: datetime | None = None,
+        for_owner: bool = True,
+        goodnight: bool = False,
     ) -> str:
-        raw = self._sleep_injection_raw(now=now, for_owner=for_owner)
+        raw = self._sleep_injection_raw(
+            now=now, for_owner=for_owner, goodnight=goodnight
+        )
         return self._adapt_prompt(raw) if raw else ""
 
     def _sleep_injection_raw(
-        self, now: datetime | None = None, for_owner: bool = True
+        self,
+        now: datetime | None = None,
+        for_owner: bool = True,
+        goodnight: bool = False,
     ) -> str:
         """她睡着时被消息吵醒，按九维与今晚吵醒次数给她一段状态说明。
 
@@ -8208,6 +8775,52 @@ class EmotionCore(Star):
                     "## 你昨晚熬夜没睡饱（刚醒不久）\n"
                     "昨晚熬夜睡太晚，今天刚起床还没睡够，带着点没睡饱的困倦和小起床气，回复简短一点、别太精神。"
                 )
+            # 2.5) 过了入睡点但还在陪鱼主聊天（未睡着、不算吵醒，困意随过点时长渐进）
+            if info.get("chat_delayed"):
+                over_min = int(info.get("chat_over_minutes", 0) or 0)
+                oh, om = divmod(max(0, over_min), 60)
+                over_str = (
+                    f"{oh} 小时 {om} 分" if (oh and om)
+                    else (f"{oh} 小时" if oh else f"{om} 分钟")
+                )
+                if not for_owner:
+                    if over_min < 30:
+                        return (
+                            "## 刚过睡觉点，还没睡\n"
+                            f"现在是 {now:%H:%M}，刚过平时 {info['base_bedtime']} 的睡觉点，你还没去睡，正常聊几句就行，别太精神。"
+                        )
+                    return (
+                        "## 夜深了，还没睡（有点困）\n"
+                        f"现在是 {now:%H:%M}，已经过了平时 {info['base_bedtime']} 的睡觉点，你这会儿还没睡、渐渐有些困倦了，回复简短懒散一点。"
+                    )
+                if goodnight:
+                    return (
+                        "## 陪他聊过点了，准备去睡\n"
+                        f"现在是 {now:%H:%M}，过了平时 {info['base_bedtime']} 的睡觉点一直在陪他聊天，现在他说晚安了，"
+                        "你也顺势温柔地跟他道完晚安就准备去睡（带点困意和安心感，不要说被吵醒）。"
+                    )
+                if over_min >= 90 or fatigue >= 75:
+                    span_txt = over_str if over_min > 0 else "挺久"
+                    return (
+                        "## 很晚了，撑着困意陪他聊\n"
+                        f"现在是 {now:%H:%M}，已经比平时 {info['base_bedtime']} 的睡觉点晚了 {span_txt}，你一直陪他聊到现在还没睡。\n"
+                        f"现在明显很困了（疲惫 {fatigue}），回复可以短一点、慢一点、带点迷糊和撒娇式的倦意，"
+                        "可以顺嘴哄他或轻轻催他早点一起去睡，但不要怪他吵醒你。"
+                    )
+                if over_min >= 30:
+                    return (
+                        "## 夜深了，还在陪他聊天（开始有点困）\n"
+                        f"现在是 {now:%H:%M}，已经过平时 {info['base_bedtime']} 的睡觉点 {over_str} 了，因为还在陪他聊着所以一直没睡。\n"
+                        "开始有点犯困发懒了，可以自然带点打哈欠或轻轻念叨一句“好晚了”的困意，语气仍是软的、愿意陪着聊，不是被吵醒也不是生气。"
+                    )
+                lines = [
+                    "## 过了点，还在陪他聊天",
+                    f"现在是 {now:%H:%M}，刚过平时 {info['base_bedtime']} 的睡觉点，因为还在和他聊着天所以没急着去睡。",
+                    "自然接着聊就行，完全不需要嫌吵或赶人；精力还行，只是隐约知道已经到平时该睡的点了。",
+                ]
+                if fatigue >= 60:
+                    lines.append(f"今天本来就有点累了（疲惫 {fatigue}），语气可以带点慵懒软意。")
+                return "\n".join(lines)
             # 3) 深夜还没睡（区分有诱因的「失眠」与无诱因的「不知不觉熬夜」），白天返回空串（0 消耗）
             if not info.get("in_base_sleep"):
                 return ""
@@ -8321,7 +8934,7 @@ class EmotionCore(Star):
                 f"现在是 {now:%H:%M}，你 {info['bedtime']} 就睡了，"
                 f"离 {info['wake']} 起床还有 {left}。",
             ]
-            if info.get("stay_up"):
+            if info.get("stay_up") and int(info.get("stay_up_minutes", 0) or 0) >= 30:
                 lines.append(f"你今晚熬夜到 {info['bedtime']} 才睡，本来就睡得晚，现在更困。")
         if fatigue >= 70:
             lines.append(
@@ -9462,6 +10075,10 @@ class EmotionCore(Star):
                 "insomnia": bool(sleep.get("insomnia")),
                 "insomnia_reason": str(sleep.get("insomnia_reason") or ""),
                 "catch_up_nap": bool(sleep.get("catch_up_nap")),
+                "chat_delayed": bool(sleep.get("chat_delayed")),
+                "chat_hold_until": str(sleep.get("chat_hold_until") or ""),
+                "chat_over_minutes": int(sleep.get("chat_over_minutes") or 0),
+                "chat_delay_minutes": self._chat_delay_minutes(),
                 "wake_ts": float(sleep.get("wake_ts") or 0.0),
             },
             "recent_rewards": fresh_rewards,
@@ -10096,6 +10713,11 @@ class EmotionCore(Star):
             lines.append("")
             lines.append(f"上次主动说话：{datetime.fromtimestamp(last_p):%m-%d %H:%M}"
                          f"（今日 {p_cnt} 次）")
+        sleep_st = self._sleep_info()
+        if sleep_st.get("chat_delayed"):
+            lines.append(
+                f"作息：陪聊未睡（停聊后预计 {sleep_st.get('chat_hold_until') or sleep_st.get('bedtime')} 睡）"
+            )
         sd_snap = self._special_days_snapshot()
         if sd_snap.get("has_any"):
             sd_bits = []
