@@ -438,6 +438,18 @@ async def fish_heart_remember(self, umo: str, text: str, ts: float | None = None
 说明：`memory_candidates` 是召回池大小，`memory_max_entries` 是最终进 prompt 的条数，两者独立；
 先按 `memory_min_score` 过滤，再按分数选 top N，并按 2000 字预算排版。
 
+#### 日志与排障
+
+记忆桥接沿用插件自己的 logger，不新增配置键，也不单独写文件：
+
+| 级别 | 内容 | 何时出现 |
+|---|---|---|
+| debug（debug: true 时） | 查询词条数/字数/截断条数/跳过噪声；候选条数、分数区间、过门槛条数；降级原因 | 每次召回 |
+| warning（每类一次） | 白名单插件没有实现协议；适配层召回/写回失败 | 首次失败 |
+| info | LM 访问控制拒绝该会话，主动消息跳过注入/写回 | 被拒时 |
+
+默认 debug: false 只留 warning/info，不会刷屏；排查时打开插件总开关 debug 即可看到查询词与候选分数。
+
 #### 接入其它记忆插件（最小契约）
 
 适配层只认一个字段：**正文**。把召回结果里的叙事文本映射到 `text` 就能注入，其余都可选：
