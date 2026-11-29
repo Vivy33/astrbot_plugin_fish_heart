@@ -78,6 +78,21 @@ _DONE_SIGNAL_RE = re.compile(
 _EXPLICIT_DONE_RE = re.compile(
     r"(?:答应你的.{0,6}兑现|小约定.{0,6}兑现|说好的.{0,6}兑现|约定兑现|说到做到)"
 )
+# 明确推脱 / 忘记 / 取消已记下的小约定（不含“还没买”这种正常进度汇报）
+_DEFER_SIGNAL_RE = re.compile(
+    r"(?:下次再|明天再|改天再|以后再|过两天再|下周再|往后推|推迟|延后|"
+    r"忘买了|忘了买|忘记买|完全忘了|给忘了|忘掉了|"
+    r"算了吧|算了不|不买了|不去了|不看了|不吃了|不做了|"
+    r"去不了|买不到|看不了|做不到|鸽了|放鸽子|食言)"
+)
+# 明确表示「不会推脱 / 没忘 / 只是差点忘了」的说法：先抹掉再判推脱，
+# 防「绝不放鸽子」「不会食言」「我差点忘了买草莓蛋糕，还好刚买回来」被误判成推脱。
+_DEFER_EXEMPT_RE = re.compile(
+    r"(?:绝不放鸽子|不会放鸽子|不放鸽子|绝不鸽|不会鸽|不鸽|"
+    r"绝不食言|不会食言|不食言|没有忘|没忘|不会忘|"
+    r"不会推迟|不推迟|不会延后|不延后|"
+    r"差点(?:忘了买|忘记买|忘买了|给忘了|忘掉了|忘了|忘记))"
+)
 
 
 def _clean_body(raw: str) -> str:
@@ -204,6 +219,44 @@ def is_similar_promise(a: str, b: str) -> bool:
     return (len(inter) / min(len(ka), len(kb))) >= 0.5
 
 
+def prune_promises_with_expired(
+    rows: list[Any] | None,
+    *,
+    now_ts: float | None = None,
+    expire_days: int = 14,
+    max_active: int = 3,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """清理过期或坏格式的约定，同时返回 `(有效列表, 本次刚过期的列表)`。"""
+    now = float(now_ts if now_ts is not None else time.time())
+    ttl = max(1, int(expire_days or 14)) * 86400.0
+    cap = max(1, min(10, int(max_active or 3)))
+    clean: list[dict[str, Any]] = []
+    expired: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        text = str(row.get("text") or "").strip()
+        ts = float(row.get("ts", 0.0) or 0.0)
+        if not text or ts <= 0:
+            continue
+        kws = row.get("kws")
+        if not isinstance(kws, list) or not kws:
+            kws = extract_keywords(text)
+        item = {
+            "text": text[:30],
+            "ts": ts,
+            "src": str(row.get("src") or "auto"),
+            "kws": [str(k) for k in kws if str(k)][:8],
+        }
+        if now - ts > ttl:
+            expired.append(item)
+            continue
+        clean.append(item)
+    clean.sort(key=lambda r: float(r["ts"]))
+    expired.sort(key=lambda r: float(r["ts"]))
+    return clean[-cap:], expired
+
+
 def prune_promises(
     rows: list[Any] | None,
     *,
@@ -212,32 +265,39 @@ def prune_promises(
     max_active: int = 3,
 ) -> list[dict[str, Any]]:
     """清掉已过期或坏格式的约定，并截断到上限（保留最新的）。"""
-    now = float(now_ts if now_ts is not None else time.time())
-    ttl = max(1, int(expire_days or 14)) * 86400.0
-    cap = max(1, min(10, int(max_active or 3)))
-    clean: list[dict[str, Any]] = []
-    for row in rows or []:
-        if not isinstance(row, dict):
+    active, _ = prune_promises_with_expired(
+        rows, now_ts=now_ts, expire_days=expire_days, max_active=max_active
+    )
+    return active
+
+
+def match_deferred_promise(
+    text: str,
+    rows: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """判断鱼主这句话是不是在明确推脱、遗忘或取消某条活跃的小约定。
+
+    按分句判定：非问句、非第三方转述，且同一子句内同时含推脱/取消词与对应约定核心实词。
+    """
+    s = str(text or "").strip()
+    active = [r for r in (rows or []) if isinstance(r, dict) and str(r.get("text") or "").strip()]
+    if not s or not active:
+        return None
+    for clause in _split_clauses(s):
+        if _QUESTION_RE.search(clause) or _REPORT_RE.search(clause):
             continue
-        text = str(row.get("text") or "").strip()
-        ts = float(row.get("ts", 0.0) or 0.0)
-        if not text or ts <= 0:
+        if _DONE_SIGNAL_RE.search(clause):
             continue
-        if now - ts > ttl:
+        probe = _DEFER_EXEMPT_RE.sub(lambda m: "□" * len(m.group(0)), clause)
+        if not _DEFER_SIGNAL_RE.search(probe):
             continue
-        kws = row.get("kws")
-        if not isinstance(kws, list) or not kws:
-            kws = extract_keywords(text)
-        clean.append(
-            {
-                "text": text[:30],
-                "ts": ts,
-                "src": str(row.get("src") or "auto"),
-                "kws": [str(k) for k in kws if str(k)][:8],
-            }
-        )
-    clean.sort(key=lambda r: float(r["ts"]))
-    return clean[-cap:]
+        low = clause.lower()
+        for row in active:
+            kws = row.get("kws") or extract_keywords(str(row.get("text") or ""))
+            for kw in kws:
+                if len(kw) >= 2 and kw.lower() in low:
+                    return row
+    return None
 
 
 def match_completed_promise(

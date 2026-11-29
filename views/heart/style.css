@@ -442,25 +442,27 @@ body::before {
 .legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .legend i { width: 6px; height: 6px; border-radius: 50%; background: var(--mode); opacity: 0.7; }
 
-/* ---------- 四环 ---------- */
+/* ---------- 五环（依恋 / 亲密 / 期待 / 责怪 / 怀疑） ---------- */
 .rings {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-  margin-bottom: 18px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
 }
 .ring {
+  min-width: 0;
   display: grid;
   place-items: center;
-  gap: 8px;
+  gap: 6px;
   text-align: center;
 }
 .ring .dial {
   --p: 0;
-  width: 70px;
-  height: 70px;
+  width: min(58px, 100%);
+  aspect-ratio: 1;
+  height: auto;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -472,14 +474,14 @@ body::before {
 .ring .dial::before {
   content: "";
   position: absolute;
-  inset: 7px;
+  inset: 6px;
   border-radius: 50%;
   background: var(--card-b);
   backdrop-filter: blur(6px);
 }
 .ring .dial b {
   position: relative;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -499,7 +501,7 @@ body::before {
   left: 50%;
   top: 0;
   width: 2px;
-  height: 7px;
+  height: 6px;
   margin-left: -1px;
   border-radius: 1px;
   background: var(--text);
@@ -537,7 +539,7 @@ body::before {
   line-height: 1.5;
 }
 .tendency-row { display: flex; gap: 9px; }
-.tendency-row + .tendency-row {
+.tendency-row:not([hidden]) ~ .tendency-row:not([hidden]) {
   padding-top: 6px;
   border-top: 1px dashed var(--line);
 }
@@ -618,6 +620,17 @@ body::before {
   color: #334155;
   background: rgba(226, 232, 240, 0.9);
   border-color: rgba(100, 116, 139, 0.42);
+}
+.special-pill.dream {
+  color: rgba(237, 233, 254, 0.96);
+  background: rgba(109, 40, 217, 0.28);
+  border-color: rgba(196, 181, 253, 0.38);
+}
+.special-pill.dream.muted { opacity: 0.64; }
+[data-theme="light"] .special-pill.dream {
+  color: #5b21b6;
+  background: rgba(237, 233, 254, 0.88);
+  border-color: rgba(139, 92, 246, 0.36);
 }
 .special-pill.identity {
   color: rgba(243, 232, 255, 0.94);
@@ -715,16 +728,19 @@ body::before {
 .event-list .ev-time { color: var(--dim); white-space: nowrap; text-align: right; }
 
 /* 统一暗/亮色细滚动条，避免 Windows 默认灰粗条贴文字 */
+.card-vitals::-webkit-scrollbar,
 .event-list::-webkit-scrollbar,
 .timeline::-webkit-scrollbar,
 .thought-list::-webkit-scrollbar,
 .inject-list::-webkit-scrollbar,
 .last-scroll::-webkit-scrollbar { width: 5px; }
+.card-vitals::-webkit-scrollbar-track,
 .event-list::-webkit-scrollbar-track,
 .timeline::-webkit-scrollbar-track,
 .thought-list::-webkit-scrollbar-track,
 .inject-list::-webkit-scrollbar-track,
 .last-scroll::-webkit-scrollbar-track { background: transparent; }
+.card-vitals::-webkit-scrollbar-thumb,
 .event-list::-webkit-scrollbar-thumb,
 .timeline::-webkit-scrollbar-thumb,
 .thought-list::-webkit-scrollbar-thumb,
@@ -1012,7 +1028,11 @@ body::before {
   .grid { grid-template-columns: minmax(0, 1fr); }
   .card { height: auto; min-height: 320px; }
   .hero { min-height: 168px; padding: 18px 20px; }
-  .rings { grid-template-columns: repeat(2, 1fr); }
+  .rings { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .ring .dial { width: min(52px, 100%); height: auto; }
+  .ring .dial::before { inset: 5px; }
+  .ring .dial .tick::after { height: 5px; }
+  .ring .dial b { font-size: 14.5px; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .desire-body { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .topbar { flex-wrap: wrap; }

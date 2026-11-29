@@ -228,22 +228,29 @@
       { k: "intimacy", cn: "亲密" },
       { k: "__exp", cn: "期待" },
       { k: "__blame", cn: "责怪" },
+      { k: "__doubt", cn: "怀疑" },
     ];
     const box = $("rings");
     box.replaceChildren();
     rings.forEach(({ k, cn }) => {
-      const val = k === "__exp" ? d.expectation : k === "__blame" ? d.blame : d.drives[k];
+      const val =
+        k === "__exp" ? d.expectation
+          : k === "__blame" ? d.blame
+            : k === "__doubt" ? (d.doubt || 0)
+              : d.drives[k];
       const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
       const pct = Math.min(100, (clamp100(val) / dm) * 100);
       const shown = normInt(val, dm);
-      // 里程碑刻度线：依恋/亲密在「黏人」门槛处标一道，满了才叫满格
-      const tickVal = Number((d.display_tick && d.display_tick[k]) || 0);
+      // 里程碑刻度线：依恋/亲密在「黏人」门槛处标一道；怀疑在 25 轻度线处标一道
+      const tickVal = Number((d.display_tick && d.display_tick[k]) || (k === "__doubt" ? 25 : 0));
       const wrap = document.createElement("div");
       wrap.className = "ring";
-      wrap.title = dm === 100
-        ? `${cn}：${shown}`
-        : `${cn}：真实 ${clamp100(val).toFixed(1)}（按 ${dm} 归一成 ${shown}）`
-          + (tickVal > 0 ? `｜刻度线 = ${tickVal}（黏人门槛）` : "");
+      wrap.title = k === "__doubt"
+        ? `怀疑：${shown}/100｜刻度线 = 25（轻度怀疑门槛，55 起较重暂收隐藏欲）`
+        : (dm === 100
+          ? `${cn}：${shown}`
+          : `${cn}：真实 ${clamp100(val).toFixed(1)}（按 ${dm} 归一成 ${shown}）`
+            + (tickVal > 0 ? `｜刻度线 = ${tickVal}（黏人门槛）` : ""));
       const dial = document.createElement("div");
       dial.className = "dial";
       if (tickVal > 0) {
@@ -424,7 +431,7 @@
         : (cfg.schedule_mode === "daily_guarantee" ? "睡前兜底" : "全天随机")],
       ["刚聊过不打扰", `${cfg.min_idle_minutes}min`],
       ["作息", d.sleep?.enabled
-        ? (d.sleep.catch_up_nap
+        ? ((d.sleep.catch_up_nap
           ? `补睡中（${d.sleep.wake} 醒）`
           : (d.sleep.asleep
             ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "")}）`
@@ -435,6 +442,7 @@
                 : (d.sleep.all_nighter
                   ? `${d.sleep.insomnia ? "今晚失眠" : "今晚通宵"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
                   : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " 熬夜" : "")}`)))))
+          + (d.sleep.utc_warning ? " · 当前 UTC+0（可在配置改时区）" : ""))
         : "关"],
       ["群友模式", cfg.group_everyone
         ? `开 主×${cfg.group_owner_scale ?? 1} 群×${cfg.group_scale ?? 0.5} 负 群${cfg.group_negative_scale ?? 0.35}/主${cfg.group_owner_negative_scale ?? 0.5}`
@@ -532,7 +540,7 @@
   const DIM_CN = {
     attachment: "依恋", curiosity: "好奇", reflection: "反刍", duty: "责任",
     social: "社交", fatigue: "疲惫", intimacy: "亲密", stress: "压力",
-    joy: "喜悦", blame: "责怪", expectation: "期待", desire: "欲",
+    joy: "喜悦", blame: "责怪", expectation: "期待", desire: "欲", doubt: "怀疑",
   };
 
   function renderDesire(d) {
@@ -547,6 +555,14 @@
     $("desireFill").style.width = `${value}%`;
     const status = [];
     if (d.desire_adult_status) status.push(d.desire_adult_status);
+    if (d.desire_adult_group_label) status.push(d.desire_adult_group_label);
+    if (
+      d.mode === "calm"
+      && Number(d.doubt_level || 0) >= 2
+      && !String(d.desire_adult_status || "").includes("不可用")
+    ) {
+      status.push("高怀疑暂收");
+    }
     if (d.desire_unsatisfied) {
       status.push(
         d.desire_unsatisfied_mode === "be_pushed"
@@ -618,7 +634,7 @@
     return out;
   }
 
-  const NEG_DIMS = new Set(["stress", "fatigue", "blame"]);
+  const NEG_DIMS = new Set(["stress", "fatigue", "blame", "doubt"]);
 
   function renderEvents(list) {
     const ul = $("eventList");
@@ -793,6 +809,30 @@
     return parts.join(" · ");
   }
 
+  /** 怀疑那一行：与「责怪」行口径一致，doubt >= 1 即展示潜伏/活跃数值与起因，0 时隐身。
+   *  数值与五环/顶栏统一向下取整（normInt），避免 24.9 显示「25/100（未到 25 线）」或 54.9 显示 55。 */
+  function doubtInfo(d) {
+    const level = Number(d.doubt_level || 0);
+    const val = Number(d.doubt || 0);
+    const shown = normInt(val, 100);
+    if (!(shown >= 1)) return "";
+    if (!(level > 0) || val < 25) {
+      const parts = [`${shown}/100（未到 25 线）`];
+      if (d.doubt_reasons) parts.push(`起因：${toYou(d.doubt_reasons)}`);
+      return parts.join(" · ");
+    }
+    const kindMap = level >= 2
+      ? { catch: "不太相信", insecure: "胡思乱想", guarded: "心存戒备" }
+      : { catch: "有点怀疑", insecure: "有点多心", guarded: "有点戒心" };
+    const codeFallback = level === 1 && d.doubt_code === "goodnight_group" ? "不太买账" : "";
+    const cn = d.doubt_cn || codeFallback || kindMap[d.doubt_kind] || (level >= 2 ? "不太相信" : "有点怀疑");
+    const parts = [`${cn} ${shown}/100`];
+    if (d.doubt_suppressed) parts.push("当前主情绪优先");
+    if (d.doubt_reasons) parts.push(`起因：${toYou(d.doubt_reasons)}`);
+    if (level >= 2 && d.desire_awakened && d.mode === "calm" && !d.doubt_suppressed) parts.push("暂收隐藏欲");
+    return parts.join(" · ");
+  }
+
   /** 九维图例：把九个轴的名字和当前值列出来，避免"责任/责怪"这种误会 */
   function renderRadarLegend(d) {
     const box = $("radarLegend");
@@ -825,7 +865,7 @@
     }
   }
 
-  function renderSpecialDays(sd, vibe, identity) {
+  function renderSpecialDays(sd, vibe, identity, dream) {
     const box = $("specialStrip");
     if (!box) return;
     box.replaceChildren();
@@ -846,6 +886,20 @@
         text: `今日气象 · ${vibe.label}`,
         cls: clsParts.join(" "),
         title: tip,
+      });
+    }
+    if (dream && dream.enabled && dream.has_dream && dream.label) {
+      const when = dream.is_nap ? "补睡梦境" : "昨夜梦境";
+      const status = dream.shared
+        ? "已说起"
+        : (dream.clarity_cn || (dream.clarity === "forgotten" ? "已淡忘" : "还记得"));
+      const muted = dream.shared || dream.clarity === "forgotten";
+      const memNote = dream.used_memory ? " · 混进了一点旧回忆" : "";
+      const p = id.fish_pronoun || "她";
+      pills.push({
+        text: `${when} · ${dream.label}（${status}）`,
+        cls: muted ? "special-pill dream muted" : "special-pill dream",
+        title: `${p}醒来记得一个「${dream.label}」${memNote}；具体梦到什么留到聊天里听${p}自己说（私聊发 /心 梦 可偷看）`,
       });
     }
     if (sd && sd.enabled && sd.has_any) {
@@ -918,20 +972,26 @@
     $("modeBadge").title =
       `${P()}的心情：${moodText(d)}；外圈颜色按责怪档：${MODES[d.mode]?.cn || d.mode}`;
     const ver = d.plugin_version ? `v${d.plugin_version} · ` : "";
-    // 心情和责怪档已经在两枚徽章上；副标题只留数值，避免同一句里再说一遍。
+    // 心情和责怪档已经在两枚徽章上；副标题常驻三条快变量数值（期待 / 责怪 / 怀疑）。
     $("subtitle").textContent =
-      `${ver}期待 ${Math.round(d.expectation)} · 责怪 ${Math.round(d.blame)}`;
+      `${ver}期待 ${Math.round(d.expectation)} · 责怪 ${Math.round(d.blame)} · 怀疑 ${normInt(d.doubt || 0, 100)}`;
     $("tickHint").textContent = `心跳 ${fmtAgo(d.last_tick)}`;
-    guard("特别的日子", () => renderSpecialDays(d.special_days, d.daily_vibe, d.identity));
+    guard("特别的日子", () => renderSpecialDays(d.special_days, d.daily_vibe, d.identity, d.dream));
 
     const hint = d.hint || "";
     let blameText = "";
+    let doubtText = "";
     guard("责怪行", () => { blameText = blameInfo(d); });
+    guard("怀疑行", () => { doubtText = doubtInfo(d); });
     $("tendencyRow").hidden = !hint;
     $("tendencyText").textContent = hint;
     $("blameLine").hidden = !blameText;
     $("blameText").textContent = blameText;
-    $("tendency").hidden = !hint && !blameText;
+    if ($("doubtLine")) {
+      $("doubtLine").hidden = !doubtText;
+      $("doubtText").textContent = doubtText;
+    }
+    $("tendency").hidden = !hint && !blameText && !doubtText;
 
     const drives = { ...d.drives, _cn: d.drives_cn || {}, _max: d.display_max || {} };
     guard("雷达", () => drawRadar(drives));

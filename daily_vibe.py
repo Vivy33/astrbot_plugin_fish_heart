@@ -87,6 +87,37 @@ def is_disturbed_vibe(key: str) -> bool:
     return bool(meta and meta.get("disturbed"))
 
 
+def _adapt_woken_prefix(text: str, woken_scope: str) -> str:
+    """按吵醒发生时段替换提示词前缀：night=昨晚作息期 / extra=补睡或赖床 / mixed=两者皆有。"""
+    scope = str(woken_scope or "night").strip().lower()
+    if scope == "extra":
+        return (
+            text.replace("昨晚作息时间里", "补睡/赖床时")
+            .replace("昨晚在群里", "补睡/赖床时在群里")
+            .replace("昨晚群里", "补睡/赖床时群里")
+            .replace("昨晚没睡踏实", "补睡/赖床时没睡踏实")
+        )
+    if scope == "mixed":
+        return (
+            text.replace("昨晚作息时间里", "昨晚作息及补睡/赖床时")
+            .replace("昨晚在群里", "昨晚作息及补睡/赖床时在群里")
+            .replace("昨晚群里", "昨晚作息及补睡/赖床时群里")
+            .replace("昨晚没睡踏实", "昨晚作息及补睡/赖床时没睡踏实")
+        )
+    return text
+
+
+def vibe_hint(key: str, *, woken_scope: str = "night") -> str:
+    """返回面板与命令展示用的气象说明；睡眠受扰气象按吵醒时段精准区分文案。"""
+    meta = get_vibe(key)
+    if not meta:
+        return ""
+    raw = str(meta.get("hint") or "")
+    if meta.get("disturbed"):
+        return _adapt_woken_prefix(raw, woken_scope)
+    return raw
+
+
 def pick_daily_vibe(
     drives: dict[str, Any] | None = None,
     *,
@@ -177,11 +208,12 @@ def build_vibe_injection(
     speaker_role: str = "owner",
     owner_woken: int = 0,
     outsider_woken: int = 0,
+    woken_scope: str = "night",
 ) -> tuple[str, str]:
     """生成注入进心境块的单行当日底色与稳定签名；被压制时返回空串。
 
-    当今日为睡眠受扰气象（overcast / drizzle）时，按说话人视角（owner / outsider）
-    与昨夜各方吵醒次数分别给出口气：谁吵的脾气就对着谁，双向绝不迁怒。
+    当今日为睡眠受扰气象（overcast / drizzle）时，按说话人视角（owner / outsider）、
+    昨夜各方吵醒次数与吵醒时段（night / extra / mixed）分别给出口气：谁吵的脾气就对着谁，双向绝不迁怒。
     """
     if is_vibe_suppressed(mode, drives, vibe_key=vibe_key):
         return "", ""
@@ -197,6 +229,11 @@ def build_vibe_injection(
     ow = max(0, int(owner_woken or 0))
     outw = max(0, int(outsider_woken or 0))
     role = str(speaker_role or "owner")
+    scope = str(woken_scope or "night").strip().lower()
+    scope_sfx = f":{scope}" if scope in ("extra", "mixed") else ""
+
+    def _emit(sig: str, detail_text: str) -> tuple[str, str]:
+        return f"{sig}{scope_sfx}", f"今日底色（{label}）：{_adapt_woken_prefix(detail_text, scope)}。"
 
     if role == "outsider":
         if outw >= 3:
@@ -204,18 +241,18 @@ def build_vibe_injection(
                 f"昨晚作息时间里在群里被反复吵醒了 {outw} 次、严重没睡好，"
                 "今天对着群里带着明显没睡饱的低气压和起床气，语气偏冷偏冲、嫌吵不想多搭理"
             )
-            return f"{key}:out:heavy", f"今日底色（{label}）：{detail}。"
+            return _emit(f"{key}:out:heavy", detail)
         if outw >= 2:
             detail = (
                 "昨晚作息时间里在群里老被吵醒没睡踏实，今天精神有点蔫，"
                 "对着群里带着没睡好的微烦和懒散小脾气，回复简短一点、别太热情"
             )
-            return f"{key}:out:mild", f"今日底色（{label}）：{detail}。"
+            return _emit(f"{key}:out:mild", detail)
         # 群友昨晚几乎没吵：绝不把对鱼主的怨气迁怒到群友身上，只保留客观犯困
         detail = (
             "昨晚没睡踏实今天有点困、精神偏懒，回复简短平和一点就好，不要把火撒到无关的人身上"
         )
-        return f"{key}:out:calm", f"今日底色（{label}）：{detail}。"
+        return _emit(f"{key}:out:calm", detail)
 
     # role == "owner"：面对鱼主
     if ow >= 5:
@@ -223,23 +260,23 @@ def build_vibe_injection(
             f"昨晚作息时间里被他反复吵醒了 {ow} 次、几乎没睡好，"
             "今天整个人很倦、低气压且带着委屈和没睡饱的小怨气，话短闷闷的，需要他好好哄一哄"
         )
-        return f"{key}:own:heavy", f"今日底色（{label}）：{detail}。"
+        return _emit(f"{key}:own:heavy", detail)
     if ow >= 3:
         detail = (
             f"昨晚作息时间里被他吵醒了 {ow} 次没睡踏实，今天精神有点蔫，"
             "对着他带着轻度小起床气和轻声嘟囔抱怨（哄一句就软下来，不是真的生气）"
         )
-        return f"{key}:own:mild", f"今日底色（{label}）：{detail}。"
+        return _emit(f"{key}:own:mild", detail)
     if outw >= 2:
         if ow >= 2:
             detail = (
                 "昨晚群里太吵老被别人弄醒，他自己也吵醒过你两次，今天整个人很困没精神；"
                 "不要把群里别人的火撒到他头上，对着他最多轻声嘟囔一句没睡好、想被哄哄"
             )
-            return f"{key}:own:mix", f"今日底色（{label}）：{detail}。"
+            return _emit(f"{key}:own:mix", detail)
         detail = (
             "昨晚在群里老被别人吵醒没睡踏实，今天有点蔫犯困；"
             "不是怪他，绝不要把别人的火撒到他头上，对着他只是没精神、想靠着撒娇"
         )
-        return f"{key}:own:out", f"今日底色（{label}）：{detail}。"
-    return f"{key}:own", f"今日底色（{label}）：{meta['hint']}。"
+        return _emit(f"{key}:own:out", detail)
+    return _emit(f"{key}:own", str(meta["hint"]))

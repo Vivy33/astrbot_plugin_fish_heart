@@ -118,3 +118,14 @@ def adapt_ui_text(
     """
     fish_p = pronoun_of(fish_gender, default="female")
     return _swap_pronouns(text, he_to="你", she_to=fish_p)
+
+
+def adapt_partner_text(
+    text: str,
+    *,
+    fish_gender: Any = "female",
+    partner: str = "对方",
+) -> str:
+    """适配群聊非鱼主对象文本：单次扫描把「他→对方」「她→鱼代词」，保护「其他/他们/他人/吉他」等合成词。"""
+    fish_p = pronoun_of(fish_gender, default="female")
+    return _swap_pronouns(text, he_to=partner, she_to=fish_p)

@@ -19,7 +19,7 @@ fish_heart 只认 `fish_heart_recall` / `fish_heart_remember` 协议；
        → `_search`（按签名决定是否传 extra_scopes）
        → 过滤空正文 → `_pick_relevant`（门槛 + 同文去重）
        → `_to_entries`（映射成通用 Entry）
-       → `memory_block.build`（2000 字排版 + 注入防护）
+       → `memory_block.build`（按预算排版，默认 800 字 + 注入防护）
   任何一步失败都降级为空串，不阻塞主动消息。
 """
 
@@ -36,11 +36,30 @@ from typing import Any
 
 #: 条首最多列几个参与人
 MAX_PARTICIPANTS = 4
-#: 和 fish_heart 本体同一个 logger 命名空间，日志能对得上
-logger = logging.getLogger("astrbot_plugin_fish_heart")
+#: 优先复用 AstrBot 日志器，保证日志进入面板/控制台；独立运行测试时退回标准库 logger
+try:
+    from astrbot.api import logger as _astr_logger
+except Exception:
+    _astr_logger = None
+logger = (
+    _astr_logger
+    if _astr_logger is not None
+    else logging.getLogger("astrbot_plugin_fish_heart")
+)
 
 #: 同类失败只 warning 一次（之后只记 debug），避免刷屏又能被发现
 _WARNED: set[str] = set()
+
+
+def _dbg_log(dbg_fn: Any, msg: str, *args: Any) -> None:
+    """优先走插件自身的 _dbg（受配置 debug: true 控制），否则退回 logger.debug。"""
+    if callable(dbg_fn):
+        try:
+            dbg_fn(msg, *args)
+            return
+        except Exception:
+            pass
+    logger.debug("[鱼的心] " + msg, *args)
 
 
 def _warn_once(key: str, msg: str, *args: Any) -> None:
@@ -176,7 +195,7 @@ def _pick_relevant(results: list, min_score: float,
     """过滤低相关 + 去掉正文完全相同的重复条目。
 
     - 分数拿不到的条目按「通过」处理（不能因为对方没给分就丢掉记忆）
-    - 全部低于门槛时，保底保留分数最高的一条（有记忆就至少注入一条）
+    - 全部低于门槛时返回空表（宁缺毋滥，不强行塞低相关旧事导致主动消息出戏）
     - `bodies` 可选：{id(结果对象): 正文}，避免重复调用 `_entry_body`
     """
     threshold = 0.0
@@ -194,14 +213,7 @@ def _pick_relevant(results: list, min_score: float,
             kept.append(item)
 
     if not kept:
-        # 保底：全都不达标，就留分数最高的那一条
-        best = results[0]
-        best_score = _score_of(best)
-        for item in results[1:]:
-            score = _score_of(item)
-            if score is not None and (best_score is None or score > best_score):
-                best, best_score = item, score
-        kept = [best]
+        return []
 
     # 正文完全相同的直接丢弃（LM 自己也有 MMR/合并，这里只兜底）
     seen: set[str] = set()
@@ -420,11 +432,15 @@ class MemoryAdapter:
         self, plugin: Any, ctx: Any, umo: str, query: str, limit: int,
         owner_id: str = "", min_score: float = 0.0,
         max_entries: int | None = None,
+        max_chars: int | None = None,
+        dbg: Any = None,
     ) -> str:
         raise NotImplementedError
 
     async def remember(
         self, plugin: Any, ctx: Any, umo: str, text: str, ts: float | None,
+        owner_id: str = "",
+        dbg: Any = None,
     ) -> bool:
         raise NotImplementedError
 
@@ -469,14 +485,17 @@ class LivingMemoryAdapter(MemoryAdapter):
         owner_id: str = "",
         min_score: float = 0.0,
         max_entries: int | None = None,
+        max_chars: int | None = None,
+        dbg: Any = None,
     ) -> str:
         """召回并拼块。任何异常都吞掉返回空串——绝不阻塞主动消息发出。
 
-        `limit` 是召回候选数；`max_entries` 是注入条数上限（None = 跟随 limit）。
+        `limit` 是召回候选数；`max_entries` 是注入条数上限（None = 跟随 limit，0 = 不注入）。
         """
         try:
             return await self._recall(
-                plugin, ctx, umo, query, limit, owner_id, min_score, max_entries
+                plugin, ctx, umo, query, limit, owner_id, min_score,
+                max_entries, max_chars, dbg,
             )
         except Exception as e:
             _warn_once(
@@ -484,7 +503,7 @@ class LivingMemoryAdapter(MemoryAdapter):
                 "[鱼的心] 记忆召回失败（已降级为不注入，同类只提示一次）: %s",
                 e,
             )
-            logger.debug("[鱼的心] 记忆召回失败（已降级为不注入）: %s", e)
+            _dbg_log(dbg, "记忆召回失败（已降级为不注入）: %s", e)
             return ""
 
     async def _recall(
@@ -497,9 +516,14 @@ class LivingMemoryAdapter(MemoryAdapter):
         owner_id: str,
         min_score: float,
         max_entries: int | None,
+        max_chars: int | None = None,
+        dbg: Any = None,
     ) -> str:
         engine = self._engine(plugin)
         if engine is None or not query:
+            return ""
+        cap = max_entries if max_entries is not None else limit
+        if int(cap) <= 0:
             return ""
         access = await _resolve_access(plugin, ctx, umo, owner_id)
         allowed = _safe_attr(access, "allowed", True) if access is not None else True
@@ -529,41 +553,49 @@ class LivingMemoryAdapter(MemoryAdapter):
                 kept.append(item)
         results = kept
         if not results:
-            logger.debug("[鱼的心] 记忆召回为空（scope=%s）", scope)
+            _dbg_log(dbg, "记忆召回为空（scope=%s）", scope)
             return ""
         scores = [s for s in (_score_of(r) for r in results) if s is not None]
         picked = _pick_relevant(results, min_score, bodies)
         threshold = _as_float(min_score, 0.0)
-        logger.debug(
-            "[鱼的心] 记忆召回：候选 %d 条（分数 %s~%s），过门槛 %d 条（门槛 %.2f）",
+        _dbg_log(
+            dbg,
+            "记忆召回：候选 %d 条（分数 %s~%s），过门槛 %d 条（门槛 %.2f）",
             len(results),
             f"{min(scores):.2f}" if scores else "?",
             f"{max(scores):.2f}" if scores else "?",
             len(picked),
             threshold,
         )
-        if scores and max(scores) < threshold:
-            # 整批都不够相关：这是唯一会"保底注入一条"的情况，debug 留痕即可
-            logger.debug(
-                "[鱼的心] %d 条记忆全部低于相关度门槛（最高 %.2f < %.2f），保底注入最高分那条",
-                len(results),
-                max(scores),
-                threshold,
-            )
         if not picked:
+            if scores and max(scores) < threshold:
+                _dbg_log(
+                    dbg,
+                    "%d 条记忆全部低于相关度门槛（最高 %.2f < %.2f），本次跳过注入",
+                    len(results),
+                    max(scores),
+                    threshold,
+                )
             return ""
         if memory_block is None:
             return ""
         # 映射成通用 Entry，排版交给 memory_block（水位法分配 + 抽句截断）
-        cap = max_entries if max_entries is not None else limit
+        budget = memory_block.MAX_BLOCK_CHARS
+        if max_chars is not None:
+            try:
+                budget = max(300, min(2000, int(max_chars)))
+            except (TypeError, ValueError, OverflowError):
+                budget = memory_block.MAX_BLOCK_CHARS
         block = memory_block.build(
             _to_entries(picked, bodies),
             query,
+            budget=budget,
             with_people=_is_group(umo),
             max_entries=max(1, min(int(cap), memory_block.MAX_ENTRIES)),
         )
-        logger.debug(
-            "[鱼的心] 记忆注入：%d 条 → %d 字", len(picked), len(block)
+        _dbg_log(
+            dbg,
+            "记忆注入：%d 条候选 → %d 字（上限 %d）", len(picked), len(block), budget,
         )
         return block
 
@@ -609,6 +641,7 @@ class LivingMemoryAdapter(MemoryAdapter):
         text: str,
         ts: float | None,
         owner_id: str = "",
+        dbg: Any = None,
     ) -> bool:
         """写回一条记忆。任何异常都吞掉返回 False——写回失败不影响发送。"""
         try:
@@ -619,7 +652,7 @@ class LivingMemoryAdapter(MemoryAdapter):
                 "[鱼的心] 记忆写回失败（已忽略，同类只提示一次）: %s",
                 e,
             )
-            logger.debug("[鱼的心] 记忆写回失败（已忽略）: %s", e)
+            _dbg_log(dbg, "记忆写回失败（已忽略）: %s", e)
             return False
 
     async def _remember(
