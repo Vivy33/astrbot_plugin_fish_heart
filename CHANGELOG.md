@@ -6,6 +6,7 @@
 
 | 版本 | 简介 |
 |---|---|
+| 0.5.2 | 合规修复：移除 `memory_adapters.py` 中对标准库 `logging` 的回退导入，统一直接从 `astrbot.api` 导入 `logger` |
 | 0.5.1 | 修复晚安否定短路与主语/问句误判、全链路清洗思考模型 `<think>` 标签、补齐停聊轻问白天补觉/午睡豁免与 120 分钟隐藏冷却、抓包文案区分「道过晚安」与「说要去睡」并支持醒来/贴贴加速消解、睡后做梦自然注入节流与手动梦保护、补齐「贴贴 / 抱着你 / 搂着你」哄抱识别 |
 | 0.5.0 | 合入 PR #9 新增「主动消息记忆桥接」与 LivingMemory 2.x 零侵入适配层、内置「怀疑与戒心」轻量情绪模块、新增睡后做梦机制、私聊中途停聊轻问、睡前自然道晚安、睡着期群聊非 `@` 静默拦截、高亲密阶段群聊扩展与白名单、作息时区下拉选择、全配置页文案润色并修复昨夜吵醒旧账重播 |
 | 0.4.9 | 新增「陪聊延迟入睡」、优化睡前与固定时段兜底为自然随机触发（去整点打卡）、收紧高亲密阶段暂停判定减少误触 |
@@ -33,6 +34,21 @@
 | 0.1.0 | 首个版本 |
 
 > 章节约定：**新增** = 新功能 / 新配置；**修复** = 行为纠正；**改动** = 语义或默认值调整；**兼容** = 升级注意事项。
+
+---
+
+## 0.5.2
+
+简介：按 AstrBot 插件商店自动安全检查（LLM Guard）规范做合规修复——移除 `memory_adapters.py` 中对 Python 标准库 `logging` 的回退导入，统一直接从 `astrbot.api` 导入 `logger`。无功能、配置或状态结构变动。
+
+### 修复
+
+- **移除 `memory_adapters.py` 标准库 `logging` 回退导入**（`memory_adapters.py`）：
+  - 移除顶层 `import logging` 及 `from astrbot.api import logger` 失败时的 `logging.getLogger("astrbot_plugin_fish_heart")` 回退分支，改为与 `main.py` 一致的 `from astrbot.api import logger`，满足 AstrBot 插件商店「logger 必须且只能从 `astrbot.api` 导入」规范；在 AstrBot 运行环境下日志行为完全等价。
+
+### 改动
+
+- **版本号与文档**：`main.py` 的 `VERSION`、`metadata.yaml` 的 `version`、`README.md` 与本日志同步至 `0.5.2`。
 
 ---
 

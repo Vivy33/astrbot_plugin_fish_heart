@@ -26,7 +26,6 @@ fish_heart 只认 `fish_heart_recall` / `fish_heart_remember` 协议；
 from __future__ import annotations
 
 import inspect
-import logging
 import math
 import os
 import re
@@ -34,18 +33,10 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
+from astrbot.api import logger
+
 #: 条首最多列几个参与人
 MAX_PARTICIPANTS = 4
-#: 优先复用 AstrBot 日志器，保证日志进入面板/控制台；独立运行测试时退回标准库 logger
-try:
-    from astrbot.api import logger as _astr_logger
-except Exception:
-    _astr_logger = None
-logger = (
-    _astr_logger
-    if _astr_logger is not None
-    else logging.getLogger("astrbot_plugin_fish_heart")
-)
 
 #: 同类失败只 warning 一次（之后只记 debug），避免刷屏又能被发现
 _WARNED: set[str] = set()
