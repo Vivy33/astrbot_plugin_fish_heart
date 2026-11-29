@@ -243,7 +243,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -1515,7 +1515,7 @@ LANE_DESC = {
     LANE_CARE: "关心他：吃饭没有、累不累、路上慢点；不碰睡觉，也不劝睡",
     LANE_TEASE: "轻轻撒个娇，或者提个小要求（哄你一句、陪你一会儿）；别把它说成要求",
     LANE_SHARE: "说一件你心里刚冒出来的小事/小念头；没发生过的事别编成刚做过",
-    LANE_US: "说一句你们俩之间的话：用平时的称呼，或跟他待在一起的感觉；别编旧事",
+    LANE_US: "说一句你们俩之间的话：说说跟他待在一起的感觉，或用平时顺口的语气；别硬加没设定过的称呼，别编旧事",
 }
 # 最近这几条用过的线先避开；「想你」按天限频。
 TOPIC_REPEAT_GAP = 2
@@ -3040,13 +3040,18 @@ class EmotionCore(Star):
             return bool(is_at_flag)
         return True
 
+    def _sleep_group_no_wake(self) -> bool:
+        """睡着期间群聊是否照常放行主动回复且不算吵醒（默认关闭）。"""
+        return bool(self._cfg("sleep.group_no_wake", False))
+
     def _maybe_sleep_quiet_group(self, event: AstrMessageEvent, text: str) -> bool:
         """睡着期间的群聊静默闸门：非 @ / 非引用她的群主动插话默认拦截不回、不算吵醒，
         仅按 `sleep.group_ambient_wake_chance`（默认 5%）保留极小概率被群里动静吵醒。
 
+        若开启 `sleep.group_no_wake`，则直接放行群聊走正常主动回复（不算吵醒，由注入层带困意）。
         返回 True 表示本轮已调用 `event.stop_event()` 静默拦截。
         """
-        if not self._cfg("sleep.enabled", True):
+        if not self._cfg("sleep.enabled", True) or self._sleep_group_no_wake():
             return False
         if (text or "").lstrip().startswith("/"):
             return False
@@ -4863,7 +4868,13 @@ class EmotionCore(Star):
         return False
 
     def _absorb_outsider_turn(
-        self, request, umo: str = "", text: str = "", who: str = ""
+        self,
+        request,
+        umo: str = "",
+        text: str = "",
+        who: str = "",
+        *,
+        group_direct: bool = True,
     ) -> None:
         """别人的话（群聊里的他人 / 私聊里的陌生人）：只让气氛热闹一点。
 
@@ -4902,19 +4913,28 @@ class EmotionCore(Star):
             self._save_state()
         sleep_info = self._sleep_info(now_dt)
         if sleep_info.get("asleep"):
-            wn_before = int(self._woken_night_state(now_dt).get("outsider", 0) or 0)
-            wn_after = self._bump_woken_night(
-                is_owner=False,
-                now_ts=now_dt.timestamp(),
-                now_dt=now_dt,
-                extra_sleep=not bool(sleep_info.get("in_base_sleep")),
-            )
-            sleep_block = self._sleep_injection(now_dt, for_owner=False)
-            if sleep_block:
-                self._attach_injection(request, sleep_block)
-            # 仅在吵醒次数实际 +1（2 分钟防抖命中）时立刻落盘，避免半夜大群刷屏写盘风暴
-            if int(wn_after.get("outsider", 0) or 0) != wn_before:
-                self._save_state()
+            if channel == "group" and not group_direct and self._sleep_group_no_wake():
+                # 开启「群里没 @ 她照常回且不算吵醒」：不新增吵醒次数，
+                # 走 soft_sleepy 按当晚既有吵醒分层注入自然困意/低气压底色，不对群里发起床气。
+                sleep_block = self._sleep_injection(
+                    now_dt, for_owner=False, soft_sleepy=True
+                )
+                if sleep_block:
+                    self._attach_injection(request, sleep_block)
+            else:
+                wn_before = int(self._woken_night_state(now_dt).get("outsider", 0) or 0)
+                wn_after = self._bump_woken_night(
+                    is_owner=False,
+                    now_ts=now_dt.timestamp(),
+                    now_dt=now_dt,
+                    extra_sleep=not bool(sleep_info.get("in_base_sleep")),
+                )
+                sleep_block = self._sleep_injection(now_dt, for_owner=False)
+                if sleep_block:
+                    self._attach_injection(request, sleep_block)
+                # 仅在吵醒次数实际 +1（2 分钟防抖命中）时立刻落盘，避免半夜大群刷屏写盘风暴
+                if int(wn_after.get("outsider", 0) or 0) != wn_before:
+                    self._save_state()
         elif (
             sleep_info.get("all_nighter_debt")
             or sleep_info.get("groggy")
@@ -6463,6 +6483,7 @@ class EmotionCore(Star):
                     umo,
                     text,
                     self._sender_label(event),
+                    group_direct=group_direct,
                 )
                 if is_group and self._adult_group_allowed(umo):
                     self._handle_outsider_group_adult(event, request, text, umo)
@@ -6655,7 +6676,13 @@ class EmotionCore(Star):
             if direct_owner_chat:
                 self._touch_chat_sleep_delay(now_dt, events, text=text)
             sleep_after = self._sleep_info(now_dt)
-            if sleep_after.get("asleep"):
+            group_soft_sleep = bool(
+                is_group
+                and not group_direct
+                and sleep_after.get("asleep")
+                and self._sleep_group_no_wake()
+            )
+            if sleep_after.get("asleep") and not group_soft_sleep:
                 self._bump_woken_night(
                     is_owner=direct_owner_chat,
                     now_ts=now,
@@ -6797,6 +6824,7 @@ class EmotionCore(Star):
                 now_dt,
                 for_owner=sleep_for_owner,
                 goodnight=bool(is_goodnight and group_direct),
+                soft_sleepy=group_soft_sleep,
             )
             if sleep_block:
                 self._attach_injection(request, sleep_block)
@@ -8663,7 +8691,11 @@ class EmotionCore(Star):
                 + transcript + "\n"
             )
         elif avoid_busy:
-            tr_block = "（暂时没有可引用的聊天记录，轻轻叫一声或问一句还在不在即可，不要编内容，也别提忙不忙。）\n"
+            tr_block = (
+                "（暂时没有可引用的聊天记录，轻轻问一句还在不在即可；人设里明确写过对他的称呼时也可以轻轻叫一声，"
+                "没定称呼就别硬加、也别拿自己的名字叫他；不要编内容，也别提忙不忙。）\n"
+            )
+            tr_block = self._adapt_prompt(tr_block)
         else:
             tr_block = "（暂时没有可引用的聊天记录，轻轻问一句是不是去忙了即可，不要编内容。）\n"
 
@@ -8675,7 +8707,7 @@ class EmotionCore(Star):
         else:
             last_block = ""
         fallback_tip = (
-            "没啥可接的就轻轻叫一声或问一句人呢"
+            "没啥可接的就轻轻问一句人呢（人设里明确写过对他的称呼也可以轻轻叫一声，没定称呼别硬加、别拿自己的名字叫他）"
             if avoid_busy
             else "没啥可接的就轻轻问一句人呢/是不是忙去了"
         )
@@ -11953,12 +11985,20 @@ class EmotionCore(Star):
                 "不要再用「忙不忙 / 有空吗」开头。\n"
             )
 
-        # 称呼不单独配：人设里怎么叫就怎么叫；人设没写就用「你」，别自己编。
-        address_block = self._adapt_prompt(
-            "称呼用你人设里平时叫他的那个；人设里没写称呼，就直接用「你」，"
-            "别自己编一个新的。开口时找机会自然带一句——开头、撒娇、"
-            "说想他时都顺；不用每条都带，也别硬塞。\n"
-        )
+        # 称呼不单独配：只有人设或聊天记录里明确写过对他的专属称呼时才偶尔自然带一句；
+        # 没写过就直接用「你」或省略称呼，绝不催模型凑称呼、严禁把角色自己的名字拿去叫对方。
+        if self._is_group(umo):
+            address_block = self._adapt_prompt(
+                "称呼规则：只使用上面群聊记录或人设里明确出现过的对方称呼；"
+                "没写过就直接用「你 / 你们」或不点名，不要为了凑开头硬加称呼，"
+                "不要自己编称呼，也绝不要把你自己的名字拿去称呼别人。\n"
+            )
+        else:
+            address_block = self._adapt_prompt(
+                "称呼规则：只有当你的人设或上面的聊天记录里明确写过「你怎么称呼他」时，"
+                "才可以偶尔自然带一句那个称呼；没写过对他的专属称呼，就直接用「你」或省略称呼，"
+                "不要为了凑开头硬加称呼，更不要自己编称呼，也绝不要把你自己的名字拿去称呼他。\n"
+            )
 
         catch_gn_row = (
             doubt_mod.latest_code_row(self._doubt_log(), "goodnight_group")
@@ -11979,7 +12019,7 @@ class EmotionCore(Star):
         rules_block = self._adapt_prompt(
             "先看最后 3–5 条，确认他最后说了什么、你们停在哪，再写一条要发出去的消息：\n"
             "- 1–3 句，总共不超过 60 个字，口语\n"
-            "- 可以用一句称呼或铺垫开头，再跟一句问句；最多两个问号\n"
+            "- 可以直接自然开口或先铺垫一句再问，不必刻意在开头加称呼；最多两个问号\n"
             "- 不要编近况：记录里没有的具体活动（刚洗完澡、刚下班、正在吃饭、看到什么）一律不提；"
             "没有可接的事就直接说想他/问他今天怎么样\n"
             "- 他最后已经透露了状态（到家 / 在家 / 在公司 / 在路上 / 出门 / 在忙 / 要睡）时，"
@@ -13479,9 +13519,10 @@ class EmotionCore(Star):
         now: datetime | None = None,
         for_owner: bool = True,
         goodnight: bool = False,
+        soft_sleepy: bool = False,
     ) -> str:
         raw = self._sleep_injection_raw(
-            now=now, for_owner=for_owner, goodnight=goodnight
+            now=now, for_owner=for_owner, goodnight=goodnight, soft_sleepy=soft_sleepy
         )
         return self._adapt_prompt(raw) if raw else ""
 
@@ -13490,12 +13531,15 @@ class EmotionCore(Star):
         now: datetime | None = None,
         for_owner: bool = True,
         goodnight: bool = False,
+        soft_sleepy: bool = False,
     ) -> str:
         """她睡着时被消息吵醒，按九维与今晚吵醒次数给她一段状态说明。
 
         `for_owner=False` 给非鱼主（如关群友模式下的普通群友）用：按今晚总吵醒
         次数升级为犯困 → 烦躁不耐烦 → 明显起床气，不带鱼主专属依恋提示；
-        `for_owner=True` 给鱼主用：绝不把群友吵醒的火撒到鱼主头上。
+        `for_owner=True` 给鱼主用：绝不把群友吵醒的火撒到鱼主头上；
+        `soft_sleepy=True` 给开启 `sleep.group_no_wake` 时群里非 `@` 顺口接话用：
+        不渲染「被消息吵醒」也不对群发火，按既有 `total_cnt` 分层叠加困意或低气压底色。
         """
         if not self._cfg("inject.enabled", True):
             return ""
@@ -13719,6 +13763,47 @@ class EmotionCore(Star):
             f"{left_min // 60} 小时 {left_min % 60} 分"
             if left_min >= 60 else f"{left_min} 分钟"
         )
+        if soft_sleepy:
+            if info.get("catch_up_nap"):
+                lines = [
+                    "## 你正在补睡（群里顺口接话）",
+                    f"现在是 {now:%H:%M}，你通宵熬不住正在补觉（打算睡到 {info['wake']}，离醒来还有 {left}）。",
+                ]
+            elif info.get("oversleep"):
+                lines = [
+                    "## 休息时间（群里顺口接话）",
+                    f"现在是 {now:%H:%M}，你熬夜到 {info['bedtime']} 才睡，这会儿还在赖床补觉（离 {info['wake']} 起床还有 {left}）。",
+                ]
+            else:
+                base_bed = info.get("base_bedtime") or info["bedtime"]
+                lines = [
+                    "## 休息时间（群里顺口接话）",
+                    f"现在是 {now:%H:%M}，已经过了平时 {base_bed} 的睡觉点（离 {info['wake']} 起床还有 {left}）。",
+                ]
+                if info.get("stay_up") and int(info.get("stay_up_minutes", 0) or 0) >= 30:
+                    lines.append(f"你今晚熬夜到 {info['bedtime']} 才睡，本来就睡得晚。")
+            if fatigue >= 70:
+                lines.append(
+                    f"今天本来就很累了（疲惫 {fatigue}），话可以更短更懒一点。"
+                )
+            woken_span = "刚才补睡期间" if info.get("catch_up_nap") else "今晚之前"
+            if total_cnt >= 3:
+                lines.append(
+                    f"{woken_span}已经被吵醒 {total_cnt} 次一直没睡好，这会儿人比较蔫、偏懒散低气压，话少一点；"
+                    "不过这次群里没人特意喊你，是你自己顺口接一句，别演成刚被吵醒冲着群里发火或嫌吵赶人。"
+                )
+            elif total_cnt >= 1:
+                lines.append(
+                    f"{woken_span}已经被吵醒过、没太睡踏实，可以自然带点困倦和懒散，话短一点、别太精神；"
+                    "这次群里没人特意喊你，不用嫌吵或发作。"
+                )
+            else:
+                lines.append(
+                    "现在是休息时间，可以自然带一点困意或懒散迷糊感，怎么自然怎么来，别太精神或写长文；"
+                    "这次不算被人吵醒，不用发起床气或嫌吵。"
+                )
+            lines.append("不要提“系统/设置/状态”。")
+            return "\n".join(lines)
         if info.get("catch_up_nap"):
             lines = [
                 "## 你正在补睡（被消息吵醒）",

@@ -296,11 +296,12 @@ def _participants(meta: Any) -> list[str]:
 def _loaded_access_resolver():
     """找 LM 的 `resolve_event_memory_access`（作用域/人格解析）。
 
-    只在**已经加载**的模块里按前缀找现成函数，不写 import 语句；
-    找不到就返回 None，调用方退回会话级作用域。
+    只在**已经加载**的模块里按模块段名找现成函数，不写 import 语句；
+    兼容 AstrBot 真实模块路径（`data.plugins.astrbot_plugin_livingmemory.*`）
+    与顶层路径（`astrbot_plugin_livingmemory.*`），找不到就返回 None 退回会话级作用域。
     """
     for name, module in list(sys.modules.items()):
-        if not name.startswith("astrbot_plugin_livingmemory"):
+        if not isinstance(name, str) or "astrbot_plugin_livingmemory" not in name.split("."):
             continue
         fn = getattr(module, "resolve_event_memory_access", None)
         if callable(fn):

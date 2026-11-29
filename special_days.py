@@ -560,7 +560,8 @@ def build_proactive_wish_direction(
     if kind == "owner_birthday":
         return (
             f"今天是{op}的生日！{when}你想主动发一句专属生日祝福给{op}："
-            f"语气自然、真心、贴合你平时对{op}的称呼和亲密感；可以带一点俏皮或温柔的惦记，"
+            f"语气自然、真心、贴合你们平时的亲密感（人设或聊天里没定过对{op}的称呼就直接用「你」，"
+            f"别硬加称呼、也别拿你自己的名字叫{op}）；可以带一点俏皮或温柔的惦记，"
             "别写成客套群发祝福，也不要编没发生过的礼物或约会，简短 1–2 句就好。"
         )
     if kind in ("met_anniversary", "met_milestone"):
