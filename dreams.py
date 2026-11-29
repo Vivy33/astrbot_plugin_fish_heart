@@ -97,6 +97,10 @@ CLARITY_CN: dict[str, str] = {
     "forgotten": "已淡忘",
 }
 
+# 非主动问起时的聊天自然梦境注入节流（防止聊正事每轮硬塞或含蓄讲完后重复注入）
+DREAM_NATURAL_HINT_MIN_GAP_SEC = 15 * 60.0
+DREAM_NATURAL_HINT_MAX_COUNT = 3
+
 # 兜底残片（LLM 不可用时使用，统一用默认「他」视角，调用方经 _adapt_prompt 适配双性别）
 FALLBACK_DREAMS: dict[str, list[str]] = {
     "sweet": [
@@ -148,6 +152,8 @@ def default_dream() -> dict[str, Any]:
         "shared": False,
         "shared_ts": 0.0,
         "shared_via": "",
+        "hint_count": 0,
+        "last_hint_ts": 0.0,
         "effect_applied": False,
         "last_tone": "",
         "last_try_ts": 0.0,
@@ -178,7 +184,12 @@ def normalize_dream(raw: Any) -> dict[str, Any]:
             base[k] = str(v)
     for k in ("has_dream", "used_memory", "shared", "effect_applied"):
         base[k] = bool(raw.get(k, False))
-    for k in ("generated_ts", "expires_ts", "shared_ts", "last_try_ts", "snapshot_ts"):
+    try:
+        hc = int(raw.get("hint_count", 0) or 0)
+        base["hint_count"] = max(0, hc)
+    except (TypeError, ValueError):
+        base["hint_count"] = 0
+    for k in ("generated_ts", "expires_ts", "shared_ts", "last_hint_ts", "last_try_ts", "snapshot_ts"):
         try:
             v = float(raw.get(k, 0.0) or 0.0)
             base[k] = v if v == v and v >= 0.0 else 0.0
@@ -369,7 +380,11 @@ def sanitize_dream_output(raw: str, max_chars: int = 110) -> str:
     s = str(raw or "").strip()
     if not s:
         return ""
-    s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"<(think|thinking|thought)>[\s\S]*?</\1>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"<(?:think|thinking|thought)>[\s\S]*$", "", s, flags=re.IGNORECASE)
+    if re.search(r"</(?:think|thinking|thought)>", s, flags=re.IGNORECASE):
+        s = re.sub(r"^[\s\S]*?</(?:think|thinking|thought)>\s*", "", s, flags=re.IGNORECASE)
+    s = s.strip()
     s = re.sub(r"[\r\n]+", " ", s)
     s = re.sub(r"^#+\s*", "", s)
     s = re.sub(r"^(?:梦境(?:残片|记录)?|昨晚的梦)\s*[：:]\s*", "", s)

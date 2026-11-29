@@ -192,6 +192,13 @@
         "invisible": true,
         "hint": "0–20；独立于常规主动的每日配额与冷却，避免一天内反复聊断频繁刷屏（默认 4 次，填 0 等同关闭）。"
       },
+      "chat_checkin_cooldown_minutes": {
+        "type": "int",
+        "description": "停聊轻问 · 两次最小间隔（分钟）",
+        "default": 120,
+        "invisible": true,
+        "hint": "0–720；两次停聊轻问之间至少隔多久（默认 120 分钟），避免短时间反复聊断连续轻问；填 0 不限间隔。"
+      },
       "topic_variety": {
         "type": "bool",
         "description": "主动开口换着话题说",

@@ -243,7 +243,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -948,7 +948,12 @@ def _hits_blame_mild(text: str) -> bool:
 
 
 KW_COMFORT = ("对不起", "抱歉", "我错了", "别生气", "不气了", "哄", "抱抱", "亲亲",
-              "我在呢", "想你", "乖", "没事的", "原谅", "辛苦了", "好啦")
+              "贴贴", "抱着你", "搂着你", "我在呢", "想你", "乖", "没事的", "原谅",
+              "辛苦了", "好啦")
+# 排除“不想贴贴 / 别贴贴 / 不要抱着你 / 不抱抱”等明确否定亲近的表达
+_COMFORT_NEG_RE = re.compile(
+    r"(?:不想|不要|不给|不跟你|不和你|不|别|没)(?:跟你|和你|来|去)?(?:贴贴|抱抱|亲亲|抱着你|搂着你)"
+)
 
 # 夸奖分两档：
 #   praise      —— 明确在夸她 / 谢她（"你真棒""好厉害""谢谢"）
@@ -1040,12 +1045,27 @@ def _hits_praise_soft(text: str) -> bool:
 
 
 def _comfort_not_for_her(text: str) -> bool:
-    """日常档里"乖/抱抱/想你"会被映射成夸奖；但"狗挺乖的""孩子真乖"
+    """日常档里"乖/抱抱/想你/贴贴"会被映射成夸奖；但"狗挺乖的""猫过来贴贴"
     说的是别人/别的东西，不能算夸她。"""
     t = (text or "").strip()
     if "你" in t:
         return False
     return any(k in t for k in PRAISE_SOFT_THIRD + PRAISE_SOFT_OBJECT)
+
+
+def _hits_comfort(text: str) -> bool:
+    """判断是否构成真诚哄/贴贴（剥离否定亲近词，保留「抱抱我」讨抱让路，排除夸奖否定与第三方）。"""
+    t = (text or "").strip()
+    if not t or PRAISE_NEG_RE.search(t) or _comfort_not_for_her(t):
+        return False
+    cleaned = _COMFORT_NEG_RE.sub("", t)
+    if not any(k in cleaned for k in KW_COMFORT):
+        return False
+    # "抱抱我"是他在讨抱（撒娇），不是他在哄她；只有"抱抱我"且没有别的哄词时让给 seeking
+    ask_hug = ("抱抱我" in cleaned) and not any(
+        k in cleaned for k in KW_COMFORT if k != "抱抱"
+    )
+    return not ask_hug
 
 
 # 求安慰 / 撒娇。
@@ -1055,8 +1075,9 @@ def _comfort_not_for_her(text: str) -> bool:
 # 不加这一条，问一句就白送依恋/亲密，还会把"想他"的念头喂饱。
 KW_SEEK_SELF = ("难受", "不开心", "委屈", "想哭", "哭了", "撑不住",
                 "害怕", "好怕", "有点怕")
-# 自带第一人称，直接算
+# 自带第一人称，直接算（排除“不要抱 / 别抱抱我”等否定前缀误撞“要抱”）
 KW_SEEK_PHRASE = ("抱抱我", "要抱")
+_SEEK_PHRASE_RE = re.compile(r"(?<![不别没])(?:抱抱我|要抱)")
 
 
 def _hits_seek(text: str) -> bool:
@@ -1066,7 +1087,7 @@ def _hits_seek(text: str) -> bool:
     更不该把"想他"的念头当成被满足（那句"想知道他有没有想我"会被直接完成）。
     """
     t = text or ""
-    if any(k in t for k in KW_SEEK_PHRASE):
+    if _SEEK_PHRASE_RE.search(t):
         return True
     has_me = "我" in t
     has_you = "你" in t
@@ -1114,10 +1135,140 @@ def _hits_explain(text: str) -> bool:
     return any(k in (text or "") for k in KW_EXPLAIN)
 # 他说要睡了
 KW_GOODNIGHT = ("晚安", "我睡了", "去睡了", "睡觉了", "先睡", "睡啦", "去睡")
-# 排除“别去睡 / 不要说晚安 / 不想去睡 / 别先睡”等劝留表达，避免把挽留误判成晚安收束
+# 排除“别去睡 / 不要说晚安 / 不想去睡 / 别先睡 / 还没睡觉”等劝留与否定表达，避免把挽留误判成晚安收束
 _GOODNIGHT_NEG_RE = re.compile(
-    r"(?:别|不要|不想|不|还没|没)(?:说|道|跟我说|给我说)?(?:晚安|去睡|先睡|睡觉|睡啦)"
+    r"(?:千万别|先别|可别|别|不要|不想|不准|不许|不能|不|还没|没)"
+    r"(?:给我|跟我|对我|和你|跟你|再|快|早点|急着|这么早)?"
+    r"(?:说|道)?"
+    r"(?:晚安|去睡|先睡|睡觉|睡啦|睡了|睡)"
 )
+# 按子句切分并保留末尾问号，使“不想去睡，算了晚安吧”“你先睡吧，我也去睡了”能按子句独立判定
+_GOODNIGHT_CLAUSE_RE = re.compile(r"[^，,。！!？?；;\n]+[？?]?")
+# 谈论功能/机制或回顾过去说过晚安（并非当下道晚安/去睡）
+_GOODNIGHT_META_RE = re.compile(
+    r"(?:睡前(?:自然)?(?:道|发|主动)?晚安|晚安(?:功能|模式|提示|机制|开关|抓包|拆台|测试|模板|文案|脚本|配置|触发|消息|词)"
+    r"|(?:道|说)(?:过|完)晚安|(?:发|回|说)了(?:个|一声|一句)?晚安"
+    r"|(?:功能|机制|触发|测试|配置|开关|抓包|拆台|代码|逻辑|规则))"
+)
+# 问句/疑问表达（“你去睡了吗”“睡啦？”“打算几点去睡”）
+_GOODNIGHT_Q_WORDS_RE = re.compile(
+    r"(?:是不是|有没有|要不要|能不|行不|怎么|为什么|为啥|几点|什么时候|干嘛|难道)"
+)
+_GOODNIGHT_TAIL_Q_RE = re.compile(
+    r"(?:晚安|我睡了|去睡了|睡觉了|先睡|睡啦|去睡)(?:了)?(?:吗|么|没(?:有)?|不|嘛)?[？?]"
+    r"|(?:晚安|我睡了|去睡了|睡觉了|先睡|睡啦|去睡)(?:了)?(?:吗|么|没(?:有)?)(?=$|[？?！!~～\s])"
+)
+# 第二人称劝睡（“你先睡吧 / 快去睡 / 早点去睡 / 你也该去睡了 / 催你去睡”）
+_GOODNIGHT_URGE_HER_RE = re.compile(
+    r"(?:(?<![陪跟和给帮替想爱抱亲哄])(?:你|您)[^，,。！!？?；;\n]{0,4}"
+    r"|(?:快点|快|赶紧|早点|赶快|抓紧|乖乖|好好)(?:去)?"
+    r"|(?:叫|让|劝|催|陪|哄|带)(?:你|您))"
+    r"(?:去睡了|睡觉了|先睡|睡啦|去睡)"
+)
+# 明确第一人称自己要睡（优先于劝睡/他人排除，如“我快去睡了 / 我早点去睡 / 你先睡我也去睡”）
+_GOODNIGHT_SELF_SLEEP_RE = re.compile(
+    r"(?<![给帮替叫让劝催陪哄带])我(?:也|先|就|要|得|准备|打算|快|早点|赶紧|先去|也去|要去|准备去|打算去|快去|早点去|补(?:个)?觉|困了|累了){0,3}"
+    r"(?:睡了|去睡了|睡觉了|先睡|睡啦|去睡)"
+)
+# 第三方主语（“我室友先睡了 / 我妈睡觉了 / 猫睡啦 / 他去睡了”）
+_GOODNIGHT_THIRD_RE = re.compile(
+    r"(?:室友|舍友|同学|同事|朋友|家人|我爸|我妈|老爸|老妈|我哥|我姐|我弟|我妹|"
+    r"儿子|女儿|孩子|小孩|猫|狗|宠物|别人|群友|老板|领导|他们|她们|他|她|它)"
+)
+# 对第三方或第三方转述“晚安”（避免误伤“小猫晚安”“哥哥晚安”这类昵称道晚安）
+_GOODNIGHT_THIRD_GN_RE = re.compile(
+    r"(?:(?:给|跟|对|向)(?:室友|舍友|同学|同事|朋友|家人|我爸|我妈|老板|领导|别人|群友|他们|她们|他|她)[^，,。！!？?；;\n]{0,4}晚安"
+    r"|(?:室友|舍友|同学|同事|朋友|家人|我爸|我妈|老板|领导|别人|群友|他们|她们|他|她)[^，,。！!？?；;\n]{0,4}(?:说|发|道|回)[^，,。！!？?；;\n]{0,2}晚安)"
+)
+# 过去/假设语境（“昨晚很早去睡了 / 如果我先睡了”；注意排除“那晚安”）
+_GOODNIGHT_PAST_OR_IF_RE = re.compile(
+    r"(?:昨天|昨晚(?!安)|昨夜|前天|之前|以前|上次|那次|那晚(?!安)|如果|要是|假如|万一|假设)"
+)
+_KW_GOODNIGHT_SLEEP_ONLY = tuple(k for k in KW_GOODNIGHT if k != "晚安")
+
+
+def _goodnight_kind(text: str) -> str:
+    """判定用户是否向她道晚安或说自己要去睡：返回 'goodnight' / 'sleep' / ''。
+
+    - 统一先剔除否定与劝留表达，排除问句、第二人称劝睡、第三方主语、功能讨论与过去/假设语境；
+    - 返回值区分明确含「晚安」（'goodnight'）与仅说「去睡了/先睡了/睡啦」（'sleep'），
+      供晚安抓包起因与拆台 prompt 按场景自然区分。
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    found = ""
+    for raw_seg in _GOODNIGHT_CLAUSE_RE.findall(t):
+        raw_seg = raw_seg.strip()
+        if not raw_seg:
+            continue
+        has_qmark = raw_seg.endswith(("?", "？"))
+        seg = _GOODNIGHT_NEG_RE.sub("", raw_seg).strip()
+        if not seg or not any(k in seg for k in KW_GOODNIGHT):
+            continue
+        if _GOODNIGHT_META_RE.search(raw_seg):
+            continue
+        if has_qmark or _GOODNIGHT_Q_WORDS_RE.search(seg) or _GOODNIGHT_TAIL_Q_RE.search(seg):
+            continue
+        if "晚安" in seg:
+            if _GOODNIGHT_THIRD_GN_RE.search(seg) or _GOODNIGHT_PAST_OR_IF_RE.search(seg):
+                continue
+            return "goodnight"
+        if any(k in seg for k in _KW_GOODNIGHT_SLEEP_ONLY):
+            if _GOODNIGHT_PAST_OR_IF_RE.search(seg):
+                continue
+            if not _GOODNIGHT_SELF_SLEEP_RE.search(seg):
+                if _GOODNIGHT_THIRD_RE.search(seg):
+                    continue
+                if _GOODNIGHT_URGE_HER_RE.search(seg):
+                    continue
+            if not found:
+                found = "sleep"
+    return found
+
+
+def _hits_goodnight(text: str) -> bool:
+    return bool(_goodnight_kind(text))
+
+
+# 鱼主醒来/早安问候识别（用于私聊回来报醒来后加快旧晚安/说睡抓包残留消解）
+_WAKE_UP_NEG_RE = re.compile(
+    r"(?:还没|没|不想|不要|不|别|未)(?:这么早|那么早|太早|早点)?(?:睡)?(?:醒|起床|起来)"
+)
+_WAKE_UP_FUTURE_RE = re.compile(
+    r"(?:昨天|昨晚(?!安)|昨夜|前天|明天|后天|明早|等(?:我|会儿|一会)?|待会|回头|如果|要是|假如|万一)"
+)
+_WAKE_UP_HIT_RE = re.compile(
+    r"(?:(?:刚)?睡醒(?:了|啦)|刚醒|刚睡醒|刚眯醒|补完觉|午睡醒|醒了|醒啦|"
+    r"(?:刚)?起床(?:了|啦)|刚起床|我起来(?:了|啦)|起来啦|早安|早上好)"
+)
+
+
+def _hits_wake_up(text: str) -> bool:
+    """判断鱼主是否在私聊里报自己醒来/早安（排除否定、问她、未来计划与第三方）。"""
+    t = (text or "").strip()
+    if not t:
+        return False
+    for raw_seg in _GOODNIGHT_CLAUSE_RE.findall(t):
+        raw_seg = raw_seg.strip()
+        if not raw_seg or raw_seg.endswith(("?", "？")):
+            continue
+        if _GOODNIGHT_Q_WORDS_RE.search(raw_seg) or re.search(
+            r"(?:醒|起床|起来)(?:了)?(?:吗|么|没(?:有)?)(?=$|[？?！!~～\s])",
+            raw_seg,
+        ):
+            continue
+        if _WAKE_UP_FUTURE_RE.search(raw_seg):
+            continue
+        seg = _WAKE_UP_NEG_RE.sub("", raw_seg).strip()
+        if not seg or not _WAKE_UP_HIT_RE.search(seg):
+            continue
+        if _GOODNIGHT_THIRD_RE.search(seg):
+            continue
+        if "你" in seg and "我" not in seg and "早安" not in seg and "早上好" not in seg:
+            continue
+        return True
+    return False
 # 他求助：责任感被唤起
 KW_REQUEST = ("帮我", "帮忙", "怎么办", "怎么做", "教教我", "帮我看看", "看下这个")
 # 他分享东西
@@ -1416,12 +1567,32 @@ _CHAT_CHECKIN_SHORT_ACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 鱼主道别类（先剔除「别说晚安 / 不想睡 / 别走」等挽留表达，再判是否道别）
+# 鱼主道别/去睡类（先剔除「别说晚安 / 不想睡 / 别走 / 不午睡 / 刚补完觉」等挽留、否定与已醒态，再判是否道别）
 _CHAT_BYE_NEG_RE = re.compile(
-    r"(?:别|不要|不想|不|还没|没)(?:说|道|跟我说|给我说|跟你说|和你说|对你说)?(?:晚安|去睡|先睡|睡觉|睡啦|拜拜|掰掰|再见|走|下线|撤|溜|不聊了)"
+    r"(?:千万别|先别|别|不要|不想|不|还没|没)(?:说|道|跟我说|给我说|跟你说|和你说|对你说|去|要|想)?"
+    r"(?:晚安|去睡|先睡|睡觉|睡啦|拜拜|掰掰|再见|走|下线|撤|溜|不聊了|"
+    r"补(?:个)?觉|午睡|午休|小睡|睡(?:个)?午觉|眯(?:一)?会(?:儿)?|眯一下|再睡(?:一)?会(?:儿)?|睡(?:一)?会(?:儿)?|睡(?:个)?回笼觉|回笼觉)"
+    r"|(?:刚|刚刚|刚才|已经|终于)(?:补完觉|睡完午觉|午睡醒|午休完|午休结束|小睡醒|眯完|睡醒|"
+    r"补(?:了)?(?:个)?觉|午睡(?:了)?|午休(?:了)?|小睡(?:了)?|眯(?:了)?(?:一)?会(?:儿)?|睡(?:了)?(?:一)?会(?:儿)?|睡(?:了)?(?:个)?回笼觉)了?"
+    r"|(?:补完觉|睡完午觉|午睡醒|午休完|午休结束|小睡醒|眯完|睡醒)了?"
+    r"|(?:补觉|午睡|午休|小睡|回笼觉)(?:刚|已经)?(?:醒|起来|结束|完)了?"
+)
+# 仅作用于鱼主原话：排除问鱼鱼小睡、谈非当下小睡、评价过去小睡或询问是否小睡
+# （如「你午睡了吗」「你去午睡吧」「昨天午睡太久」「今天午睡没睡好」「下午要不要午睡呢」）
+_CHAT_NAP_WORDS_PAT = (
+    r"(?:补(?:个)?觉|午睡|午休|小睡|睡(?:个)?午觉|"
+    r"眯(?:一)?会(?:儿)?|眯一下|再睡(?:一)?会(?:儿)?|睡(?:一)?会(?:儿)?|睡(?:个)?回笼觉|回笼觉)"
+)
+_CHAT_NAP_OWNER_NON_SELF_RE = re.compile(
+    r"(?:你|您)(?:在|是不是在|是不是要|要|想|去|刚|快|快去|先|先去|好好)?" + _CHAT_NAP_WORDS_PAT
+    + r"|(?:昨天|前天|昨晚|明天|后天|下周|周末|过几天|改天|以前|之前|刚才)(?:要|得|去|想|会|还要|又要)?" + _CHAT_NAP_WORDS_PAT
+    + r"|(?:要不要|该不该|能不能|可以|是不是|适合|打算几点|几点去)(?:去)?" + _CHAT_NAP_WORDS_PAT
+    + r"|" + _CHAT_NAP_WORDS_PAT + r"(?:了|睡)?(?:太久|很久|好久|没睡好|睡不着|不着|一小时|半小时|一会儿就醒|好不好|行不行|吗|么|[？?])"
 )
 _CHAT_BYE_RE = re.compile(
     r"(?:晚安|我睡了|去睡了|睡觉了|先睡|睡啦|去睡|要睡了|准备睡|"
+    r"补觉|补个觉|午睡|午休|小睡|睡午觉|睡个午觉|"
+    r"眯一会儿|眯一会|眯会儿|眯一下|再睡一会儿|再睡一会|再睡会儿|睡一会儿|睡一会|睡会儿|回笼觉|"
     r"拜拜|掰掰|再见|回见|下次见|回头见|下次聊|下次再聊|改天聊|改天再聊|"
     r"明天聊|明天再聊|回头聊|回头再聊|有空再聊|空了再聊|"
     r"先下了|我下了|下线了|先退了|先撤了|我撤了|先溜了|我溜了|"
@@ -1480,9 +1651,11 @@ _CHAT_WAIT_TAIL_RE = re.compile(
     r"(?:一下|一会|一会儿|哈|呀|啊|哦|噢|啦|嘛|吧|~|～|!|！|。|\.)*$"
 )
 
-# 鱼鱼本轮回复收尾（她自己已经道别或送他去忙/等他回来）
+# 鱼鱼本轮回复收尾（她自己已经道别或送他去忙/休息/等他回来）
 _CHAT_BOT_CLOSE_RE = re.compile(
     r"(?:晚安|好梦|早点睡|快去睡|睡吧|去睡吧|准备去睡|要去睡|先去睡|先睡了|先睡啦|睡咯|拜拜|掰掰|再见|明天见|下次见|下次聊|改天聊|回头聊|"
+    r"(?:快去|赶紧去|早点去|乖乖去|先去|去|好好|多)(?:补觉|补个觉|午睡|午休|小睡|睡个?午觉|眯一会儿|眯一会|眯会儿|眯一下|再睡一会儿|再睡一会|再睡会儿|睡一会儿|睡一会|睡会儿|睡个?回笼觉)(?!(?:了)?(?:吗|么|呢|[？?]))|"
+    r"(?:补觉|补个觉|午睡|午休|小睡|睡个?午觉|眯一会儿|眯一会|眯会儿|眯一下|再睡一会儿|再睡一会|再睡会儿|睡一会儿|睡一会|睡会儿|睡个?回笼觉)(?:吧|呀|啦|咯|去)|"
     r"去忙吧|先忙吧|先去忙|快去忙|忙完再聊|忙完再说|忙完找我|忙完回我|"
     r"等你回来|等你忙完|我等你回|那我等你|回来再聊|回来再说|"
     r"那你先去吧|你先去吧|快去吧|去吧去吧|"
@@ -1745,6 +1918,36 @@ def parse_clock(text: str) -> tuple[int, int] | None:
     return None
 
 
+_THINK_PAIR_RE = re.compile(
+    r"<(think|thinking|thought)>[\s\S]*?</\1>", re.IGNORECASE
+)
+_THINK_UNCLOSED_RE = re.compile(
+    r"<(?:think|thinking|thought)>[\s\S]*$", re.IGNORECASE
+)
+_THINK_STRAY_CLOSE_RE = re.compile(
+    r"^[\s\S]*?</(?:think|thinking|thought)>\s*", re.IGNORECASE
+)
+
+
+def _strip_think_tags(raw: str) -> str:
+    """清除思考模型（DeepSeek-R1 / Qwen3 等）输出中的思维链标签，防泄漏或误判超长。"""
+    s = str(raw or "")
+    if not s:
+        return ""
+    s = _THINK_PAIR_RE.sub("", s)
+    s = _THINK_UNCLOSED_RE.sub("", s)
+    if re.search(r"</(?:think|thinking|thought)>", s, re.IGNORECASE):
+        s = _THINK_STRAY_CLOSE_RE.sub("", s)
+    return s.strip()
+
+
+def _clean_llm_reply(raw: str) -> str:
+    """统一清洗主动出站 LLM 生成的短句（去思维链标签、行首动作括号与首尾引号）。"""
+    t = _strip_think_tags(raw).strip("\"'“”「」『』 ")
+    t = re.sub(r"^(?:[（(][^）)\n]{0,30}[）)]\s*)+", "", t).strip()
+    return t.strip("\"'“”「」『』 ")
+
+
 def new_state() -> dict:
     return {
         "version": STATE_VERSION,
@@ -1904,6 +2107,7 @@ def new_state() -> dict:
                 "day": "", "wake_token": "", "has_dream": False, "tone": "", "label": "",
                 "text": "", "src": "", "used_memory": False, "generated_ts": 0.0,
                 "expires_ts": 0.0, "shared": False, "shared_ts": 0.0, "shared_via": "",
+                "hint_count": 0, "last_hint_ts": 0.0,
                 "effect_applied": False, "last_tone": "", "last_try_ts": 0.0,
                 "snapshot": {}, "snapshot_day": "", "snapshot_ts": 0.0,
             }
@@ -1995,10 +2199,19 @@ def new_state() -> dict:
             if doubt_mod is not None
             else {
                 "last_goodnight_ts": 0.0,
+                "last_goodnight_style": "",
                 "goodnight_caught_ts": 0.0,
                 "dm_ignore_group_count": 0,
                 "dm_ignore_caught_ts": 0.0,
                 "last_calm_recover_ts": 0.0,
+                "proactive_dm": True,
+                "sleep_catch_dm_due_ts": 0.0,
+                "sleep_catch_dm_expires_ts": 0.0,
+                "sleep_catch_dm_catch_ts": 0.0,
+                "sleep_catch_dm_last_ts": 0.0,
+                "sleep_catch_dm_last_text": "",
+                "sleep_catch_dm_text": "",
+                "sleep_catch_dm_style": "",
                 "cooldowns": {},
             }
         ),
@@ -4297,6 +4510,7 @@ class EmotionCore(Star):
         meta["sleep_catch_dm_expires_ts"] = 0.0
         meta["sleep_catch_dm_catch_ts"] = 0.0
         meta["sleep_catch_dm_text"] = ""
+        meta["sleep_catch_dm_style"] = ""
         self.state["doubt_meta"] = meta
 
     def _note_calm_recovery_if_crossed(
@@ -4395,16 +4609,7 @@ class EmotionCore(Star):
         has_neg_or_fake = has_neg or is_fake
         is_apology = ("apology" in ev_set) or (bool(t) and any(k in t for k in KW_APOLOGY))
         is_explain = ("explain" in ev_set) or (bool(t) and _hits_explain(t))
-        ask_hug = bool(t) and ("抱抱我" in t) and not any(
-            k in t for k in KW_COMFORT if k != "抱抱"
-        )
-        is_comfort = ("comfort" in ev_set) or (
-            bool(t)
-            and not ask_hug
-            and any(k in t for k in KW_COMFORT)
-            and not PRAISE_NEG_RE.search(t)
-            and not _comfort_not_for_her(t)
-        )
+        is_comfort = ("comfort" in ev_set) or (bool(t) and _hits_comfort(t))
         # 群友模式里的非鱼主群友：绝不碰鱼主全局怀疑值，只维护其个人定向戒心；
         # 群友把她哄回日常也不算「鱼主刚哄好」，不刷新鱼主的反复横跳窗口。
         if is_member:
@@ -4444,11 +4649,21 @@ class EmotionCore(Star):
                 <= doubt_mod.GOODNIGHT_CATCH_MAX_SEC
                 and last_dm <= last_gn + 60.0
             ):
+                gn_style = (
+                    "sleep"
+                    if str(meta_now.get("last_goodnight_style") or "").strip() == "sleep"
+                    else "goodnight"
+                )
+                catch_why = (
+                    "刚在私聊说要去睡，转头又在群里冒泡"
+                    if gn_style == "sleep"
+                    else "刚在私聊道过晚安，转头又在群里冒泡"
+                )
                 added = self._add_doubt(
                     30.0,
                     doubt_mod.KIND_CATCH,
                     "goodnight_group",
-                    "刚在私聊道过晚安，转头又在群里冒泡",
+                    catch_why,
                     now_ts=now_ts,
                     private=False,
                 ) or added
@@ -4462,6 +4677,7 @@ class EmotionCore(Star):
                 dm_m["sleep_catch_dm_expires_ts"] = now_ts + delay_sec + SLEEP_CATCH_DM_EXPIRE_SEC
                 dm_m["sleep_catch_dm_catch_ts"] = now_ts
                 dm_m["sleep_catch_dm_text"] = (text or "").strip()[:80]
+                dm_m["sleep_catch_dm_style"] = gn_style
                 self.state["doubt_meta"] = dm_m
             # 2) 晾私聊聊群：主动私聊等回话 ≥30 分钟未回，却在群里连聊 ≥2 句
             #    （群友模式下主动发到群里的那条不算「私聊等回话」）
@@ -4491,6 +4707,8 @@ class EmotionCore(Star):
             meta_now["dm_ignore_group_count"] = 0
             if is_goodnight:
                 meta_now["last_goodnight_ts"] = now_ts
+                gn_kind = _goodnight_kind(t)
+                meta_now["last_goodnight_style"] = gn_kind if gn_kind in ("goodnight", "sleep") else "goodnight"
 
         # 3) 吵后反复横跳：刚哄好回日常 12 小时内又挨中/重责或敷衍
         whiplash_hit = False
@@ -4567,24 +4785,67 @@ class EmotionCore(Star):
                     )
             if self._doubt_value() > 0.0:
                 dom = self._doubt_kind(now_ts)
+                gn_row = (
+                    doubt_mod.latest_code_row(
+                        self._doubt_log(now_ts),
+                        "goodnight_group",
+                        now_ts=now_ts,
+                        max_age_hours=24.0,
+                    )
+                    if not is_group
+                    else None
+                )
+                has_gn_doubt = gn_row is not None
+                gn_age_sec = (
+                    max(0.0, now_ts - float(gn_row.get("ts", 0.0) or 0.0))
+                    if gn_row is not None
+                    else 0.0
+                )
+                gn_drop = ("goodnight_group",) if has_gn_doubt else ()
+                is_wake = bool(t) and _hits_wake_up(t)
                 if is_explain:
                     self._relieve_doubt(
                         28.0 if dom == doubt_mod.KIND_GUARDED else 32.0,
                         now_ts=now_ts,
+                        drop_codes=gn_drop,
                         note_label="说清楚了",
                     )
                 elif is_apology:
                     self._relieve_doubt(
                         20.0 if dom == doubt_mod.KIND_GUARDED else 24.0,
                         now_ts=now_ts,
+                        drop_codes=gn_drop,
                         note_label="认真道歉",
                     )
                 elif is_comfort:
-                    self._relieve_doubt(
-                        10.0 if dom == doubt_mod.KIND_GUARDED else 18.0,
-                        now_ts=now_ts,
-                        note_label="认真哄",
-                    )
+                    if has_gn_doubt and dom != doubt_mod.KIND_GUARDED:
+                        drop_amt = 30.0 if is_wake else 26.0
+                        self._relieve_doubt(
+                            drop_amt,
+                            now_ts=now_ts,
+                            drop_codes=gn_drop,
+                            note_label="认真哄",
+                        )
+                    else:
+                        self._relieve_doubt(
+                            10.0 if dom == doubt_mod.KIND_GUARDED else 18.0,
+                            now_ts=now_ts,
+                            note_label="认真哄",
+                        )
+                elif has_gn_doubt and dom != doubt_mod.KIND_GUARDED and is_wake:
+                    if gn_age_sec >= 30 * 60.0:
+                        self._relieve_doubt(
+                            28.0,
+                            now_ts=now_ts,
+                            drop_codes=gn_drop,
+                            note_label="睡醒来找",
+                        )
+                    else:
+                        self._relieve_doubt(
+                            18.0,
+                            now_ts=now_ts,
+                            note_label="醒来来找",
+                        )
 
     def _has_other_anger_target(
         self, key: str, threshold: float = ANGER_TARGET_MIN
@@ -5815,7 +6076,7 @@ class EmotionCore(Star):
         # 1) 敷衍式哄（只在委屈以上才成立）
         dismissive_only = False
         if mode in (MODE_WRONGED, MODE_ANGRY, MODE_AFRAID, MODE_SHUT) and _hits_fake(t):
-            if any(k in t for k in KW_COMFORT):
+            if any(k in _COMFORT_NEG_RE.sub("", t) for k in KW_COMFORT):
                 # 嘴上在哄，语气却在打发 → 哄的进度作废
                 events.append("fake_comfort")
                 st["comfort_streak"] = 0
@@ -5870,41 +6131,27 @@ class EmotionCore(Star):
             events.append(self._praise_event("praise_soft", speaker_key))
 
         # 3.5) 真诚哄（平静但还有残留冤枉时也算哄）
-        #      "你不乖" 里的"乖"是哄词，但整句是批评，不能当夸奖结算。
-        if (
-            not events
-            and any(k in t for k in KW_COMFORT)
-            and not PRAISE_NEG_RE.search(t)
-            and not _comfort_not_for_her(t)
-        ):
-            # "抱抱我"是他在**讨抱**（撒娇），不是他在哄她。
-            # `KW_COMFORT` 里有"抱抱"，如果不让路，这句话会被当成哄——
-            # 委屈档里他讨个抱就能抵掉 −30 责怪，方向是反的。
-            # 只有"抱抱我"且没有别的哄词时让给下面的 seeking；
-            # "抱抱""抱抱你""乖，抱抱我"仍按哄算。
-            ask_hug = "抱抱我" in t and not any(
-                k in t for k in KW_COMFORT if k != "抱抱"
-            )
-            if not ask_hug:
-                # "乖，别闹了""乖，别哭了"是在哄小孩，不是在夸她
-                coax = "乖" in t and any(k in t for k in PRAISE_SOFT_COMFORT)
-                if coax:
-                    events.append("comfort")
-                elif mode != MODE_CALM or float(st.get("blame_pressure", 0.0)) > 0.5:
-                    events.append("comfort")
-                    # 生气档普通哄不算进度；也不要把"抱抱"偷偷攒到
-                    # 之后褪成委屈时再用——那时她已经被哄过一次却没消气。
-                    if mode != MODE_ANGRY:
-                        st["comfort_streak"] = int(st.get("comfort_streak", 0)) + 1
-                else:
-                    events.append("praise")
+        #      "你不乖""不想贴贴" 不能当夸奖结算；"抱抱我"留给下面的 seeking 讨抱让路。
+        if not events and _hits_comfort(t):
+            # "乖，别闹了""乖，别哭了"是在哄小孩，不是在夸她
+            coax = "乖" in t and any(k in t for k in PRAISE_SOFT_COMFORT)
+            if coax:
+                events.append("comfort")
+            elif mode != MODE_CALM or float(st.get("blame_pressure", 0.0)) > 0.5:
+                events.append("comfort")
+                # 生气档普通哄不算进度；也不要把"抱抱"偷偷攒到
+                # 之后褪成委屈时再用——那时她已经被哄过一次却没消气。
+                if mode != MODE_ANGRY:
+                    st["comfort_streak"] = int(st.get("comfort_streak", 0)) + 1
+            else:
+                events.append("praise")
 
         # 4) 普通 / 分享 / 道晚安 / 求助 / 夸奖 / 逗她 / 求安慰
         praise_tier = _hits_praise(t, soft_praise_on)
         if not events:
             if "[图片]" in t or any(k in t for k in KW_SHARE):
                 events.append("share")
-            elif any(k in t for k in KW_GOODNIGHT):
+            elif _hits_goodnight(t):
                 events.append("goodnight")
             elif any(k in t for k in KW_REQUEST):
                 events.append("request")
@@ -5957,7 +6204,7 @@ class EmotionCore(Star):
                 provider.text_chat(prompt=prompt, system_prompt=system_prompt),
                 timeout=8.0,
             )
-            raw = str(getattr(resp, "completion_text", "") or "")
+            raw = _strip_think_tags(getattr(resp, "completion_text", "") or "")
             match = re.search(r"\{[^{}]*\}", raw, re.S)
             if not match:
                 return ""
@@ -6572,6 +6819,8 @@ class EmotionCore(Star):
                 asleep=bool(sleep_after.get("asleep")),
             )
             if dream_block and self._attach_injection(request, dream_block):
+                if dreams_mod is not None and not dreams_mod.is_asking_dream(text):
+                    self._note_dream_natural_hint(now_dt)
                 self._dbg("已注入梦境提示")
             # 若本轮陪聊过点期间鱼主道了晚安，回完本句后安心睡着；
             # 否则若本轮对话（仅限私聊或群内直接叫她的鱼主）把情绪型失眠哄好了（且距起床 ≥2h），回完本句后安心睡着；
@@ -8130,6 +8379,13 @@ class EmotionCore(Star):
             lim = 4
         return max(0, min(20, lim))
 
+    def _chat_checkin_cooldown_sec(self) -> float:
+        try:
+            mins = float(self._cfg("proactive.chat_checkin_cooldown_minutes", 120))
+        except (TypeError, ValueError):
+            mins = 120.0
+        return max(0.0, min(720.0, mins)) * 60.0
+
     def _last_chat_checkin_ts(self) -> float:
         return float(self._chat_checkin_state().get("last_sent_ts", 0.0) or 0.0)
 
@@ -8151,7 +8407,7 @@ class EmotionCore(Star):
         t = (text or "").strip()
         if not t:
             return ""
-        bye_src = _CHAT_BYE_NEG_RE.sub("", t)
+        bye_src = _CHAT_NAP_OWNER_NON_SELF_RE.sub("", _CHAT_BYE_NEG_RE.sub("", t))
         if _CHAT_BYE_RE.search(bye_src):
             return "bye"
         busy_src = _CHAT_BUSY_CLEAN_RE.sub("", t)
@@ -8256,6 +8512,18 @@ class EmotionCore(Star):
             self._clear_pending_chat_checkin()
             return False
 
+        lo, hi = self._chat_checkin_range()
+        cd_sec = self._chat_checkin_cooldown_sec()
+        last_sent = float(cc.get("last_sent_ts", 0.0) or 0.0)
+        if cd_sec > 0.0 and last_sent > 0.0 and (now + hi * 60.0 - last_sent) < cd_sec:
+            self._clear_pending_chat_checkin()
+            self._dbg(
+                "停聊轻问仍在冷却期（距上次 %.0f/%.0f 分钟），本轮不挂计时",
+                max(0.0, now - last_sent) / 60.0,
+                cd_sec / 60.0,
+            )
+            return False
+
         owner_text = (owner_text_fallback or "").strip()
         if (
             str(cc.get("last_owner_umo") or "").strip() == umo
@@ -8269,8 +8537,11 @@ class EmotionCore(Star):
             self._dbg("私聊停聊轻问豁免（%s），本轮不挂计时", reason)
             return False
 
-        lo, hi = self._chat_checkin_range()
         delay_min = float(lo) if lo == hi else random.uniform(float(lo), float(hi))
+        due_ts = now + delay_min * 60.0
+        if cd_sec > 0.0 and last_sent > 0.0 and due_ts < last_sent + cd_sec:
+            due_ts = last_sent + cd_sec
+            delay_min = max(0.0, (due_ts - now) / 60.0)
         owner_ts = max(
             float(st.get("last_private_msg", 0.0) or 0.0),
             float(cc.get("last_owner_ts", 0.0) or 0.0),
@@ -8279,8 +8550,8 @@ class EmotionCore(Star):
         cc["owner_ts"] = owner_ts
         cc["bot_ts"] = now
         cc["delay_min"] = round(delay_min, 2)
-        cc["due_ts"] = now + delay_min * 60.0
-        cc["expires_ts"] = cc["due_ts"] + CHAT_CHECKIN_EXPIRE_MINUTES * 60.0
+        cc["due_ts"] = due_ts
+        cc["expires_ts"] = due_ts + CHAT_CHECKIN_EXPIRE_MINUTES * 60.0
         self._dbg("已安排私聊停聊轻问：%.1f 分钟后（区间 %d–%d）", delay_min, lo, hi)
         return True
 
@@ -8422,8 +8693,7 @@ class EmotionCore(Star):
         timeline_rows = [r for r in (st.get("recent") or []) if isinstance(r, dict)]
 
         def clean_reply(raw: str) -> str:
-            t = str(raw or "").strip().strip("\"'“”")
-            return re.sub(r"^[（(].*?[）)]\s*", "", t).strip()
+            return _clean_llm_reply(raw)
 
         try:
             provider = self.context.get_using_provider(umo)
@@ -8531,6 +8801,18 @@ class EmotionCore(Star):
             self._save_state()
             return False
 
+        cd_sec = self._chat_checkin_cooldown_sec()
+        last_sent = float(cc.get("last_sent_ts", 0.0) or 0.0)
+        if cd_sec > 0.0 and last_sent > 0.0 and (now - last_sent) < cd_sec:
+            self._clear_pending_chat_checkin()
+            self._save_state()
+            self._dbg(
+                "停聊轻问仍在冷却期（距上次 %.0f/%.0f 分钟），取消发送",
+                max(0.0, now - last_sent) / 60.0,
+                cd_sec / 60.0,
+            )
+            return False
+
         try:
             self._llm_busy = True
             gap_sec = max(60.0, now - max(owner_ts, bot_ts))
@@ -8544,12 +8826,19 @@ class EmotionCore(Star):
             st_now = self.state
             cc_now = self._chat_checkin_state()
             sleep_recheck = self._sleep_info(self._now())
+            cd_recheck = self._chat_checkin_cooldown_sec()
+            last_sent_recheck = float(cc_now.get("last_sent_ts", 0.0) or 0.0)
             if (
                 not self._cfg("enabled", True)
                 or not self._cfg("proactive.enabled", True)
                 or not self._cfg("proactive.chat_checkin_enabled", True)
                 or float(cc_now.get("due_ts", 0.0) or 0.0) <= 0.0
                 or abs(float(cc_now.get("bot_ts", 0.0) or 0.0) - bot_ts) > 0.01
+                or (
+                    cd_recheck > 0.0
+                    and last_sent_recheck > 0.0
+                    and (time.time() - last_sent_recheck) < cd_recheck
+                )
                 or float(st_now.get("last_private_msg", 0.0) or 0.0) > owner_ts + 0.01
                 or float(st_now.get("last_proactive", 0.0) or 0.0) > bot_ts + 0.5
                 or mode_of(float(st_now.get("blame_pressure", 0.0))) == MODE_SHUT
@@ -8685,6 +8974,42 @@ class EmotionCore(Star):
         """过去 6 小时内双方是否已说过晚安/去睡，避免重复道晚安。"""
         now = time.time() if now_ts is None else float(now_ts)
         max_age = SLEEP_ASK_WINDOW_HOURS * 3600.0
+
+        def _row_said(is_owner_row: bool, body: str) -> bool:
+            if is_owner_row:
+                if _hits_goodnight(body):
+                    return True
+                for seg in _GOODNIGHT_CLAUSE_RE.findall(body):
+                    seg = seg.strip()
+                    if not seg or seg.endswith(("?", "？")):
+                        continue
+                    cleaned = _GOODNIGHT_NEG_RE.sub("", seg)
+                    if (
+                        re.search(r"要睡了|准备睡", cleaned)
+                        and not _GOODNIGHT_META_RE.search(seg)
+                        and not _GOODNIGHT_Q_WORDS_RE.search(cleaned)
+                        and not re.search(
+                            r"(?:要睡了|准备睡)(?:吗|么|没(?:有)?)(?=$|[？?！!~～\s])",
+                            cleaned,
+                        )
+                        and not _GOODNIGHT_THIRD_RE.search(cleaned)
+                        and not ("你" in cleaned and "我" not in cleaned)
+                    ):
+                        return True
+                return False
+            for seg in _GOODNIGHT_CLAUSE_RE.findall(body):
+                seg = seg.strip()
+                if not seg or seg.endswith(("?", "？")):
+                    continue
+                if _GOODNIGHT_META_RE.search(seg):
+                    continue
+                cleaned = _GOODNIGHT_NEG_RE.sub("", seg)
+                if _KW_SLEEP.search(cleaned) and not re.search(
+                    r"(?:吗|么|没(?:有)?)(?=$|[？?！!~～\s])", cleaned
+                ):
+                    return True
+            return False
+
         for row in reversed(self.state.get("recent") or []):
             if not isinstance(row, dict):
                 continue
@@ -8697,10 +9022,8 @@ class EmotionCore(Star):
             body = str(row.get("t") or "").strip()
             if not body:
                 continue
-            if role in ("user", "bot"):
-                cleaned = _CHAT_BYE_NEG_RE.sub("", body)
-                if _KW_SLEEP.search(cleaned):
-                    return True
+            if role in ("user", "bot") and _row_said(role == "user", body):
+                return True
         if is_group:
             for row in reversed(self.state.get("group_tail") or []):
                 if not isinstance(row, dict):
@@ -8714,8 +9037,7 @@ class EmotionCore(Star):
                 body = str(row.get("t") or "").strip()
                 if not body or who not in ("owner", "her"):
                     continue
-                cleaned = _CHAT_BYE_NEG_RE.sub("", body)
-                if _KW_SLEEP.search(cleaned):
+                if _row_said(who == "owner", body):
                     return True
         return False
 
@@ -8904,8 +9226,7 @@ class EmotionCore(Star):
         timeline_rows = [r for r in (st.get(source) or []) if isinstance(r, dict)]
 
         def clean_reply(raw: str) -> str:
-            t = str(raw or "").strip().strip("\"'“”")
-            return re.sub(r"^[（(].*?[）)]\s*", "", t).strip()
+            return _clean_llm_reply(raw)
 
         try:
             provider = self.context.get_using_provider(umo)
@@ -9118,10 +9439,13 @@ class EmotionCore(Star):
         meta["sleep_catch_dm_expires_ts"] = 0.0
         meta["sleep_catch_dm_catch_ts"] = 0.0
         meta["sleep_catch_dm_text"] = ""
+        meta["sleep_catch_dm_style"] = ""
         self.state["doubt_meta"] = meta
         return had
 
-    async def _gen_sleep_catch_dm_text(self, umo: str, group_snippet: str = "") -> str:
+    async def _gen_sleep_catch_dm_text(
+        self, umo: str, group_snippet: str = "", style: str = ""
+    ) -> str:
         persona_sp = await self._persona_system_prompt(umo)
         blocks = [persona_sp] if persona_sp else []
         st = self.state
@@ -9148,11 +9472,22 @@ class EmotionCore(Star):
             .replace("<", "")
             .replace(">", "")[:60]
         )
-        direction = self._adapt_prompt(
-            "他刚才在私聊跟你道完晚安没多久，转头又在群里冒泡被你抓了个现行。"
-            "你现在专门切回私聊主动戳他一句拆台（比如问他不是说睡了吗、怎么又在群里冒头了），"
-            "语气按你的人设和此刻心情来，可以带点小酸、调侃、半开玩笑或不太买账，不骂人、不威胁。"
-        )
+        eff_style = str(
+            style or self._doubt_meta().get("sleep_catch_dm_style") or ""
+        ).strip()
+        is_sleep_style = eff_style == "sleep"
+        if is_sleep_style:
+            direction = self._adapt_prompt(
+                "他刚才在私聊跟你说要去睡没多久，转头又在群里冒泡被你抓了个现行。"
+                "你现在专门切回私聊主动戳他一句拆台（比如问他不是说要去睡了吗、怎么又在群里冒头了），"
+                "语气按你的人设和此刻心情来，可以带点小酸、调侃、半开玩笑或不太买账，不骂人、不威胁。"
+            )
+        else:
+            direction = self._adapt_prompt(
+                "他刚才在私聊跟你道完晚安没多久，转头又在群里冒泡被你抓了个现行。"
+                "你现在专门切回私聊主动戳他一句拆台（比如问他不是说睡了吗、怎么又在群里冒头了），"
+                "语气按你的人设和此刻心情来，可以带点小酸、调侃、半开玩笑或不太买账，不骂人、不威胁。"
+            )
         if clean_snippet:
             # 原话不进 _adapt_prompt，防止跨性别配置篡改鱼主群聊原文中的人称
             direction += (
@@ -9167,9 +9502,10 @@ class EmotionCore(Star):
             f"Weekday: {_WEEKDAY_EN[now.weekday()]}"
         )
         if his_last > 0:
+            said_phrase = "当时说要去睡" if is_sleep_style else "当时道过晚安"
             reminder += self._adapt_prompt(
                 f"\n他在私聊最后一次说话是 {fmt_gap(max(0.0, time.time() - his_last))}"
-                f"（{self._msg_stamp(his_last)}），当时道过晚安；刚才又在群里冒泡了。"
+                f"（{self._msg_stamp(his_last)}），{said_phrase}；刚才又在群里冒泡了。"
             )
         time_block = f"<system_reminder>\n{reminder}\n</system_reminder>\n"
 
@@ -9184,10 +9520,11 @@ class EmotionCore(Star):
         else:
             tr_block = ""
 
+        topic_phrase = "刚说要去睡又在群里冒泡" if is_sleep_style else "刚道晚安又在群里冒泡"
         rules_block = self._adapt_prompt(
             "按下面的要求写一条发给他的私聊拆台消息：\n"
             "- 1–2 句，总共不超过 45 个字，口语自然\n"
-            "- 围绕「刚道晚安又在群里冒泡」这件事点到为止，可以自然问「不是说睡了吗」之类的话\n"
+            f"- 围绕「{topic_phrase}」这件事点到为止，可以自然问「不是说睡了吗」之类的话\n"
             "- 别劝他去睡，别再补一句晚安，也别用「忙不忙 / 有空吗」开场\n"
             "- 不要编造记录里没有的具体近况，不要解释你在做什么，不要写动作括号，不要用引号\n"
             "直接输出这句话本身。"
@@ -9202,8 +9539,7 @@ class EmotionCore(Star):
         ).strip()
 
         def clean_reply(raw: str) -> str:
-            t = str(raw or "").strip().strip("\"'“”")
-            return re.sub(r"^[（(].*?[）)]\s*", "", t).strip()
+            return _clean_llm_reply(raw)
 
         def check_draft(cand: str) -> str:
             if len(cand) > 60:
@@ -9237,10 +9573,13 @@ class EmotionCore(Star):
         except Exception as e:
             logger.warning("[鱼的心] 生成晚安抓包私聊拆台失败，用兜底台词: %s", e)
 
-        pool = list(
-            getattr(doubt_mod, "SLEEP_CATCH_DM_FALLBACK", ())
-            or ("不是说睡了吗，怎么还在群里冒泡", "刚道完晚安就跑群里聊天去啦")
+        fb_attr = "SLEEP_CATCH_DM_FALLBACK_SLEEP" if is_sleep_style else "SLEEP_CATCH_DM_FALLBACK"
+        fb_default = (
+            ("不是说睡了吗，怎么还在群里冒泡", "抓到啦，刚才不是说去睡了吗")
+            if is_sleep_style
+            else ("不是说睡了吗，怎么还在群里冒泡", "刚道完晚安就跑群里聊天去啦")
         )
+        pool = list(getattr(doubt_mod, fb_attr, ()) or fb_default)
         clean_pool = [x for x in pool if x != last_ref and not check_draft(x)]
         fresh = clean_pool or [x for x in pool if x != last_ref]
         return random.choice(fresh or pool)
@@ -9270,6 +9609,7 @@ class EmotionCore(Star):
         st = self.state
         catch_ts = float(meta.get("sleep_catch_dm_catch_ts", 0.0) or 0.0)
         snippet = str(meta.get("sleep_catch_dm_text") or "").strip()
+        catch_style = str(meta.get("sleep_catch_dm_style") or "").strip()
 
         # 严格只发鱼主私聊，绝不发到群里
         dm_umo = self._owner_dm_umo()
@@ -9293,7 +9633,9 @@ class EmotionCore(Star):
 
         try:
             self._llm_busy = True
-            text = await self._gen_sleep_catch_dm_text(dm_umo, group_snippet=snippet)
+            text = await self._gen_sleep_catch_dm_text(
+                dm_umo, group_snippet=snippet, style=catch_style
+            )
             if not text:
                 if abs(float(self._doubt_meta().get("sleep_catch_dm_catch_ts", 0.0) or 0.0) - catch_ts) <= 0.01:
                     self._clear_pending_sleep_catch_dm()
@@ -9730,7 +10072,16 @@ class EmotionCore(Star):
             wake_token, woke_ts, is_nap = wake_info
 
         d = self._dream_state()
-        if not force and str(d.get("wake_token") or "") == wake_token:
+        cur_token = str(d.get("wake_token") or "")
+        if not force and cur_token == wake_token:
+            return False
+        # 若本周期醒来后用户已用 /心 梦 新 手动织过梦，心跳与问梦补织绝不覆盖它
+        if (
+            not force
+            and cur_token.startswith("manual:")
+            and str(d.get("day") or "") == plan_day
+            and float(d.get("generated_ts", 0.0) or 0.0) >= woke_ts - 60.0
+        ):
             return False
         if not force and (now_ts - float(d.get("last_try_ts", 0.0) or 0.0)) < 120.0:
             return False
@@ -9765,6 +10116,8 @@ class EmotionCore(Star):
                 d["shared"] = False
                 d["shared_ts"] = 0.0
                 d["shared_via"] = ""
+                d["hint_count"] = 0
+                d["last_hint_ts"] = 0.0
                 d["effect_applied"] = False
                 d["last_try_ts"] = now_ts
                 self._save_state()
@@ -9818,6 +10171,8 @@ class EmotionCore(Star):
         d["shared"] = False
         d["shared_ts"] = 0.0
         d["shared_via"] = ""
+        d["hint_count"] = 0
+        d["last_hint_ts"] = 0.0
         d["effect_applied"] = False
         d["last_tone"] = tone
         d["last_try_ts"] = now_ts
@@ -9875,6 +10230,15 @@ class EmotionCore(Star):
         d["shared_via"] = via
         return True
 
+    def _note_dream_natural_hint(self, now_dt: datetime | None = None) -> None:
+        """记录一次非主动问起的梦境自然提示注入，避免每轮正事硬塞或含蓄讲完后反复重复。"""
+        d = self._dream_state()
+        dt = now_dt or self._now()
+        if not self._is_current_cycle_dream(d, dt) or d.get("shared"):
+            return
+        d["hint_count"] = int(d.get("hint_count", 0) or 0) + 1
+        d["last_hint_ts"] = dt.timestamp()
+
     def _dream_injection(
         self,
         umo: str,
@@ -9886,7 +10250,7 @@ class EmotionCore(Star):
         direct_group: bool = True,
         asleep: bool = False,
     ) -> str:
-        """生成聊天时的梦境注入块（仅鱼主；平时仅私聊自然流露，问起时如实答复）。"""
+        """生成聊天时的梦境注入块（仅鱼主；平时仅私聊节流自然流露，问起时不受限如实答复）。"""
         if (
             dreams_mod is None
             or not self._cfg("inject.enabled", True)
@@ -9917,6 +10281,15 @@ class EmotionCore(Star):
                 for_group=is_group,
                 adapt_fn=self._adapt_prompt,
             )
+        if not asked:
+            hint_cnt = int(d.get("hint_count", 0) or 0)
+            max_cnt = int(getattr(dreams_mod, "DREAM_NATURAL_HINT_MAX_COUNT", 3) or 3)
+            if hint_cnt >= max_cnt:
+                return ""
+            last_hint = float(d.get("last_hint_ts", 0.0) or 0.0)
+            min_gap = float(getattr(dreams_mod, "DREAM_NATURAL_HINT_MIN_GAP_SEC", 900.0) or 900.0)
+            if last_hint > 0.0 and 0.0 <= (now_dt.timestamp() - last_hint) < min_gap:
+                return ""
         return dreams_mod.build_chat_injection(
             d,
             now_dt.timestamp(),
@@ -11587,8 +11960,18 @@ class EmotionCore(Star):
             "说想他时都顺；不用每条都带，也别硬塞。\n"
         )
 
+        catch_gn_row = (
+            doubt_mod.latest_code_row(self._doubt_log(), "goodnight_group")
+            if (allow_sleep_catch and doubt_mod is not None)
+            else None
+        )
+        catch_phrase = (
+            "说要去睡"
+            if (catch_gn_row is not None and "说要去睡" in str(catch_gn_row.get("why") or ""))
+            else "道过晚安"
+        )
         catch_rule = (
-            "- 例外：他道过晚安后又在群里冒泡，这次可以直接拆台问「不是说睡了吗」，"
+            f"- 例外：他{catch_phrase}后又在群里冒泡，这次可以直接拆台问「不是说睡了吗」，"
             "上面不许问睡没睡 / 补晚安的限制对这件事不适用；但别劝他去睡，也别再补一句晚安\n"
             if allow_sleep_catch
             else ""
@@ -11628,8 +12011,7 @@ class EmotionCore(Star):
         system_prompt = "\n\n".join(b for b in blocks if b) or None
 
         def clean_reply(raw: str) -> str:
-            text = str(raw or "").strip().strip("\"'“”")
-            return re.sub(r"^[（(].*?[）)]\s*", "", text).strip()
+            return _clean_llm_reply(raw)
 
         async def ask_llm(ask_prompt: str) -> str:
             resp = await provider.text_chat(
@@ -12278,12 +12660,11 @@ class EmotionCore(Star):
     ) -> bool:
         """判断本轮是否为晚安收束（兼容「抱抱，晚安」「乖，早点睡晚安」等复合句）。"""
         ev_set = set(events or ())
-        if "goodnight" in ev_set:
-            return True
-        if not text or any(ev in NEGATIVE_EVENTS for ev in ev_set):
+        if any(ev in NEGATIVE_EVENTS for ev in ev_set):
             return False
-        cleaned = _GOODNIGHT_NEG_RE.sub("", text)
-        return any(k in cleaned for k in KW_GOODNIGHT)
+        if text:
+            return _hits_goodnight(text)
+        return "goodnight" in ev_set
 
     def _effective_chat_hold_until(self) -> float:
         """返回陪聊延迟入睡的有效截止时间戳（热改缩小 chat_delay_minutes 时立即生效）。"""

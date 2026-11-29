@@ -74,9 +74,11 @@ CODE_EVENT_CN: dict[str, str] = {
 
 def event_label(code: str, why: str = "") -> str:
     c = str(code or "").strip()
+    w = str(why or "").strip()
+    if c == "goodnight_group" and "说要去睡" in w:
+        return "说睡抓包"
     if c in CODE_EVENT_CN:
         return CODE_EVENT_CN[c]
-    w = str(why or "").strip()
     return f"犯嘀咕（{w[:8]}）" if w else "犯嘀咕"
 
 
@@ -109,6 +111,7 @@ FALLBACK_PROACTIVE: dict[str, tuple[str, ...]] = {
 def default_meta() -> dict[str, Any]:
     return {
         "last_goodnight_ts": 0.0,
+        "last_goodnight_style": "",
         "goodnight_caught_ts": 0.0,
         "dm_ignore_group_count": 0,
         "dm_ignore_caught_ts": 0.0,
@@ -122,6 +125,7 @@ def default_meta() -> dict[str, Any]:
         "sleep_catch_dm_last_ts": 0.0,
         "sleep_catch_dm_last_text": "",
         "sleep_catch_dm_text": "",
+        "sleep_catch_dm_style": "",
         "cooldowns": {},
     }
 
@@ -151,6 +155,9 @@ def normalize_meta(raw: Any) -> dict[str, Any]:
     base["proactive_dm"] = bool(raw.get("proactive_dm", True))
     base["sleep_catch_dm_last_text"] = str(raw.get("sleep_catch_dm_last_text") or "").strip()[:120]
     base["sleep_catch_dm_text"] = str(raw.get("sleep_catch_dm_text") or "").strip()[:80]
+    for sk in ("last_goodnight_style", "sleep_catch_dm_style"):
+        sv = str(raw.get(sk) or "").strip()
+        base[sk] = sv if sv in ("goodnight", "sleep") else ""
     cds = raw.get("cooldowns")
     if isinstance(cds, dict):
         clean_cd: dict[str, float] = {}
@@ -386,6 +393,22 @@ def has_active_code(
     return False
 
 
+def latest_code_row(
+    rows: list[Any] | None,
+    code: str,
+    *,
+    now_ts: float | None = None,
+    max_age_hours: float = DOUBT_LOG_KEEP_HOURS,
+) -> dict[str, Any] | None:
+    """返回指定 code 最近一条未过期的怀疑起因，无则返回 None。"""
+    now = float(now_ts if now_ts is not None else time.time())
+    max_sec = max(0.0, float(max_age_hours)) * 3600.0
+    for row in reversed(prune_doubt_log(rows, now_ts=now)):
+        if str(row.get("code") or "") == code and now - float(row["ts"]) <= max_sec:
+            return row
+    return None
+
+
 def prune_guarded_members(
     book: Any, *, now_ts: float | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -606,13 +629,19 @@ def build_proactive_direction(
     """较重怀疑（>=55）时的主动开口方向：直奔当下犯嘀咕的事，不拿日常寒暄冲淡。"""
     reasons = format_reasons(log, now_ts=now_ts, is_group=False, limit=2)
     cause = f"（起因：{reasons}）" if reasons else ""
-    # 只在晚安抓包是当前主导起因时才把开口钉在这件事上（与 build_doubt_injection 同口径），
+    # 只在晚安/说睡抓包是当前主导起因时才把开口钉在这件事上（与 build_doubt_injection 同口径），
     # 否则主导是多心/戒心时，head 说一件事、tail 又说另一件事。
     sleep_catch = kind == KIND_CATCH and dominant_code(log, now_ts=now_ts) == "goodnight_group"
+    gn_row = latest_code_row(log, "goodnight_group", now_ts=now_ts) if sleep_catch else None
+    sleep_phrase = (
+        "刚说要去睡"
+        if (gn_row is not None and "说要去睡" in str(gn_row.get("why") or ""))
+        else "刚道晚安"
+    )
     ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
     if kind == KIND_CATCH:
         if sleep_catch:
-            head = ad("你已经抓到他刚道晚安又在群里冒泡")
+            head = ad(f"你已经抓到他{sleep_phrase}又在群里冒泡")
             body = ad(
                 "，对这套说辞不太买账，忍不住先开口戳他一下。"
                 "顺着你的脾气轻酸、拆台或直接问问他是不是根本没睡，别拿「吃饭没 / 今天怎么样」这类日常寒暄敷衍过去"
@@ -636,7 +665,7 @@ def build_proactive_direction(
             "语气可以淡一点、话留三分，把心里没放下的那点轻轻点出来，别装作完全没事"
         )
     if sleep_catch:
-        tail = ad("这次就是冲着他刚道晚安又在群里冒泡的事去的，可以自然提起「不是说睡了吗」之类的话；别编造记录里没有的其他细节。")
+        tail = ad(f"这次就是冲着他{sleep_phrase}又在群里冒泡的事去的，可以自然提起「不是说睡了吗」之类的话；别编造记录里没有的其他细节。")
     elif owner_awake:
         tail = ad("他刚说过话、人是醒着的，别提睡觉，直接围绕这件事开口；只说真实起因，别编造没发生过的事。")
     else:
@@ -649,6 +678,12 @@ SLEEP_CATCH_DM_FALLBACK: tuple[str, ...] = (
     "不是说睡了吗，怎么还在群里冒泡",
     "刚道完晚安就跑群里聊天去啦",
     "抓到啦，刚才不是说去睡了吗",
+)
+
+SLEEP_CATCH_DM_FALLBACK_SLEEP: tuple[str, ...] = (
+    "不是说睡了吗，怎么还在群里冒泡",
+    "抓到啦，刚才不是说去睡了吗",
+    "不是刚说要去睡吗，怎么又跑群里聊天去啦",
 )
 
 
