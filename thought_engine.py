@@ -94,7 +94,7 @@ KIND_META: dict[str, dict] = {
         "done": "被抱了一下，整个人都松了",
         "reward": {"stress": -8, "attachment": 4, "intimacy": 3, "joy": 3},
         "release": {"attachment": -1},
-        "events": ("comfort",),
+        "events": ("comfort", "affection"),
         "trigger": lambda d, e, w: (
             1.1
             if (_g(d, "stress") >= 55 or _g(d, "attachment") >= 58)
@@ -227,7 +227,7 @@ KIND_META: dict[str, dict] = {
 # 顺序即优先级：先匹配到的生效
 KEYWORD_KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("miss", ("想你", "想我", "有没有想我", "惦记")),
-    ("hug", ("抱", "贴贴", "搂", "亲亲", "撒娇")),
+    ("hug", ("抱", "贴贴", "搂", "亲亲", "摸摸头", "摸头", "揉揉头", "拍拍头", "顺毛", "蹭蹭", "牵手", "撒娇")),
     ("company", ("陪你", "陪陪", "聊会儿", "说说话")),
     # 和 main.KW_PRAISE 保持一致（这里只做"反推是哪条念头"，
     # 真正的判定在 main._hits_praise；含蓄夸奖靠 praise_soft 事件喂饱）。
@@ -245,7 +245,7 @@ KEYWORD_KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 THOUGHT_HOW: dict[str, str] = {
     "praise": "夸她一句（厉害/真棒/可爱…）；夸到点子上也算：小棉袄/贴心/真乖",
     "miss": "说想她（想你/想我/惦记）",
-    "hug": "哄她或抱抱（抱/贴贴/亲亲/撒娇）",
+    "hug": "哄她或亲昵一下（抱抱/贴贴/亲亲/摸摸头/蹭蹭）",
     "talk": "回她一句就行",
     "ask_day": "回她一句就行",
     "task": "找她帮个忙（帮我/安排…）",

@@ -434,14 +434,14 @@
         ? ((d.sleep.catch_up_nap
           ? `补睡中（${d.sleep.wake} 醒）`
           : (d.sleep.asleep
-            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "")}）`
+            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.early_sleep ? " · 早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : ""))}）`
             : (d.sleep.chat_delayed
               ? `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`
               : (d.sleep.all_nighter_debt
                 ? `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)}/95 补睡）`
-                : (d.sleep.all_nighter
-                  ? `${d.sleep.insomnia ? "今晚失眠" : "今晚通宵"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
-                  : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " 熬夜" : "")}`)))))
+                : (d.sleep.in_base_sleep && (d.sleep.stay_up || d.sleep.all_nighter || d.sleep.insomnia)
+                  ? `${d.sleep.insomnia ? "失眠中" : "熬夜中"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
+                  : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : ""}`)))))
           + (d.sleep.utc_warning ? " · 当前 UTC+0（可在配置改时区）" : ""))
         : "关"],
       ["群友模式", cfg.group_everyone
@@ -478,7 +478,7 @@
     } else if (d.sleep?.asleep) {
       readiness = d.sleep.catch_up_nap
         ? `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
-        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : "")}），${d.sleep.wake} 之后才可能开口。`;
+        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.early_sleep ? "，今晚早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : ""))}），${d.sleep.wake} 之后才可能开口。`;
     } else if (d.sleep?.chat_delayed) {
       readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
     } else if (!proactiveOn) {
