@@ -11,6 +11,132 @@
      所以这里只能写 "state" / "tick"，不能写完整路径。 */
   const API_STATE = "state";
   const API_TICK = "tick";
+  const API_WALLPAPER = "wallpaper";
+  const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
+  const WP_MAX_BYTES = 4 * 1024 * 1024;
+  const WP_MAX_EDGE = 1920;
+  const WP_DEFAULT_POS_Y = 31;
+  const WP_CUSTOM_DEFAULT_POS_Y = 35;
+  const WP_CACHE_MAX = 12;
+
+  function readSavedPersonaId() {
+    try {
+      return String(window.sessionStorage.getItem(PERSONA_STORAGE_KEY) || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function writeSavedPersonaId(id) {
+    try {
+      const val = String(id || "").trim();
+      if (val) window.sessionStorage.setItem(PERSONA_STORAGE_KEY, val);
+      else window.sessionStorage.removeItem(PERSONA_STORAGE_KEY);
+    } catch (_) {
+      // 忽略受限 iframe 下的 sessionStorage 读写异常
+    }
+  }
+
+  let MULTI_PERSONA = false;
+  let SELECTED_PERSONA_ID = readSavedPersonaId();
+  let CURRENT_PERSONA = null;
+  let LOAD_SEQ = 0;
+
+  function formatPersonaOption(item) {
+    const name = String((item && (item.name || item.id)) || "默认人格");
+    const tags = [];
+    if (item && item.exists_in_astrbot === false) tags.push("已移除");
+    if (item && item.has_state === false) tags.push("未互动");
+    return tags.length ? `${name}（${tags.join(" · ")}）` : name;
+  }
+
+  function getPersonaFlags(d) {
+    const persona = (d && d.multi_persona && d.persona && typeof d.persona === "object")
+      ? d.persona
+      : null;
+    return {
+      persona,
+      removed: !!(persona && persona.exists_in_astrbot === false),
+      uninitialized: !!(persona && persona.has_state === false),
+      dormant: !!(persona && persona.has_state !== false && persona.active === false),
+    };
+  }
+
+  function renderPersonaSelector(d) {
+    const wrap = $("personaSelectWrap");
+    const sel = $("personaSelect");
+    const multiOn = !!(d && d.multi_persona);
+    MULTI_PERSONA = multiOn;
+    CURRENT_PERSONA = (multiOn && d.persona && typeof d.persona === "object") ? d.persona : null;
+
+    if (!wrap || !sel) return;
+    if (!multiOn) {
+      wrap.hidden = true;
+      wrap.removeAttribute("data-persona-state");
+      if (SELECTED_PERSONA_ID) {
+        SELECTED_PERSONA_ID = "";
+        writeSavedPersonaId("");
+      }
+      return;
+    }
+
+    const rawList = Array.isArray(d.personas) ? d.personas : [];
+    const list = [];
+    const seen = new Set();
+    rawList.forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      const id = String(item.id || "").trim();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      list.push(item);
+    });
+    const curId = CURRENT_PERSONA ? String(CURRENT_PERSONA.id || "").trim() : "";
+    if (curId && !seen.has(curId)) {
+      seen.add(curId);
+      list.unshift(CURRENT_PERSONA);
+    }
+
+    if (!list.length) {
+      wrap.hidden = true;
+      wrap.removeAttribute("data-persona-state");
+      return;
+    }
+
+    if (SELECTED_PERSONA_ID && !seen.has(SELECTED_PERSONA_ID)) {
+      SELECTED_PERSONA_ID = curId || String(list[0].id || "");
+      writeSavedPersonaId(SELECTED_PERSONA_ID);
+    }
+    const displayId = (curId && seen.has(curId))
+      ? curId
+      : (SELECTED_PERSONA_ID && seen.has(SELECTED_PERSONA_ID) ? SELECTED_PERSONA_ID : String(list[0].id || ""));
+
+    const sig = list.map((it) => `${it.id}\u0000${formatPersonaOption(it)}`).join("\u0001");
+    if (sel.dataset.sig !== sig) {
+      sel.replaceChildren();
+      list.forEach((item) => {
+        const opt = document.createElement("option");
+        opt.value = String(item.id || "");
+        opt.textContent = formatPersonaOption(item);
+        sel.appendChild(opt);
+      });
+      sel.dataset.sig = sig;
+    }
+    sel.value = displayId;
+
+    const currentItem = CURRENT_PERSONA || list.find((it) => String(it.id || "") === displayId) || null;
+    if (currentItem) {
+      const stateTag = currentItem.exists_in_astrbot === false
+        ? "removed"
+        : (currentItem.has_state === false
+          ? "uninitialized"
+          : (currentItem.active === false ? "dormant" : "active"));
+      wrap.dataset.personaState = stateTag;
+    } else {
+      wrap.removeAttribute("data-persona-state");
+    }
+
+    wrap.hidden = false;
+  }
 
   /* AstrBot 把桥接脚本注入在 </body> 之前，也就是本文件之后才执行，
      所以这里要等它出现，不能一上来就断定"没有桥接"。 */
@@ -396,23 +522,37 @@
       cfg.schedule_mode === "fixed_window"
       && cfg.fixed_window_valid
       && cfg.in_fixed_window === false;
+    const stayUpBlocked = !!cfg.stay_up_blocked || (
+      !!d.sleep?.in_base_sleep
+      && !d.sleep?.asleep
+      && !d.sleep?.chat_delayed
+      && !!(d.sleep?.stay_up || d.sleep?.all_nighter || d.sleep?.insomnia)
+      && cfg.allow_when_stay_up === false
+    );
+    const mp = getPersonaFlags(d);
 
     $("pCount").textContent = `${count}/${cfg.daily_limit ?? "?"}`;
-    $("pCooldown").textContent = !proactiveOn
-      ? "已关闭"
-      : (d.sleep?.asleep
-        ? "睡眠中"
-        : (d.sleep?.chat_delayed
-          ? "陪聊未睡"
-          : (d.mode === "shut"
-            ? "回避中"
-            : (outOfWindow
-              ? "未到时段"
-              : (!limit
-                ? "无额度"
-                : (count >= limit
-                  ? "今日已满"
-                  : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口")))))));
+    $("pCooldown").textContent = mp.uninitialized
+      ? "未互动"
+      : (mp.dormant
+        ? "休眠冻结"
+        : (!proactiveOn
+          ? "已关闭"
+          : (d.sleep?.asleep
+            ? "睡眠中"
+            : (d.sleep?.chat_delayed
+              ? "陪聊未睡"
+              : (stayUpBlocked
+                ? "深夜免打扰"
+                : (d.mode === "shut"
+                  ? "回避中"
+                  : (outOfWindow
+                    ? "未到时段"
+                    : (!limit
+                      ? "无额度"
+                      : (count >= limit
+                        ? "今日已满"
+                        : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口"))))))))));
     $("pLast").textContent = fmtAgo(last);
     $("pWaiting").textContent = d.awaiting_reply ? "是" : "否";
 
@@ -420,8 +560,16 @@
     const tag = d.mode === "calm" && !d.mind_knot
       ? ""
       : ` · ${d.mode_tag_cn || MODES[d.mode]?.tag || ""}`;
-    $("proactiveHint").textContent =
-      `${mood}${tag} · ${!d.enabled ? "已暂停" : (!proactiveOn ? "主动说话已关" : (!limit ? "无主动额度" : (count >= limit ? "今日已满" : "心跳中")))}`;
+    const proactiveStatus = mp.uninitialized
+      ? "尚未互动"
+      : (mp.dormant
+        ? (mp.removed ? "历史存档 · 休眠冻结" : "休眠冻结")
+        : (!d.enabled
+          ? "已暂停"
+          : (!proactiveOn
+            ? "主动说话已关"
+            : (!limit ? "无主动额度" : (count >= limit ? "今日已满" : "心跳中")))));
+    $("proactiveHint").textContent = `${mood}${tag} · ${proactiveStatus}`;
 
     const chips = [
       ["冷却", `${cfg.cooldown_hours}h`],
@@ -467,7 +615,15 @@
     const p = P();
     let readiness;
     let readinessHidden = false; // 顶部四块已经写了同一件事时，这句不再重复
-    if (!d.enabled) {
+    if (mp.uninitialized) {
+      readiness = mp.removed
+        ? "该人格已从 AstrBot 移除，且尚未产生历史互动存档 —— 目前显示的是初始心境。"
+        : "尚未和这位人格聊过天 —— 目前显示的是初始心境，等聊过第一句后才会开始记录与心跳。";
+    } else if (mp.dormant) {
+      readiness = mp.removed
+        ? "该人格已从 AstrBot 移除，以下为历史心境存档；当前处于休眠冻结（不会消耗心跳，也不会主动开口）。"
+        : "当前处于休眠冻结：不会消耗心跳，也不会主动开口，切回聊天时自动唤醒。";
+    } else if (!d.enabled) {
       readiness = `总开关已关闭，${p}不会主动开口。`;
     } else if (d.mode === "shut") {
       const pct = Math.round(Number(cfg.silent_next_p ?? 0) * 100);
@@ -481,6 +637,8 @@
         : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.early_sleep ? "，今晚早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : ""))}），${d.sleep.wake} 之后才可能开口。`;
     } else if (d.sleep?.chat_delayed) {
       readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
+    } else if (stayUpBlocked) {
+      readiness = `${p}过了入睡点还在${d.sleep?.insomnia ? "失眠" : "熬夜"}，当前未开启熬夜主动，不会半夜主动打扰你。`;
     } else if (!proactiveOn) {
       readiness = `主动说话已关闭；你说话${p}会回，但不会主动开口。`;
     } else if (outOfWindow) {
@@ -506,11 +664,22 @@
       readiness = `冷却中，还要等 ${fmtSpan(remain)}。`;
       readinessHidden = true;
     } else {
-      readiness = `随时可能开口 —— 取决于${p}的心情，和那一次概率。`;
+      readiness = `随时可能开口 —— 取决于${p}的心情。`;
+    }
+    if (mp.removed && !mp.uninitialized && !mp.dormant) {
+      readiness = readinessHidden
+        ? "该人格已从 AstrBot 移除，以下为历史心境存档。"
+        : `该人格已从 AstrBot 移除，以下为历史心境存档 · ${readiness}`;
+      readinessHidden = false;
     }
     const readinessBox = $("readiness");
     readinessBox.textContent = readiness;
     readinessBox.hidden = readinessHidden;
+    if (mp.uninitialized || mp.dormant || mp.removed) {
+      readinessBox.dataset.notice = "persona";
+    } else {
+      readinessBox.removeAttribute("data-notice");
+    }
   }
 
   /** 只在展示层过滤：去掉语气标记（&&soft&&）与媒体占位（[图片]），原始数据不动 */
@@ -543,11 +712,116 @@
     joy: "喜悦", blame: "责怪", expectation: "期待", desire: "欲", doubt: "怀疑",
   };
 
+  const TRAIT_CAT_CN = {
+    tactile: "触碰",
+    verbal: "语气",
+  };
+
+  function renderDesireTraits(d) {
+    const box = $("desireTraits");
+    const meta = $("desireTraitsMeta");
+    const list = $("desireTraitsList");
+    if (!box || !meta || !list) return;
+    meta.replaceChildren();
+    list.replaceChildren();
+
+    const traits = d && d.desire_traits;
+    const items = traits && Array.isArray(traits.items) ? traits.items : [];
+    const show = !!(d && d.desire_awakened && traits && traits.enabled && items.length > 0);
+    box.hidden = !show;
+    if (!show) return;
+
+    const total = Number.isFinite(Number(traits.total_count))
+      ? Math.max(items.length, Number(traits.total_count))
+      : items.length;
+    const discoveredCount = Number.isFinite(Number(traits.discovered_count))
+      ? Math.max(0, Number(traits.discovered_count))
+      : items.filter((it) => it && it.discovered).length;
+    const sceneLevel = Math.max(0, Math.min(3, Math.floor(Number(traits.scene_level) || 0)));
+    const softened = sceneLevel >= 2 && !!traits.softened;
+
+    const prog = document.createElement("span");
+    prog.className = "desire-trait-badge progress";
+    prog.textContent = `${discoveredCount}/${total} 已摸清`;
+    meta.appendChild(prog);
+
+    if (sceneLevel > 0) {
+      const lvl = document.createElement("span");
+      lvl.className = `desire-trait-badge sway level-${sceneLevel}`;
+      lvl.textContent = `动摇 ${sceneLevel}/3`;
+      lvl.title = "本场情景互动中触及敏感偏好带来的临时动摇度（离开或冷场后自动回落）";
+      meta.appendChild(lvl);
+    }
+
+    if (softened) {
+      const soft = document.createElement("span");
+      soft.className = "desire-trait-badge softened";
+      soft.textContent = "已软化";
+      soft.title = "本场多次触及敏感偏好，原本想占上风的劲头已经软了下来";
+      meta.appendChild(soft);
+    }
+
+    items.forEach((item) => {
+      if (!item || typeof item !== "object") return;
+      const discovered = !!item.discovered;
+      const custom = !!item.custom;
+      const catKey = String(item.category || "");
+      const catCn = TRAIT_CAT_CN[catKey] || "偏好";
+      const hits = Math.max(0, Math.floor(Number(item.hits) || 0));
+      const label = discovered ? String(item.label || "???") : "???";
+
+      const chip = document.createElement("span");
+      chip.className = `desire-trait-chip ${discovered ? "discovered" : "hidden-trait"}`;
+      if (catKey === "tactile" || catKey === "verbal") {
+        chip.dataset.category = catKey;
+      }
+
+      const catEl = document.createElement("span");
+      catEl.className = "desire-trait-cat";
+      catEl.textContent = catCn;
+
+      const sepEl = document.createElement("span");
+      sepEl.className = "desire-trait-sep";
+      sepEl.textContent = "·";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "desire-trait-label";
+      nameEl.textContent = label;
+
+      chip.append(catEl, sepEl, nameEl);
+
+      if (discovered) {
+        if (hits > 0) {
+          const hitEl = document.createElement("em");
+          hitEl.className = "desire-trait-sub";
+          hitEl.textContent = `×${hits}`;
+          chip.appendChild(hitEl);
+        }
+        if (custom) {
+          const custEl = document.createElement("em");
+          custEl.className = "desire-trait-sub custom";
+          custEl.textContent = "自定义";
+          chip.appendChild(custEl);
+        }
+        chip.title = custom
+          ? `${catCn} · ${label}（自定义${hits > 0 ? `，已触及 ${hits} 次` : ""}）`
+          : `${catCn} · ${label}（已摸清${hits > 0 ? `，已触及 ${hits} 次` : ""}）`;
+      } else {
+        chip.title = `尚未摸清的${catCn}类敏感偏好 —— 在高亲密情景互动中触及后会点亮`;
+      }
+
+      list.appendChild(chip);
+    });
+  }
+
   function renderDesire(d) {
     const card = $("desireCard");
     const on = !!d.desire_awakened && Number.isFinite(Number(d.desire));
     card.hidden = !on;
-    if (!on) return;
+    if (!on) {
+      renderDesireTraits(null);
+      return;
+    }
 
     const value = clamp100(d.desire);
     $("desireValue").textContent = normInt(value, 100);
@@ -574,6 +848,7 @@
     if (d.desire_satiated) status.push("饱和中 · 收益减半");
     $("desireStatus").textContent = status.join(" · ");
     $("desireHint").textContent = "已解锁";
+    renderDesireTraits(d);
 
     const ul = $("desireLog");
     ul.replaceChildren();
@@ -689,6 +964,7 @@
     [...list].reverse().forEach((m) => {
       const { quote, text } = splitQuote(m.t);
       if (!text && !quote) return; // 纯图片 / 纯标记的一行不显示
+      if (m.r === "bot" && /^(?:output stopped\.?|AstrBot 请求失败[\s\S]*)$/i.test(text)) return;
       const li = document.createElement("li");
       li.dataset.who = m.r === "bot" ? "bot" : "user";
       // 对话历史里没有时间戳，用"此前"占位，避免显示 1970
@@ -965,6 +1241,8 @@
 
   function render(d) {
     applyIdentity(d.identity);
+    guard("人格切换", () => renderPersonaSelector(d));
+    guard("壁纸", () => syncWallpaperFromMeta(d.wallpaper));
     applyMode(d.mode, d.mind_knot, d.anger_targets, d.mode_tag_cn);
     document.body.dataset.mode = d.mode;
 
@@ -972,10 +1250,21 @@
     $("modeBadge").title =
       `${P()}的心情：${moodText(d)}；外圈颜色按责怪档：${MODES[d.mode]?.cn || d.mode}`;
     const ver = d.plugin_version ? `v${d.plugin_version} · ` : "";
+    const mp = getPersonaFlags(d);
+    let subNote = "";
+    if (mp.removed) {
+      subNote = " · 该人格已从 AstrBot 移除，以下为历史心境存档";
+    } else if (mp.uninitialized) {
+      subNote = " · 尚未和这位人格聊过天（初始心境）";
+    } else if (mp.dormant) {
+      subNote = " · 休眠冻结中";
+    }
     // 心情和责怪档已经在两枚徽章上；副标题常驻三条快变量数值（期待 / 责怪 / 怀疑）。
     $("subtitle").textContent =
-      `${ver}期待 ${Math.round(d.expectation)} · 责怪 ${Math.round(d.blame)} · 怀疑 ${normInt(d.doubt || 0, 100)}`;
-    $("tickHint").textContent = `心跳 ${fmtAgo(d.last_tick)}`;
+      `${ver}期待 ${Math.round(d.expectation)} · 责怪 ${Math.round(d.blame)} · 怀疑 ${normInt(d.doubt || 0, 100)}${subNote}`;
+    $("tickHint").textContent = mp.uninitialized
+      ? "尚未互动"
+      : (mp.dormant ? `心跳 ${fmtAgo(d.last_tick)} · 休眠` : `心跳 ${fmtAgo(d.last_tick)}`);
     guard("特别的日子", () => renderSpecialDays(d.special_days, d.daily_vibe, d.identity, d.dream));
 
     const hint = d.hint || "";
@@ -1028,14 +1317,63 @@
     $("grid").hidden = true;
   }
 
-  async function load() {
+  async function fetchState(personaId) {
+    const pid = String(personaId || "").trim();
+    if (pid) {
+      if (typeof VIEW.apiPost === "function") {
+        try {
+          const res = await VIEW.apiPost(API_STATE, { persona_id: pid });
+          if (!res || res.ok !== false) return res;
+          const errMsg = String(res.error || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            return res;
+          }
+        } catch (e) {
+          const errMsg = String((e && e.message) || e || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            throw e;
+          }
+        }
+      }
+      if (typeof VIEW.apiGet === "function") {
+        try {
+          const res = await VIEW.apiGet(`${API_STATE}?persona_id=${encodeURIComponent(pid)}`);
+          if (!res || res.ok !== false) return res;
+          const errMsg = String(res.error || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            return res;
+          }
+        } catch (e) {
+          const errMsg = String((e && e.message) || e || "");
+          if (!/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+            throw e;
+          }
+        }
+        return await VIEW.apiGet(API_STATE);
+      }
+    }
+    if (typeof VIEW.apiGet === "function") {
+      return await VIEW.apiGet(API_STATE);
+    }
+    if (typeof VIEW.apiPost === "function") {
+      return await VIEW.apiPost(API_STATE, {});
+    }
+    throw new Error("当前页面桥接对象不支持请求状态接口");
+  }
+
+  async function load(opts) {
+    const seq = ++LOAD_SEQ;
+    const switching = !!(opts && opts.switching);
+    const pickerWrap = $("personaSelectWrap");
+    if (switching && pickerWrap) pickerWrap.setAttribute("aria-busy", "true");
     try {
       let data;
       if (!VIEW) VIEW = await waitForBridge();
+      if (seq !== LOAD_SEQ) return;
 
-      if (VIEW && typeof VIEW.apiGet === "function") {
+      if (VIEW && (typeof VIEW.apiGet === "function" || typeof VIEW.apiPost === "function")) {
         syncTheme(VIEW);
-        data = await VIEW.apiGet(API_STATE);
+        data = await fetchState(SELECTED_PERSONA_ID);
       } else if (typeof window.__FISH_HEART_DEMO__ === "object") {
         data = window.__FISH_HEART_DEMO__; // 本地预览
       } else {
@@ -1044,6 +1382,7 @@
           "通常是 AstrBot 版本不支持插件页面，或这个页面被直接打开、没有经过面板。",
         );
       }
+      if (seq !== LOAD_SEQ) return;
       if (data && data.ok === false) {
         throw new Error(data.error || "读取状态失败");
       }
@@ -1051,6 +1390,7 @@
       if (!payload || !payload.drives) throw new Error("返回数据里没有驱动数值");
       render(payload);
     } catch (e) {
+      if (seq !== LOAD_SEQ) return;
       const msg = String(e && e.message ? e.message : e);
       if (msg.includes("未找到该路由") || /not found/i.test(msg)) {
         fail(
@@ -1060,19 +1400,22 @@
         return;
       }
       fail(msg);
+    } finally {
+      if (seq === LOAD_SEQ && pickerWrap) pickerWrap.removeAttribute("aria-busy");
     }
   }
 
   function toast(msg) {
     const el = $("toast");
-    el.textContent = msg;
+    const text = String(msg || "");
+    el.textContent = text;
     el.hidden = false;
     requestAnimationFrame(() => el.classList.add("show"));
     clearTimeout(toast._t);
     toast._t = setTimeout(() => {
       el.classList.remove("show");
       setTimeout(() => { el.hidden = true; }, 320);
-    }, 2200);
+    }, text.length > 22 ? 3200 : 2200);
   }
 
   async function tick() {
@@ -1081,19 +1424,34 @@
     try {
       if (!VIEW) VIEW = await waitForBridge();
       if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持调用");
-      const res = await VIEW.apiPost(API_TICK, {});
+      const tickPersonaId = MULTI_PERSONA
+        ? (SELECTED_PERSONA_ID || (CURRENT_PERSONA && CURRENT_PERSONA.id) || "")
+        : "";
+      const tickBody = tickPersonaId ? { persona_id: tickPersonaId } : {};
+      const res = await VIEW.apiPost(API_TICK, tickBody);
       if (res && res.ok === false) {
         throw new Error(res.error || "心跳失败");
       }
-      const sent = !!(res && (res.just_sent || (res.data && res.data.just_sent)));
-      const cfg = (res && res.data && res.data.config) || {};
+      const rdata = (res && res.data && typeof res.data === "object")
+        ? res.data
+        : (res && typeof res === "object" ? res : {});
+      const sent = !!(res && (res.just_sent || rdata.just_sent));
+      const uninitializedSkip = !!(res && (res.uninitialized_skip || rdata.uninitialized_skip));
+      const dormantSkipProactive = !!(res && (res.dormant_skip_proactive || rdata.dormant_skip_proactive));
+      const cfg = rdata.config || {};
       const tickLimit = Number(cfg.daily_limit ?? 1);
-      const tickCount = Number((res && res.data && res.data.proactive_count) || 0);
-      if (res && res.data && res.data.identity) {
-        applyIdentity(res.data.identity);
+      const tickCount = Number(rdata.proactive_count || 0);
+      if (rdata.identity) {
+        applyIdentity(rdata.identity);
       }
       const p = P();
-      if (res && res.data && res.data.enabled === false) {
+      if (uninitializedSkip) {
+        toast("还没和这位人格聊过天，等聊过第一句再跳心跳吧");
+      } else if (dormantSkipProactive) {
+        toast("当前为休眠人格，这次只跳了心跳（不会向其他会话主动发消息）");
+      } else if (sent) {
+        toast(`${p}刚开口了，去看看消息`);
+      } else if (rdata.enabled === false) {
         toast("总开关已关闭，这次只跳了心跳");
       } else if (cfg.proactive_enabled === false) {
         toast("主动说话已关闭，这次只跳了心跳");
@@ -1101,11 +1459,13 @@
         toast("每日主动次数为 0，这次只跳了心跳");
       } else if (tickLimit > 0 && tickCount >= tickLimit) {
         toast("今天的主动次数已经用完了，这次只跳了心跳");
-      } else if (res && res.data && res.data.sleep?.asleep) {
+      } else if (rdata.sleep?.asleep) {
         toast(`${p}睡着了，这次只跳了心跳`);
-      } else if (res && res.data && res.data.sleep?.chat_delayed) {
+      } else if (rdata.sleep?.chat_delayed) {
         toast(`${p}过了入睡点还在陪聊天，这次只跳了心跳`);
-      } else if (res && res.data && res.data.mode === "shut") {
+      } else if (cfg.stay_up_blocked) {
+        toast(`${p}已过入睡点（未开启熬夜主动），这次只跳了心跳`);
+      } else if (rdata.mode === "shut") {
         toast(`${p}在回避，主动说话被冻结，这次只跳了心跳`);
       } else if (
         cfg.schedule_mode === "fixed_window"
@@ -1114,7 +1474,7 @@
       ) {
         toast(`当前不在固定主动时段（${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}）内，这次只跳了心跳`);
       } else {
-        toast(sent ? `${p}刚开口了，去看看消息` : "这次没开口（概率/冷却/目标会话格式，详情看日志）");
+        toast("这次没开口（概率/冷却/目标会话格式，详情看日志）");
       }
       await load();
     } catch (e) {
@@ -1124,11 +1484,754 @@
     }
   }
 
+  /* ---------------- 自定义壁纸 ---------------- */
+
+  const WP_CACHE = new Map();
+  let WP_SEQ = 0;
+  let WP_META = null;
+  let WP_COMMITTED = { dataUrl: "", posY: WP_DEFAULT_POS_Y, isDefault: true, rev: "" };
+  const WP_EDITOR = {
+    open: false,
+    scope: "global",
+    pendingDataUrl: "",
+    pendingPosY: WP_CUSTOM_DEFAULT_POS_Y,
+    pendingMetaText: "",
+    slotDataUrl: "",
+    slotHasSaved: false,
+    saving: false,
+    slotSeq: 0,
+  };
+
+  function clampPosY(v, fallback = WP_CUSTOM_DEFAULT_POS_Y) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(fallback)));
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  function wpCacheGet(rev) {
+    if (!rev || !WP_CACHE.has(rev)) return "";
+    const val = WP_CACHE.get(rev);
+    WP_CACHE.delete(rev);
+    WP_CACHE.set(rev, val);
+    return val;
+  }
+
+  function wpCacheSet(rev, dataUrl) {
+    if (!rev || !dataUrl) return;
+    if (WP_CACHE.has(rev)) WP_CACHE.delete(rev);
+    WP_CACHE.set(rev, dataUrl);
+    while (WP_CACHE.size > WP_CACHE_MAX) {
+      const oldest = WP_CACHE.keys().next().value;
+      WP_CACHE.delete(oldest);
+    }
+  }
+
+  function activePersonaIdForApi() {
+    if (!MULTI_PERSONA) return "";
+    return String(SELECTED_PERSONA_ID || (CURRENT_PERSONA && CURRENT_PERSONA.id) || "").trim();
+  }
+
+  function activePersonaLabel() {
+    if (CURRENT_PERSONA && (CURRENT_PERSONA.name || CURRENT_PERSONA.id)) {
+      return String(CURRENT_PERSONA.name || CURRENT_PERSONA.id);
+    }
+    return activePersonaIdForApi() || "默认人格";
+  }
+
+  function applyWallpaperVisual(dataUrl, posY, isDefault) {
+    const root = document.documentElement;
+    const safeUrl = (typeof dataUrl === "string" && /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl))
+      ? dataUrl
+      : "";
+    if (safeUrl && !isDefault) {
+      const py = clampPosY(posY, WP_CUSTOM_DEFAULT_POS_Y);
+      root.style.setProperty("--bg-image", `url("${safeUrl}")`);
+      root.style.setProperty("--hero-pos-y", `${py}%`);
+      root.style.setProperty("--bg-pos-y", `${py}%`);
+    } else {
+      const py = clampPosY(posY, WP_DEFAULT_POS_Y);
+      root.style.setProperty("--bg-image", 'url("./bg.jpg")');
+      root.style.setProperty("--hero-pos-y", `${py}%`);
+      root.style.setProperty("--bg-pos-y", "72%");
+    }
+  }
+
+  async function requestWallpaperApi(body, fallbackQuery) {
+    if (!VIEW) VIEW = await waitForBridge();
+    if (!VIEW) throw new Error("当前环境不支持壁纸接口");
+    const isRead = !body || !body.action || body.action === "get";
+    if (typeof VIEW.apiPost === "function") {
+      try {
+        const res = await VIEW.apiPost(API_WALLPAPER, body || {});
+        if (!res || res.ok !== false) return res;
+        const errMsg = String(res.error || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          return res;
+        }
+      } catch (e) {
+        const errMsg = String((e && e.message) || e || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          throw e;
+        }
+      }
+    }
+    if (isRead && typeof VIEW.apiGet === "function") {
+      const qs = fallbackQuery ? `?${fallbackQuery}` : "";
+      return await VIEW.apiGet(`${API_WALLPAPER}${qs}`);
+    }
+    throw new Error("当前页面桥接对象不支持壁纸接口");
+  }
+
+  function unwrapWallpaperData(res) {
+    if (res && res.data && typeof res.data === "object") return res.data;
+    if (res && typeof res === "object" && ("scope" in res || "rev" in res || "data_url" in res || "has_global" in res || "has_persona" in res)) {
+      return res;
+    }
+    return {};
+  }
+
+  async function fetchWallpaperSlot(personaId, scope) {
+    const pid = String(personaId || "").trim();
+    const sc = String(scope || "auto").trim();
+    const params = [];
+    if (pid) params.push(`persona_id=${encodeURIComponent(pid)}`);
+    if (sc && sc !== "auto") params.push(`scope=${encodeURIComponent(sc)}`);
+    const res = await requestWallpaperApi(
+      { action: "get", persona_id: pid, scope: sc },
+      params.join("&"),
+    );
+    if (res && res.ok === false) {
+      throw new Error(res.error || "读取壁纸失败");
+    }
+    return unwrapWallpaperData(res);
+  }
+
+  async function syncWallpaperFromMeta(meta) {
+    if (!meta || typeof meta !== "object") return;
+    const seq = ++WP_SEQ;
+    WP_META = meta;
+    const rev = String(meta.rev || "").trim();
+    const posY = clampPosY(meta.pos_y, meta.scope === "default" ? WP_DEFAULT_POS_Y : WP_CUSTOM_DEFAULT_POS_Y);
+
+    if (!rev || meta.scope === "default") {
+      WP_COMMITTED = { dataUrl: "", posY: Number(meta.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+      if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+      return;
+    }
+
+    const cached = wpCacheGet(rev);
+    if (cached) {
+      WP_COMMITTED = { dataUrl: cached, posY, isDefault: false, rev };
+      if (!WP_EDITOR.open) applyWallpaperVisual(cached, posY, false);
+      return;
+    }
+
+    try {
+      const data = await fetchWallpaperSlot(activePersonaIdForApi(), "auto");
+      if (seq !== WP_SEQ) return;
+      const gotRev = String(data.rev || rev).trim();
+      const gotUrl = String(data.data_url || "");
+      const gotPos = clampPosY(data.pos_y, posY);
+      if (gotUrl && gotRev) {
+        wpCacheSet(gotRev, gotUrl);
+        WP_META = data;
+        WP_COMMITTED = { dataUrl: gotUrl, posY: gotPos, isDefault: false, rev: gotRev };
+        if (!WP_EDITOR.open) applyWallpaperVisual(gotUrl, gotPos, false);
+      } else {
+        WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+      }
+    } catch (_) {
+      // 拉取壁纸失败时安静回退默认图，避免残留上一个人格的旧壁纸且不阻塞主面板
+      if (seq !== WP_SEQ) return;
+      WP_COMMITTED = {
+        dataUrl: "",
+        posY: Number(meta.default_pos_y ?? WP_DEFAULT_POS_Y),
+        isDefault: true,
+        rev: "",
+      };
+      if (!WP_EDITOR.open) applyWallpaperVisual("", WP_COMMITTED.posY, true);
+    }
+  }
+
+  function isGifBytes(bytes) {
+    return bytes.length >= 6
+      && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46
+      && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61;
+  }
+
+  function isAnimatedWebpBytes(bytes) {
+    if (bytes.length < 21) return false;
+    if (
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46
+      || bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    ) {
+      return false;
+    }
+    // RFC 9649: VP8X 扩展头第 20 字节 bit 1 (0x02) 为 ANIM 标志位（不受 ICCP/EXIF 长度影响）
+    if (
+      bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58
+      && (bytes[20] & 0x02) !== 0
+    ) {
+      return true;
+    }
+    // 兜底按 RIFF 块长度步进扫描 ANIM 块（最多 64 块）
+    let off = 12;
+    for (let n = 0; n < 64 && off + 8 <= bytes.length; n++) {
+      if (
+        bytes[off] === 0x41 && bytes[off + 1] === 0x4e
+        && bytes[off + 2] === 0x49 && bytes[off + 3] === 0x4d
+      ) {
+        return true;
+      }
+      const chunkSize = (
+        bytes[off + 4]
+        | (bytes[off + 5] << 8)
+        | (bytes[off + 6] << 16)
+        | (bytes[off + 7] << 24)
+      ) >>> 0;
+      const step = 8 + chunkSize + (chunkSize & 1);
+      if (step < 8 || off + step > bytes.length) break;
+      off += step;
+    }
+    return false;
+  }
+
+  function normalizeImageDataUrl(rawUrl, fallbackMime) {
+    const s = String(rawUrl || "").trim();
+    if (/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+      return s;
+    }
+    const comma = s.indexOf(",");
+    if (comma < 0 || !fallbackMime) return s;
+    const b64 = s.slice(comma + 1).replace(/\s+/g, "");
+    return b64 ? `data:${fallbackMime};base64,${b64}` : s;
+  }
+
+  function estimateDataUrlBytes(dataUrl) {
+    const idx = dataUrl.indexOf(",");
+    if (idx < 0) return 0;
+    const b64 = dataUrl.slice(idx + 1);
+    const pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取本地图片失败"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error("图片无法解码，请换一张 JPG / PNG / WebP / GIF"));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function fmtKB(bytes) {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  async function prepareWallpaperFile(file) {
+    if (!file) throw new Error("未选择文件");
+    const maxBytes = Number((WP_META && WP_META.max_bytes) || WP_MAX_BYTES);
+    const name = String(file.name || "");
+    const type = String(file.type || "").toLowerCase();
+    const extOk = /\.(?:jpe?g|png|webp|gif)$/i.test(name);
+    const mimeOk = /^image\/(?:jpeg|png|webp|gif)$/.test(type);
+    if (!mimeOk && !extOk) {
+      throw new Error("不支持的文件格式，请选择 JPG、PNG、WebP 或 GIF 图片");
+    }
+
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const isGif = isGifBytes(bytes);
+    const isAnimWebp = isAnimatedWebpBytes(bytes);
+
+    if (isGif || isAnimWebp) {
+      if (bytes.length > maxBytes) {
+        throw new Error(`动图体积超过 ${fmtKB(maxBytes)} 上限（当前 ${fmtKB(bytes.length)}），请先压缩后再试`);
+      }
+      const rawAnimUrl = await readFileAsDataUrl(file);
+      const dataUrl = normalizeImageDataUrl(rawAnimUrl, isGif ? "image/gif" : "image/webp");
+      return {
+        dataUrl,
+        summary: `${name || "动图"} · 保留动效 · ${fmtKB(bytes.length)}`,
+      };
+    }
+
+    const img = await loadImageFromFile(file);
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    if (!w || !h) throw new Error("图片尺寸异常，请重新选择");
+
+    // 本身分辨率和体积已足够小：保留原图画质，避免二次有损压缩
+    if (Math.max(w, h) <= WP_MAX_EDGE && bytes.length <= 350 * 1024) {
+      const rawUrl = await readFileAsDataUrl(file);
+      if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(rawUrl)) {
+        return {
+          dataUrl: rawUrl,
+          summary: `${name || "图片"} · ${w}×${h} · ${fmtKB(bytes.length)}`,
+        };
+      }
+    }
+
+    const scale = Math.max(w, h) > WP_MAX_EDGE ? (WP_MAX_EDGE / Math.max(w, h)) : 1;
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("浏览器画布不可用");
+    ctx.drawImage(img, 0, 0, tw, th);
+
+    let outUrl = "";
+    let fmtLabel = "WebP";
+    const qualities = [0.86, 0.76, 0.66];
+    for (const q of qualities) {
+      let cand = canvas.toDataURL("image/webp", q);
+      if (!cand.startsWith("data:image/webp")) {
+        cand = canvas.toDataURL("image/jpeg", Math.min(0.9, q + 0.02));
+        fmtLabel = "JPEG";
+      } else {
+        fmtLabel = "WebP";
+      }
+      outUrl = cand;
+      if (estimateDataUrlBytes(outUrl) <= maxBytes - 64 * 1024) break;
+    }
+    const finalSize = estimateDataUrlBytes(outUrl);
+    if (!outUrl || finalSize > maxBytes) {
+      throw new Error(`压缩后图片仍超过 ${fmtKB(maxBytes)} 上限，请换一张分辨率更低的图片`);
+    }
+    return {
+      dataUrl: outUrl,
+      summary: `${name || "图片"} · ${tw}×${th} · ${fmtKB(finalSize)} (${fmtLabel})`,
+    };
+  }
+
+  function updateWallpaperEditorUI() {
+    const scopeRow = $("wpScopeRow");
+    const btnPersona = $("wpScopePersona");
+    const btnGlobal = $("wpScopeGlobal");
+    const statusText = $("wpStatusText");
+    const dropTitle = $("wpDropTitle");
+    const dropMeta = $("wpDropMeta");
+    const posRow = $("wpPosRow");
+    const posRange = $("wpPosRange");
+    const posVal = $("wpPosVal");
+    const btnReset = $("wpReset");
+    const btnSave = $("wpSave");
+    const btnClose = $("wpClose");
+    const btnCancel = $("wpCancel");
+
+    const multiOn = !!MULTI_PERSONA;
+    if (scopeRow) scopeRow.hidden = !multiOn;
+    const pName = activePersonaLabel();
+    if (btnPersona) {
+      btnPersona.textContent = `当前人格：${pName}`;
+      btnPersona.classList.toggle("active", WP_EDITOR.scope === "persona");
+      btnPersona.disabled = WP_EDITOR.saving;
+    }
+    if (btnGlobal) {
+      btnGlobal.textContent = "全局默认";
+      btnGlobal.classList.toggle("active", WP_EDITOR.scope === "global");
+      btnGlobal.disabled = WP_EDITOR.saving;
+    }
+
+    const meta = WP_META || {};
+    if (statusText) {
+      if (multiOn && WP_EDITOR.scope === "persona") {
+        statusText.textContent = meta.has_persona
+          ? `「${pName}」已设置专属壁纸；修改仅影响这位人格。`
+          : (meta.has_global
+            ? `「${pName}」尚未设置专属壁纸，当前沿用全局壁纸；上传后将单独覆盖。`
+            : `「${pName}」尚未设置专属壁纸，当前显示内置默认图。`);
+      } else {
+        statusText.textContent = meta.has_global
+          ? (multiOn
+            ? "已设置全局默认壁纸（未单独设壁纸的人格都会沿用它）。"
+            : "当前正在使用全局自定义壁纸，可直接拖动构图或换新图。")
+          : "当前使用内置默认壁纸；上传图片后顶部横幅与整页柔焦底图会同步替换。";
+      }
+    }
+
+    if (dropTitle && dropMeta) {
+      if (WP_EDITOR.pendingDataUrl) {
+        dropTitle.textContent = "已选好新壁纸（点击或拖入可更换）";
+        dropMeta.textContent = WP_EDITOR.pendingMetaText || "拖动下方构图滑块后点击保存生效";
+      } else {
+        dropTitle.textContent = "点击选择图片，或把图片拖到这里";
+        dropMeta.textContent = "支持 JPG / PNG / WebP / GIF；静态图自动高清缩放，GIF 保留动效（≤ 4 MB）";
+      }
+    }
+
+    const canAdjust = !!(WP_EDITOR.pendingDataUrl || WP_EDITOR.slotHasSaved);
+    const py = clampPosY(WP_EDITOR.pendingPosY, WP_CUSTOM_DEFAULT_POS_Y);
+    if (posRange) {
+      posRange.value = String(py);
+      posRange.disabled = !canAdjust || WP_EDITOR.saving;
+    }
+    if (posVal) posVal.textContent = `${py}%`;
+    if (posRow) posRow.classList.toggle("disabled", !canAdjust);
+
+    if (btnReset) {
+      btnReset.textContent = (multiOn && WP_EDITOR.scope === "persona") ? "清除专属壁纸" : "恢复默认壁纸";
+      btnReset.disabled = !WP_EDITOR.slotHasSaved || WP_EDITOR.saving;
+    }
+    if (btnSave) {
+      btnSave.textContent = WP_EDITOR.saving ? "保存中…" : "保存壁纸";
+      btnSave.disabled = !canAdjust || WP_EDITOR.saving;
+    }
+    if (btnClose) btnClose.disabled = WP_EDITOR.saving;
+    if (btnCancel) btnCancel.disabled = WP_EDITOR.saving;
+  }
+
+  function applyEditorLivePreview() {
+    if (WP_EDITOR.pendingDataUrl) {
+      applyWallpaperVisual(WP_EDITOR.pendingDataUrl, WP_EDITOR.pendingPosY, false);
+    } else if (WP_EDITOR.slotHasSaved && WP_EDITOR.slotDataUrl) {
+      applyWallpaperVisual(WP_EDITOR.slotDataUrl, WP_EDITOR.pendingPosY, false);
+    } else {
+      applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+    }
+  }
+
+  async function loadEditorSlot(scope) {
+    const seq = ++WP_EDITOR.slotSeq;
+    WP_EDITOR.scope = scope;
+    WP_EDITOR.pendingDataUrl = "";
+    WP_EDITOR.pendingMetaText = "";
+    const meta = WP_META || {};
+    const hasSaved = scope === "persona" ? !!meta.has_persona : !!meta.has_global;
+    const savedRev = scope === "persona" ? String(meta.persona_rev || "") : String(meta.global_rev || "");
+    const savedPos = scope === "persona" ? meta.persona_pos_y : meta.global_pos_y;
+
+    WP_EDITOR.slotHasSaved = hasSaved;
+    WP_EDITOR.pendingPosY = hasSaved
+      ? clampPosY(savedPos, WP_CUSTOM_DEFAULT_POS_Y)
+      : WP_CUSTOM_DEFAULT_POS_Y;
+    WP_EDITOR.slotDataUrl = hasSaved ? wpCacheGet(savedRev) : "";
+
+    updateWallpaperEditorUI();
+    applyEditorLivePreview();
+
+    if (hasSaved && !WP_EDITOR.slotDataUrl) {
+      try {
+        const data = await fetchWallpaperSlot(activePersonaIdForApi(), scope);
+        if (seq !== WP_EDITOR.slotSeq || !WP_EDITOR.open) return;
+        const gotUrl = String(data.data_url || "");
+        const gotRev = scope === "persona" ? String(data.persona_rev || savedRev) : String(data.global_rev || savedRev);
+        if (gotUrl) {
+          if (gotRev) wpCacheSet(gotRev, gotUrl);
+          WP_EDITOR.slotDataUrl = gotUrl;
+          WP_EDITOR.slotHasSaved = true;
+          updateWallpaperEditorUI();
+          applyEditorLivePreview();
+        }
+      } catch (_) {
+        // 静默忽略读取失败
+      }
+    }
+  }
+
+  function openWallpaperEditor() {
+    const modal = $("wpModal");
+    const backdrop = $("wpBackdrop");
+    const btn = $("btnWallpaper");
+    if (!modal || !backdrop) return;
+    if (WP_EDITOR.open) {
+      closeWallpaperEditor(true);
+      return;
+    }
+    WP_EDITOR.open = true;
+    modal.hidden = false;
+    backdrop.hidden = false;
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    const initScope = MULTI_PERSONA ? "persona" : "global";
+    loadEditorSlot(initScope);
+  }
+
+  function closeWallpaperEditor(restoreCommitted, force = false) {
+    if (WP_EDITOR.saving && !force) return;
+    const modal = $("wpModal");
+    const backdrop = $("wpBackdrop");
+    const btn = $("btnWallpaper");
+    const fileInput = $("wpFileInput");
+    WP_EDITOR.open = false;
+    WP_EDITOR.slotSeq++;
+    WP_EDITOR.pendingDataUrl = "";
+    WP_EDITOR.pendingMetaText = "";
+    if (fileInput) fileInput.value = "";
+    if (modal) modal.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if (restoreCommitted) {
+      applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+    }
+  }
+
+  async function handleWallpaperFileSelect(file) {
+    if (!file || WP_EDITOR.saving || !WP_EDITOR.open) return;
+    const seqAtStart = WP_EDITOR.slotSeq;
+    const scopeAtStart = WP_EDITOR.scope;
+    try {
+      const prepared = await prepareWallpaperFile(file);
+      if (
+        !WP_EDITOR.open
+        || WP_EDITOR.saving
+        || WP_EDITOR.slotSeq !== seqAtStart
+        || WP_EDITOR.scope !== scopeAtStart
+      ) {
+        return;
+      }
+      WP_EDITOR.pendingDataUrl = prepared.dataUrl;
+      WP_EDITOR.pendingMetaText = prepared.summary;
+      if (!WP_EDITOR.slotHasSaved) {
+        WP_EDITOR.pendingPosY = WP_CUSTOM_DEFAULT_POS_Y;
+      }
+      updateWallpaperEditorUI();
+      applyEditorLivePreview();
+    } catch (e) {
+      if (WP_EDITOR.open && WP_EDITOR.slotSeq === seqAtStart) {
+        toast(String((e && e.message) || e || "图片处理失败"));
+      }
+    }
+  }
+
+  async function saveWallpaper() {
+    if (WP_EDITOR.saving) return;
+    if (!WP_EDITOR.pendingDataUrl && !WP_EDITOR.slotHasSaved) {
+      toast("请先选择一张图片");
+      return;
+    }
+    WP_EDITOR.saving = true;
+    updateWallpaperEditorUI();
+    const reqMulti = !!MULTI_PERSONA;
+    const scope = reqMulti ? WP_EDITOR.scope : "global";
+    const reqPid = activePersonaIdForApi();
+    const reqLabel = activePersonaLabel();
+    const reqLoadSeq = LOAD_SEQ;
+    const pendingImg = WP_EDITOR.pendingDataUrl;
+    try {
+      const body = {
+        action: "set",
+        scope,
+        persona_id: reqPid,
+        pos_y: clampPosY(WP_EDITOR.pendingPosY, WP_CUSTOM_DEFAULT_POS_Y),
+      };
+      if (pendingImg) {
+        body.image_data = pendingImg;
+      }
+      const res = await requestWallpaperApi(body);
+      if (res && res.ok === false) {
+        throw new Error(res.error || "保存壁纸失败");
+      }
+      const data = unwrapWallpaperData(res);
+      const slotRev = scope === "persona" ? String(data.persona_rev || "") : String(data.global_rev || "");
+      const savedOk = scope === "persona"
+        ? Boolean((data.has_persona && data.persona_rev) || (!reqMulti && data.has_global && data.global_rev))
+        : Boolean(data.has_global && data.global_rev);
+      if (!savedOk) {
+        throw new Error("服务端未收到壁纸数据（请确认插件已更新并重载后重试）");
+      }
+      if (pendingImg && slotRev) {
+        wpCacheSet(slotRev, pendingImg);
+      }
+      const effRev = String(data.rev || "").trim();
+      const effUrl = String(data.data_url || "") || wpCacheGet(effRev);
+      if (effRev && effUrl) {
+        wpCacheSet(effRev, effUrl);
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+        && LOAD_SEQ === reqLoadSeq
+      );
+      if (stillSameView) {
+        ++WP_SEQ;
+        const effPos = clampPosY(data.pos_y, WP_CUSTOM_DEFAULT_POS_Y);
+        if (effRev && effUrl) {
+          WP_COMMITTED = { dataUrl: effUrl, posY: effPos, isDefault: false, rev: effRev };
+        } else {
+          WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        }
+        WP_META = data;
+        closeWallpaperEditor(false, true);
+        applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+      } else if (WP_EDITOR.open) {
+        closeWallpaperEditor(true, true);
+      }
+      if (reqMulti && scope === "global" && data.has_persona) {
+        toast("已保存全局默认壁纸（当前人格有专属壁纸，优先显示专属壁纸）");
+      } else if (reqMulti && scope === "persona") {
+        toast(`已保存「${reqLabel}」专属壁纸`);
+      } else {
+        toast("已保存自定义壁纸");
+      }
+    } catch (e) {
+      toast(`保存失败：${(e && e.message) || e}`);
+    } finally {
+      WP_EDITOR.saving = false;
+      if (WP_EDITOR.open) updateWallpaperEditorUI();
+    }
+  }
+
+  async function resetWallpaper() {
+    if (WP_EDITOR.saving || !WP_EDITOR.slotHasSaved) return;
+    WP_EDITOR.saving = true;
+    updateWallpaperEditorUI();
+    const reqMulti = !!MULTI_PERSONA;
+    const scope = reqMulti ? WP_EDITOR.scope : "global";
+    const reqPid = activePersonaIdForApi();
+    const reqLabel = activePersonaLabel();
+    const reqLoadSeq = LOAD_SEQ;
+    try {
+      const res = await requestWallpaperApi({ action: "reset", scope, persona_id: reqPid });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "恢复默认壁纸失败");
+      }
+      const data = unwrapWallpaperData(res);
+      const effRev = String(data.rev || "").trim();
+      const effUrl = String(data.data_url || "") || wpCacheGet(effRev);
+      if (effRev && effUrl && data.scope !== "default") {
+        wpCacheSet(effRev, effUrl);
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+        && LOAD_SEQ === reqLoadSeq
+      );
+      if (stillSameView) {
+        ++WP_SEQ;
+        WP_META = data;
+        if (effRev && effUrl && data.scope !== "default") {
+          WP_COMMITTED = { dataUrl: effUrl, posY: clampPosY(data.pos_y, WP_CUSTOM_DEFAULT_POS_Y), isDefault: false, rev: effRev };
+        } else {
+          WP_COMMITTED = { dataUrl: "", posY: Number(data.default_pos_y ?? WP_DEFAULT_POS_Y), isDefault: true, rev: "" };
+        }
+        closeWallpaperEditor(false, true);
+        applyWallpaperVisual(WP_COMMITTED.dataUrl, WP_COMMITTED.posY, WP_COMMITTED.isDefault);
+      } else if (WP_EDITOR.open) {
+        closeWallpaperEditor(true, true);
+      }
+      if (reqMulti && scope === "persona") {
+        toast(data.has_global ? `已清除「${reqLabel}」专属壁纸，回退为全局壁纸` : `已清除「${reqLabel}」专属壁纸，恢复默认图`);
+      } else if (reqMulti && scope === "global" && data.has_persona) {
+        toast("已清除全局默认壁纸（当前人格仍使用专属壁纸）");
+      } else {
+        toast("已恢复内置默认壁纸");
+      }
+    } catch (e) {
+      toast(`操作失败：${(e && e.message) || e}`);
+    } finally {
+      WP_EDITOR.saving = false;
+      if (WP_EDITOR.open) updateWallpaperEditorUI();
+    }
+  }
+
   /* ---------------- 事件绑定 ---------------- */
 
-  $("btnRefresh").addEventListener("click", load);
-  $("btnRetry").addEventListener("click", load);
+  $("btnRefresh").addEventListener("click", () => load());
+  $("btnRetry").addEventListener("click", () => load());
   $("btnTick").addEventListener("click", tick);
+  const personaSelectEl = $("personaSelect");
+  if (personaSelectEl) {
+    personaSelectEl.addEventListener("change", () => {
+      if (WP_EDITOR.saving) {
+        personaSelectEl.value = activePersonaIdForApi();
+        toast("壁纸保存中，请稍候再切换人格");
+        return;
+      }
+      if (WP_EDITOR.open) closeWallpaperEditor(true);
+      SELECTED_PERSONA_ID = String(personaSelectEl.value || "").trim();
+      writeSavedPersonaId(SELECTED_PERSONA_ID);
+      load({ switching: true });
+    });
+  }
+
+  const btnWallpaperEl = $("btnWallpaper");
+  if (btnWallpaperEl) btnWallpaperEl.addEventListener("click", openWallpaperEditor);
+  const wpCloseEl = $("wpClose");
+  if (wpCloseEl) wpCloseEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpCancelEl = $("wpCancel");
+  if (wpCancelEl) wpCancelEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpBackdropEl = $("wpBackdrop");
+  if (wpBackdropEl) wpBackdropEl.addEventListener("click", () => closeWallpaperEditor(true));
+  const wpScopePersonaEl = $("wpScopePersona");
+  if (wpScopePersonaEl) {
+    wpScopePersonaEl.addEventListener("click", () => {
+      if (!WP_EDITOR.saving && WP_EDITOR.scope !== "persona") loadEditorSlot("persona");
+    });
+  }
+  const wpScopeGlobalEl = $("wpScopeGlobal");
+  if (wpScopeGlobalEl) {
+    wpScopeGlobalEl.addEventListener("click", () => {
+      if (!WP_EDITOR.saving && WP_EDITOR.scope !== "global") loadEditorSlot("global");
+    });
+  }
+  const wpDropEl = $("wpDropzone");
+  const wpFileEl = $("wpFileInput");
+  if (wpDropEl && wpFileEl) {
+    wpDropEl.addEventListener("click", (e) => {
+      if (WP_EDITOR.saving || e.target === wpFileEl) return;
+      wpFileEl.click();
+    });
+    wpDropEl.addEventListener("keydown", (e) => {
+      if (WP_EDITOR.saving) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        wpFileEl.click();
+      }
+    });
+    wpFileEl.addEventListener("change", () => {
+      const f = wpFileEl.files && wpFileEl.files[0];
+      if (f) handleWallpaperFileSelect(f);
+      wpFileEl.value = "";
+    });
+    wpDropEl.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (!WP_EDITOR.saving) wpDropEl.classList.add("dragover");
+    });
+    wpDropEl.addEventListener("dragleave", () => wpDropEl.classList.remove("dragover"));
+    wpDropEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      wpDropEl.classList.remove("dragover");
+      if (WP_EDITOR.saving) return;
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleWallpaperFileSelect(f);
+    });
+  }
+  const wpPosRangeEl = $("wpPosRange");
+  if (wpPosRangeEl) {
+    wpPosRangeEl.addEventListener("input", () => {
+      WP_EDITOR.pendingPosY = clampPosY(wpPosRangeEl.value, WP_CUSTOM_DEFAULT_POS_Y);
+      const pv = $("wpPosVal");
+      if (pv) pv.textContent = `${WP_EDITOR.pendingPosY}%`;
+      applyEditorLivePreview();
+    });
+  }
+  const wpSaveEl = $("wpSave");
+  if (wpSaveEl) wpSaveEl.addEventListener("click", saveWallpaper);
+  const wpResetEl = $("wpReset");
+  if (wpResetEl) wpResetEl.addEventListener("click", resetWallpaper);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && WP_EDITOR.open) closeWallpaperEditor(true);
+  });
 
   let themed = false;
   function syncTheme(view) {
