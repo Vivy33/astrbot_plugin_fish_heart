@@ -596,6 +596,8 @@ def build_member_guard_injection(
     *,
     mode: str = "calm",
     now_ts: float | None = None,
+    owner_ref: str = "",
+    adapt_fn: Any = None,
 ) -> tuple[str, str]:
     """群友模式：对近期惹她生过气的特定群友注入定向轻戒心（绝不迁怒鱼主或其他人）。"""
     if is_doubt_suppressed(mode):
@@ -608,11 +610,14 @@ def build_member_guard_injection(
     if not row:
         return "", ""
     who = str(row.get("label") or "这个人")
+    ref = str(owner_ref or "").strip()
+    if not ref:
+        ref = adapt_fn("他") if callable(adapt_fn) else "他"
     sig = f"mg:{k}"
     line = (
         f"对眼前这个人（{who}）还留着一点戒心（{row.get('why') or '之前刚把你惹生气过'}）。"
         "可以正常回话，但别太热情、话留三分；对方态度真诚或认真道歉了再慢慢松口，"
-        "绝别把这份戒心迁怒到鱼主或其他无关的人身上。"
+        f"绝别把这份戒心迁怒到{ref}或其他无关的人身上。"
     )
     return sig, line
 

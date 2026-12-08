@@ -367,12 +367,12 @@ def pick_fallback_dream(
     adapt_fn: Callable[[str], str] | None = None,
     rng: random.Random | None = None,
 ) -> str:
-    """LLM 不可用时，按基调挑一条去重兜底梦境残片。"""
+    """LLM 不可用时，按基调挑一条去重兜底梦境残片（先适配再去重，避免配置称呼/性别后失效）。"""
     r = rng or random
     pool = list(FALLBACK_DREAMS.get(tone) or FALLBACK_DREAMS["hazy"])
-    fresh = [x for x in pool if x != last_text]
-    chosen = r.choice(fresh or pool)
-    return adapt_fn(chosen) if callable(adapt_fn) else chosen
+    adapted_pool = [adapt_fn(x) for x in pool] if callable(adapt_fn) else pool
+    fresh = [x for x in adapted_pool if x != last_text]
+    return r.choice(fresh or adapted_pool)
 
 
 def sanitize_dream_output(raw: str, max_chars: int = 110) -> str:
@@ -446,7 +446,20 @@ def build_dream_weave_prompt(
     if snapshot.get("doubt_reasons"):
         mood_parts.append("睡前犯嘀咕的事：" + str(snapshot["doubt_reasons"])[:60])
     if snapshot.get("special"):
-        mood_parts.append("临近的日子：" + str(snapshot["special"])[:40])
+        sp_raw = str(snapshot["special"])[:40]
+        sp_kind = str(snapshot.get("special_kind") or "")
+        if sp_kind == "owner_birthday" or (
+            not sp_kind
+            and (
+                "他的生日" in sp_raw
+                or sp_raw == "今天是你的生日"
+                or sp_raw.startswith("距你的生日还有")
+            )
+        ):
+            sp_text = adapt(sp_raw.replace("你的生日", "他的生日"))
+        else:
+            sp_text = sp_raw
+        mood_parts.append("临近的日子：" + sp_text)
     if mood_parts:
         clues.append("【睡前心绪】\n" + "\n".join(f"- {x}" for x in mood_parts))
 
@@ -521,7 +534,7 @@ def build_chat_injection(
                 )
                 + f"模糊残影：{text}"
             )
-        already_hint = adapt("（你之前已经跟他说起过一次了，自然顺着聊就行，不必从头背诵。）") if shared else ""
+        already_hint = "（你之前已经跟他说起过一次了，自然顺着聊就行，不必从头背诵。）" if shared else ""
         fade_hint = "已经有点模糊、只记得大概画面" if clarity == "fading" else "醒来还记得挺清楚"
         return (
             adapt(

@@ -551,6 +551,7 @@ def build_proactive_wish_direction(
     part: str = "",
     *,
     owner_pronoun: str = "他",
+    has_owner_call: bool = False,
 ) -> str:
     """给当天主动专属祝福用的提示方向。"""
     kind = str(item.get("kind") or "")
@@ -558,10 +559,14 @@ def build_proactive_wish_direction(
     op = str(owner_pronoun or "他")
     when = f"现在是{part}。" if part else ""
     if kind == "owner_birthday":
+        call_tip = (
+            f"（可以自然称呼对方为「{op}」或直接用「你」，不必硬加称呼、也别拿你自己的名字叫对方）"
+            if has_owner_call
+            else f"（人设或聊天里没定过对{op}的称呼就直接用「你」，别硬加称呼、也别拿你自己的名字叫{op}）"
+        )
         return (
             f"今天是{op}的生日！{when}你想主动发一句专属生日祝福给{op}："
-            f"语气自然、真心、贴合你们平时的亲密感（人设或聊天里没定过对{op}的称呼就直接用「你」，"
-            f"别硬加称呼、也别拿你自己的名字叫{op}）；可以带一点俏皮或温柔的惦记，"
+            f"语气自然、真心、贴合你们平时的亲密感{call_tip}；可以带一点俏皮或温柔的惦记，"
             "别写成客套群发祝福，也不要编没发生过的礼物或约会，简短 1–2 句就好。"
         )
     if kind in ("met_anniversary", "met_milestone"):

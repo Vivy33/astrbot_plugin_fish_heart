@@ -479,6 +479,7 @@ class LivingMemoryAdapter(MemoryAdapter):
         max_entries: int | None = None,
         max_chars: int | None = None,
         dbg: Any = None,
+        tz: Any = None,
     ) -> str:
         """召回并拼块。任何异常都吞掉返回空串——绝不阻塞主动消息发出。
 
@@ -487,7 +488,7 @@ class LivingMemoryAdapter(MemoryAdapter):
         try:
             return await self._recall(
                 plugin, ctx, umo, query, limit, owner_id, min_score,
-                max_entries, max_chars, dbg,
+                max_entries, max_chars, dbg, tz=tz,
             )
         except Exception as e:
             _warn_once(
@@ -510,6 +511,7 @@ class LivingMemoryAdapter(MemoryAdapter):
         max_entries: int | None,
         max_chars: int | None = None,
         dbg: Any = None,
+        tz: Any = None,
     ) -> str:
         engine = self._engine(plugin)
         if engine is None or not query:
@@ -584,6 +586,7 @@ class LivingMemoryAdapter(MemoryAdapter):
             budget=budget,
             with_people=_is_group(umo),
             max_entries=max(1, min(int(cap), memory_block.MAX_ENTRIES)),
+            tz=tz,
         )
         _dbg_log(
             dbg,

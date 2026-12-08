@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime
+from datetime import datetime, tzinfo
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -117,7 +117,7 @@ def _body_text(entry: Entry) -> str:
     return text
 
 
-def _fmt_time(value: Any) -> str:
+def _fmt_time(value: Any, tz: tzinfo | None = None) -> str:
     """时间戳 →「YYYY-MM-DD HH:MM」；不可信的值一律按缺失处理（返回空）。
 
     记忆时间只可能是「此刻往前一段时间」，所以不在合理范围内的值都别显示——
@@ -126,6 +126,7 @@ def _fmt_time(value: Any) -> str:
       1. 非数字（含 bool/None/NaN/Inf）→ 缺失；
       2. 毫秒/微秒时间戳（有些插件直接塞 `Date.now()`）自动换算回秒；
       3. 换算后仍不在 [2000-01-01, 2100-01-01] 的 → 缺失。
+    `tz` 可选：传入有效 `tzinfo` 时按该时区格式化，避免容器 UTC+0 与用户时区跨天错位。
     """
     # bool 不是时间（True/False 会被 float() 当成 1/0）
     if isinstance(value, bool):
@@ -148,8 +149,14 @@ def _fmt_time(value: Any) -> str:
             break
     if not math.isfinite(stamp) or not (_MIN_TS <= stamp <= _MAX_TS):
         return ""
+    eff_tz = tz if isinstance(tz, tzinfo) else None
     try:
-        return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
+        dt = (
+            datetime.fromtimestamp(stamp, tz=eff_tz)
+            if eff_tz is not None
+            else datetime.fromtimestamp(stamp)
+        )
+        return dt.strftime("%Y-%m-%d %H:%M")
     except (OverflowError, OSError, ValueError):
         return ""
 
@@ -286,9 +293,9 @@ def _pick_topics(topics: list, body: str, cap: Any) -> list[str]:
 
 
 def _head(entry: Entry, index: int, topic_cap: Any, with_people: bool,
-          body: str | None = None) -> str:
+          body: str | None = None, tz: tzinfo | None = None) -> str:
     head = f"#{index}"
-    stamp = _fmt_time(_entry_attr(entry, "time"))
+    stamp = _fmt_time(_entry_attr(entry, "time"), tz=tz)
     if stamp:
         head += f" · {stamp}"
     # 重要性只认 0–1 的数字（bool/字符串/越界值都不显示，避免 "-0.50"、1e18 这种脏值撑大条首）
@@ -429,13 +436,14 @@ def _relevance_weights(picked: list) -> list | None:
 
 def _plan(entries: list, budget: int, n: int, topic_cap: Any,
           with_people: bool, query: str, force: bool,
-          min_level: int, bodies: list | None = None) -> str:
+          min_level: int, bodies: list | None = None,
+          tz: tzinfo | None = None) -> str:
     picked = entries[:n]
     if bodies is None:
         bodies = [_body_text(e) for e in picked]
     else:
         bodies = bodies[:n]
-    heads = [_head(e, i, topic_cap, with_people, bodies[i - 1])
+    heads = [_head(e, i, topic_cap, with_people, bodies[i - 1], tz=tz)
              for i, e in enumerate(picked, 1)]
     needs = [len(b) for b in bodies]
     avail = budget - sum(len(h) for h in heads) - n - 2 * (n - 1)
@@ -468,7 +476,7 @@ def _clip_at_line(text: str, limit: int) -> str:
 
 def build(entries: list, query: str = "", *, budget: int = MAX_BLOCK_CHARS,
           max_entries: int = MAX_ENTRIES, with_people: bool = True,
-          min_level: int = MIN_LEVEL) -> str:
+          min_level: int = MIN_LEVEL, tz: tzinfo | None = None) -> str:
     """把条目拼成注入块；放不下时按「少留一条 / 削元信息」逐级降级。"""
     # 硬上限：公开参数不能让调用方突破 MAX_ENTRIES（main 侧虽然会 clamp，但这里是最后一道）
     try:
@@ -520,7 +528,7 @@ def build(entries: list, query: str = "", *, budget: int = MAX_BLOCK_CHARS,
 
     for n, topic_cap, people, force in specs:
         block = _plan(items, inner, n, topic_cap, people, query, force, min_level,
-                     item_bodies)
+                     item_bodies, tz=tz)
         if block:
             return _clip_at_line(HEADER + "\n" + block + "\n" + FOOTER, budget)
     return ""

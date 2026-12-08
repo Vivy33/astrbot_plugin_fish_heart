@@ -178,6 +178,8 @@
     owner_label: "男",
     fish_symbol: "♀",
     owner_symbol: "♂",
+    fish_call: "",
+    owner_call: "",
   };
   let HAS_IDENTITY = false;
 
@@ -195,6 +197,8 @@
         owner_label: String(id.owner_label || "男"),
         fish_symbol: String(id.fish_symbol || "♀"),
         owner_symbol: String(id.owner_symbol || "♂"),
+        fish_call: String(id.fish_call || "").trim(),
+        owner_call: String(id.owner_call || "").trim(),
       };
     }
     const root = document.documentElement;
@@ -511,7 +515,9 @@
 
   function renderProactive(d) {
     const cfg = d.config || {};
-    const cooldown = Number(cfg.cooldown_hours || 0) * 3600;
+    const cooldown = d.proactive_cooldown_sec != null
+      ? Number(d.proactive_cooldown_sec || 0)
+      : Number(cfg.cooldown_hours || 0) * 3600;
     const last = Number(d.last_proactive || 0);
     const nowSec = Number(d.now) || Date.now() / 1000;
     const remain = last ? Math.max(0, last + cooldown - nowSec) : 0;
@@ -557,6 +563,7 @@
     $("pWaiting").textContent = d.awaiting_reply ? "是" : "否";
 
     const mood = moodText(d);
+    const bondSeg = (d.bond_cn && d.bond_cn !== mood) ? `（底色·${d.bond_cn}）` : "";
     const tag = d.mode === "calm" && !d.mind_knot
       ? ""
       : ` · ${d.mode_tag_cn || MODES[d.mode]?.tag || ""}`;
@@ -569,7 +576,7 @@
           : (!proactiveOn
             ? "主动说话已关"
             : (!limit ? "无主动额度" : (count >= limit ? "今日已满" : "心跳中")))));
-    $("proactiveHint").textContent = `${mood}${tag} · ${proactiveStatus}`;
+    $("proactiveHint").textContent = `${mood}${bondSeg}${tag} · ${proactiveStatus}`;
 
     const chips = [
       ["冷却", `${cfg.cooldown_hours}h`],
@@ -1074,9 +1081,9 @@
       const text = String(last.t);
       let where = "私聊";
       if (last.g) {
-        // 0.3.6 起记了"谁说的"：鱼主 / 群友昵称；老状态没有 o/w，就只写群里。
+        // 0.3.6 起记了"谁说的"：鱼主（或自定义称呼） / 群友昵称；老状态没有 o/w，就只写群里。
         if (last.o === false) where = last.w ? `群里·${last.w}` : "群里·群友";
-        else if (last.o === true) where = "群里·鱼主";
+        else if (last.o === true) where = `群里·${IDENTITY.owner_call || "鱼主"}`;
         else where = "群里";
       }
       const shown = text.length > 24 ? `${text.slice(0, 24)}…` : text;
@@ -1147,10 +1154,24 @@
     box.replaceChildren();
     const pills = [];
     const id = (identity && typeof identity === "object") ? identity : IDENTITY;
+    const fishSym = id.fish_symbol || "♀";
+    const fishPro = id.fish_pronoun || "她";
+    const ownerSym = id.owner_symbol || "♂";
+    const ownerPro = id.owner_pronoun || "他";
+    const fishCall = String(id.fish_call || "").trim();
+    const ownerCall = String(id.owner_call || "").trim();
+    const fishPill = fishCall ? `${fishCall} ${fishSym}` : `鱼 ${fishSym}${fishPro}`;
+    const ownerPill = ownerCall ? `${ownerCall} ${ownerSym}` : `鱼主 ${ownerSym}${ownerPro}`;
+    const fishTip = fishCall
+      ? `${fishCall}（${id.fish_label || "女"}·${fishPro}）`
+      : `鱼（${id.fish_label || "女"}·${fishPro}）`;
+    const ownerTip = ownerCall
+      ? `${ownerCall}（${id.owner_label || "男"}·${ownerPro}）`
+      : `鱼主（${id.owner_label || "男"}·${ownerPro}）`;
     pills.push({
-      text: `鱼 ${id.fish_symbol || "♀"}${id.fish_pronoun || "她"} · 鱼主 ${id.owner_symbol || "♂"}${id.owner_pronoun || "他"}`,
+      text: `${fishPill} · ${ownerPill}`,
       cls: "special-pill identity",
-      title: `性别设定：鱼（${id.fish_label || "女"}·${id.fish_pronoun || "她"}）／鱼主（${id.owner_label || "男"}·${id.owner_pronoun || "他"}），可在插件配置页修改`,
+      title: `称呼与性别设定：${fishTip}／${ownerTip}，可在插件配置页修改`,
     });
     if (vibe && vibe.enabled && vibe.label) {
       const note = vibe.note ? `${vibe.note} · ` : "";

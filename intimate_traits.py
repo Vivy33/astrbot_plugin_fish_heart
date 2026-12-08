@@ -44,7 +44,7 @@ SCENE_MISS_DECAY_STREAK = 3
 # 与 main.py 对齐的「亲」非亲密合成词排除（避免 亲戚/亲人/亲眼/亲手/亲自 等误触）
 _KISS_QIN = r"亲(?![戚人眼手测自友密近妈爹爸哥姐弟妹口生故爱身切])"
 _KISS_WEN = r"(?<!口)吻(?!合)"
-_VERB_PART = r"(?:了一下|了一口|了亲|了吻|了|着|住|上|过|在|到|进|一下|一口)?"
+_VERB_PART = r"(?:了一下|了一口|了亲|了吻|了摸|了揉|了捏|了抓|了搓|了|着|住|上|过|在|到|进|一下|一口)?"
 
 # ---------------- 一、预置双类池 ----------------
 
@@ -221,17 +221,32 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "mild_cue": "心口猛地漏跳一拍、生怕被他听见心跳",
         "scene_cue": "胸口传来的温度和藏不住的急促心跳让你格外慌乱又贪恋，整个人更容易彻底敞开交给他",
         "pattern": re.compile(
-            rf"(?:{_KISS_QIN}|{_KISS_WEN}|轻吻|细吻|啄吻|"
-            r"轻咬|咬住|轻舔|轻抚|抚摸|抚过|轻触|触碰|摩挲|轻揉|轻按|"
-            r"轻蹭|蹭了蹭|蹭着|贴着|贴在|靠在|抵着|抵在|埋进|埋在|按着|按住|按在|覆着|覆在|"
-            r"滑过|划过|擦过|拂过|掠过)"
-            rf"{_VERB_PART}(?:你(?:的)?)?"
-            r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸前)|"
-            r"(?:手|手掌|掌心|指尖|手指|唇|嘴唇|耳朵|脸|侧脸).{0,4}"
-            r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划)在.{0,3}"
-            r"(?:你(?:的)?)?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸前)|"
-            r"(?:贴着|靠着|伏在|趴在).{0,4}(?:胸口|心口|胸膛).{0,4}听(?:着)?(?:你(?:的)?)?心跳|"
-            r"(?:听(?:着)?你(?:的)?心跳声?|感受(?:着)?你(?:的)?心跳)"
+            rf"(?:{_KISS_QIN}|{_KISS_WEN}|轻吻|细吻|啄吻|深吻|"
+            r"轻咬|咬住|咬了咬|轻舔|舔了舔|"
+            r"轻揉|揉揉|揉|揉弄|揉搓|搓揉|按揉|揉按|轻捏|捏捏|捏|抓揉|抓|搓|"
+            r"捧住|捧着|托住|托着|握住)"
+            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
+            r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前|胸部|胸脯|"
+            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
+            r"(?:摸摸|摸|轻抚|抚摸|抚过|轻触|触碰|摩挲|轻按|按着|按住|按在|覆着|覆在|"
+            r"轻蹭|蹭了蹭|蹭着|贴着|贴在|靠在|抵着|抵在|埋进|埋在|滑过|划过|擦过|拂过|掠过)"
+            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
+            r"(?:胸部|胸脯|(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
+            r"(?:摸摸|摸|轻抚|抚摸|抚过|轻触|触碰|摩挲|轻按|按着|按住|按在|覆着|覆在|"
+            r"轻蹭|蹭了蹭|蹭着|贴着|贴在|靠在|抵着|抵在|埋进|埋在|滑过|划过|擦过|拂过|掠过)"
+            rf"{_VERB_PART}(?:你|我)(?:的)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
+            r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前)|"
+            r"(?:手|手掌|掌心|指尖|手指|指腹|唇|嘴唇|耳朵|脸|侧脸)[^，,。！？!?；;\n不没吗么]{0,4}"
+            r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划|揉|摸|捏|抓)在?[^，,。！？!?；;\n不没吗么]{0,3}"
+            r"(?:(?:你|我)(?:的)?)?(?:胸部|胸脯|(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
+            r"(?:手|手掌|掌心|指尖|手指|指腹|唇|嘴唇|耳朵|脸|侧脸)[^，,。！？!?；;\n不没吗么]{0,4}"
+            r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划|揉|摸|捏|抓)在?[^，,。！？!?；;\n不没吗么]{0,3}"
+            r"(?:你|我)(?:的)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{0,3})?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前)|"
+            r"(?:把|将)(?:(?:你|我)(?:的)?)?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前|胸部|胸脯|"
+            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))[^，,。！？!?；;\n不没吗么]{0,4}"
+            r"(?:轻揉|揉|摸|捏|轻抚|摩挲|按住|托住|捧住|握住|轻吻|吻|亲|轻咬|贴紧)|"
+            r"(?:贴着|靠着|伏在|趴在)[^，,。！？!?；;\n]{0,4}(?:你|我)(?:的)?(?:胸口|心口|胸膛)[^，,。！？!?；;\n]{0,4}听(?:着)?(?:(?:你|我)(?:的)?)?心跳|"
+            r"(?:听(?:着)?(?:你|我)(?:的)?心跳声?|感受(?:着)?(?:你|我)(?:的)?心跳)"
         ),
     },
     {
@@ -522,7 +537,7 @@ _VERBAL_HINT_RE = re.compile(
 _BODY_PART_HINT_RE = re.compile(
     r"耳垂|耳根|耳廓|耳尖|耳骨|耳朵|耳后|颈|脖子|锁骨|喉结|腰|手腕|腕|指尖|手指|手背|掌心|"
     r"后颈|发际|头发|发丝|发根|眉眼|眉心|眼角|眼尾|睫毛|鼻尖|唇|嘴角|脸颊|脸侧|侧脸|下巴|下颌|腮|额头|"
-    r"肩|背|胸口|心口|胸膛|小腹|侧腹|肚脐|腰腹|肋|膝|脚踝|脚腕|脚背|足背|大腿|吻|亲|咬|轻抚|抚摸|摩挲|蹭|搂|抱"
+    r"肩|背|胸口|心口|胸膛|胸肌|胸前|胸部|胸脯|小腹|侧腹|肚脐|腰腹|肋|膝|脚踝|脚腕|脚背|足背|大腿|吻|亲|咬|轻抚|抚摸|摩挲|蹭|搂|抱"
 )
 
 __all__ = [
@@ -1040,7 +1055,10 @@ _PRESET_SELF_DISCOMFORT_RE: dict[str, re.Pattern[str]] = {
     "t_shoulder": re.compile(
         r"肩.{0,3}(?:酸|疼|痛|周炎|累|僵)|(?:后背|背脊|脊背|脊椎).{0,3}(?:疼|痛|酸|凉|痒)|落枕|按摩"
     ),
-    "t_chest": re.compile(r"(?:胸口|心口|胸膛|胸).{0,3}(?:闷|疼|痛|胀|慌|堵)|心悸|气短|体检"),
+    "t_chest": re.compile(
+        r"(?:胸口|心口|胸膛|胸部|胸肌|胸).{0,4}(?:闷|疼|痛|胀痛|发闷|发堵|慌|堵|痛感|不适|作痛)|"
+        r"心悸|气短|体检|胸片|心电图|乳腺|胸膜|胸椎|胸骨|肺炎|哮喘|岔气|医生|大夫|护士|按摩师|理疗师"
+    ),
     "t_belly": re.compile(
         r"(?:小腹|腹部|肚脐|肚子|胃).{0,3}(?:疼|痛|胀|坠|凉|不舒服|抽筋)|着凉|姨妈|痛经|吃撑|吃饱"
     ),
@@ -1061,9 +1079,64 @@ _TEASE_ASK_NON_INTIMATE_RE = re.compile(
 )
 _PRAISE_TEASE_NON_INTIMATE_RE = re.compile(r"发烧|烧到|高烧|热汤|热水|热茶|烫嘴|刚出锅")
 _PRESET_META_QUOTE_RE = re.compile(r"台词|剧里|剧中|书里|文里|歌词|语录")
+_PRESET_CHEST_NON_INTIMATE_CLAUSE_RE = re.compile(
+    r"鸡胸|鸭胸|鹅胸|胸肉|胸排|"
+    r"胸针|胸卡|胸牌|胸花|胸包|胸袋|胸围|胸毛|心胸|胸怀|胸有成竹|胸襟|"
+    r"扩胸|挺胸|捶胸|搥胸|练胸|卧推|俯卧撑|健身房|拉伤|肌肉酸|"
+    r"听说|网上传|网上说|科普|教程|手法|原理|据说|"
+    r"拍(?:着|了拍|拍)?[^，,。！？!?；;\n]{0,3}(?:胸脯|胸口|心口|胸膛|胸)|"
+    r"摸(?:着|了摸)?(?:胸口|心口)(?:说|发誓|保证|起誓|问|讲)"
+)
+_PRESET_CHEST_HYPOTHETICAL_RE = re.compile(r"(?:如果|要是|假如|万一|假设)")
+_PRESET_CHEST_DISLIKE_HEAD_RE = re.compile(
+    r"(?:不喜欢|讨厌|反感|排斥|不敢|没想过|从来没|从没|还没|不爱)$"
+)
+_PRESET_CHEST_SELF_SOOTHE_RE = re.compile(
+    r"吓死|吓一跳|吓到|吓坏|压惊|压压惊|顺气|顺顺气|松了口气|松口气|深呼吸|缓口气|缓了一会|缓一会|缓了缓|喘不过气|踏实|好酸|很酸|酸痛"
+)
+_PRESET_CHEST_THIRD_OBJ_RE = re.compile(
+    r"猫|狗|宠物|娃娃|玩偶|公仔|抱枕|室友|舍友|朋友|同事|同学|爸|妈|父母|儿子|女儿|孩子|小孩|别人|他人|群友|老板|领导|他|她|它|牠|鸡|鸭|鹅|牛|羊|猪"
+)
 _PRESET_NEG_SAY_HEAD_RE = re.compile(
     r"(?:从没|从未|没|不曾|别|不要|不是)(?:说过|讲过|提过|问过)$"
 )
+_STANDALONE_Q_END_RE = re.compile(r"(?:[?？]|[吗么]|没(?:有)?)[）\)\*\]】」』\s]*$")
+_STANDALONE_A_NOT_A_RE = re.compile(
+    r"(?:想不想|要不要|能不能|可不可以|喜不喜欢|愿不愿意|摸不摸|揉不揉|亲不亲|摸没摸)"
+)
+_STANDALONE_HEAD_NEG_RE = re.compile(
+    r"(?:(?:(?<!要)不|不太|不怎么|没|别|不要|不想|不许|不准|不能|不会|不是|没说|"
+    r"才不(?:要|想)?|别让(?:我|你)?|不让(?:我|你)?|从来没|从没)(?:再)?)"
+    r"(?:让|叫|要|去|来)?(?:我|你)?$"
+)
+_STANDALONE_FICTION_RE = re.compile(
+    r"(?:小说|故事|电影|电视剧|动漫|漫画|剧本|台词|书里|文里|剧里)[^，,。！？!?；;\n]{0,6}(?:写|演|画|说|讲|里|中)"
+)
+_STANDALONE_THIRD_PARTY_RE = re.compile(
+    r"猫|狗|宠物|室友|舍友|朋友|同事|同学|家人|我爸|我妈|老爸|老妈|父母|"
+    r"儿子|女儿|孩子|小孩|宝宝|别人|他人|群友|老板|领导|他们|她们|他|她|它|牠|"
+    r"情侣|男女主|男主|女主|主角|角色|电影|电视剧|动漫|漫画|小说|剧本"
+)
+
+
+def _standalone_match_filter(text: str, m: re.Match[str]) -> bool:
+    """无外部 `match_filter` 回调时的独立兜底子句过滤（问句、正反问、前置否定、虚构转述与第三方主语）。"""
+    clause, head = _clause_slice_for_match(text, m.start())
+    matched = m.group(0)
+    rhetorical = is_rhetorical_tease_match(matched)
+    if not rhetorical and (
+        _STANDALONE_Q_END_RE.search(clause) or _STANDALONE_A_NOT_A_RE.search(clause)
+    ):
+        return False
+    if _STANDALONE_HEAD_NEG_RE.search(head):
+        return False
+    if _STANDALONE_FICTION_RE.search(clause):
+        return False
+    if "你" not in clause:
+        clause_wo = clause.replace(matched, "")
+        if _STANDALONE_THIRD_PARTY_RE.search(clause_wo):
+            return False
+    return True
 
 
 def is_rhetorical_tease_match(matched: str) -> bool:
@@ -1094,6 +1167,37 @@ def _preset_false_positive(tid: str, text: str, m: re.Match[str]) -> bool:
         return True
     if _PRESET_NEG_SAY_HEAD_RE.search(head):
         return True
+    if tid == "t_chest":
+        matched = m.group(0)
+        if _PRESET_CHEST_THIRD_OBJ_RE.search(matched):
+            return True
+        if (
+            _PRESET_CHEST_DISLIKE_HEAD_RE.search(head)
+            or _PRESET_CHEST_HYPOTHETICAL_RE.search(head)
+            or re.search(r"呢[）\)\*\]】」』\s]*$", clause)
+        ):
+            return True
+        if (
+            _PRESET_SELF_DISCOMFORT_RE["t_chest"].search(text)
+            or _PRESET_CHEST_NON_INTIMATE_CLAUSE_RE.search(clause)
+        ):
+            return True
+        _self_head = bool(
+            re.match(
+                r"^[（\(\*\s]*(?:刚才|刚刚|刚)?我(?!(?:想|要|好想|真想|就想|求|被))",
+                head,
+            )
+            or re.search(
+                r"我(?:自己)?(?:刚才|刚刚|刚|轻轻|慢慢|忍不住|又|还|正|正在|也|就|顺手)?$",
+                head,
+            )
+        )
+        if "你" not in clause and (
+            "自己" in clause
+            or _PRESET_CHEST_SELF_SOOTHE_RE.search(text)
+            or (_self_head and ("我" in matched or re.search(r"胸口|心口", matched)))
+        ):
+            return True
     if tid in _PRESET_SELF_DISCOMFORT_RE:
         if "你" not in clause and _PRESET_SELF_DISCOMFORT_RE[tid].search(clause):
             return True
@@ -1144,15 +1248,13 @@ def match_traits(
             continue
 
         hit = False
+        effective_filter = match_filter if match_filter is not None else _standalone_match_filter
         for txt in texts:
             for m in pat.finditer(txt):
                 if not tr.get("custom") and _preset_false_positive(tid, txt, m):
                     continue
-                if match_filter is None:
-                    hit = True
-                    break
                 try:
-                    if match_filter(txt, m):
+                    if effective_filter(txt, m):
                         hit = True
                         break
                 except Exception:
@@ -1294,10 +1396,15 @@ def _collect_preset_cues(
     return "；".join((t_cues or v_cues)[:2])
 
 
-def build_mild_hint(matched: list[dict[str, Any]]) -> str:
-    """日常轻档 1 句克制提示（仅「你 / 他」口吻，交由调用方单次代词适配）。"""
+def build_mild_hint(
+    matched: list[dict[str, Any]],
+    *,
+    adapt_fn: Callable[[str], str] | None = None,
+) -> str:
+    """日常轻档 1 句克制提示（仅「你 / 他」口吻；传入 adapt_fn 时只适配静态文案，绝不改写用户自定义标签）。"""
     if not matched:
         return ""
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
     cats = {str(x.get("category") or "") for x in matched if isinstance(x, Mapping)}
     labels = "、".join(
         str(x.get("label") or "").strip()
@@ -1323,19 +1430,22 @@ def build_mild_hint(matched: list[dict[str, Any]]) -> str:
             parts.append(v_first)
         react = "；".join(parts) if parts else "你耳根微微发烫、说话略停顿半拍"
         return (
-            f"敏感微动：刚才他话里带着亲近又碰到了你在意的地方{spot}，"
-            f"{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。"
+            ad("敏感微动：刚才他话里带着亲近又碰到了你在意的地方")
+            + spot
+            + ad(f"，{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。")
         )
     if CATEGORY_TACTILE in cats:
         react = f"你{t_cue}" if t_cue else "你耳根微微发热、呼吸轻顿半拍"
         return (
-            f"敏感微动：刚才他碰到了你比较在意的地方{spot}，"
-            f"{react}，顺着原本人设自然带过，保持日常分寸不越界。"
+            ad("敏感微动：刚才他碰到了你比较在意的地方")
+            + spot
+            + ad(f"，{react}，顺着原本人设自然带过，保持日常分寸不越界。")
         )
     react = v_cue if v_cue else "你微微一怔、耳根微热、略作停顿"
     return (
-        f"敏感微动：刚才他这句语气刚好戳中你心里软处{spot}，"
-        f"{react}，顺着原本人设自然带过，保持日常分寸不越界。"
+        ad("敏感微动：刚才他这句语气刚好戳中你心里软处")
+        + spot
+        + ad(f"，{react}，顺着原本人设自然带过，保持日常分寸不越界。")
     )
 
 
@@ -1346,8 +1456,9 @@ def build_scene_hint(
     softened_unsat: bool = False,
     label: str = "",
     trait_ids: tuple[str, ...] | list[str] | None = None,
+    adapt_fn: Callable[[str], str] | None = None,
 ) -> str:
-    """情景完整档按 1→2→3 级与小类反应侧重生成方向提示（仅「你 / 他」口吻，不塞固定台词）。"""
+    """情景完整档按 1→2→3 级与小类反应侧重生成方向提示（传入 adapt_fn 时只适配静态模板，绝不改写用户自定义标签）。"""
     try:
         lvl = int(level)
     except (TypeError, ValueError):
@@ -1355,38 +1466,58 @@ def build_scene_hint(
     if lvl <= 0:
         return ""
     lvl = min(SCENE_MAX_LEVEL, lvl)
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
 
     cat = category if category in (CATEGORY_TACTILE, CATEGORY_VERBAL, CATEGORY_BOTH) else CATEGORY_TACTILE
     clean_label = str(label or "").strip()
     spot = f"（{clean_label}）" if clean_label else ""
     cue = _collect_preset_cues(trait_ids=trait_ids, label=clean_label, key="scene_cue")
-    cue_part = f"；{cue}" if cue else ""
+    cue_part = ad(f"；{cue}") if cue else ""
 
     if cat == CATEGORY_TACTILE:
-        lead = f"他刚好碰到了你最敏感的位置{spot}"
+        lead = ad("他刚好碰到了你最敏感的位置") + spot
     elif cat == CATEGORY_VERBAL:
-        lead = f"他这句语气刚好戳中你心口最软的软肋{spot}"
+        lead = ad("他这句语气刚好戳中你心口最软的软肋") + spot
     else:
-        lead = f"他一边触碰敏感处一边用戳心的语气贴近{spot}，双重叠加让你更难稳住"
+        lead = (
+            ad("他一边触碰敏感处一边用戳心的语气贴近")
+            + spot
+            + ad("，双重叠加让你更难稳住")
+        )
 
     if lvl == 1:
         body = (
-            f"敏感反应（初动）：{lead}{cue_part}；此刻呼吸轻顿、心神晃了一下，"
-            "按你原本的人设自然流露一点措手不及或轻声回应，不套固定台词。"
+            ad("敏感反应（初动）：")
+            + lead
+            + cue_part
+            + ad(
+                "；此刻呼吸轻顿、心神晃了一下，"
+                "按你原本的人设自然流露一点措手不及或轻声回应，不套固定台词。"
+            )
         )
     elif lvl == 2:
         body = (
-            f"敏感反应（明显心软）：{lead}{cue_part}；原本端着的劲头松了大半，"
-            "语速放缓、句子变短，比平时更容易顺着他或主动往他怀里靠，仍保持原本人设语气而不套模板口癖。"
+            ad("敏感反应（明显心软）：")
+            + lead
+            + cue_part
+            + ad(
+                "；原本端着的劲头松了大半，"
+                "语速放缓、句子变短，比平时更容易顺着他或主动往他怀里靠，仍保持原本人设语气而不套模板口癖。"
+            )
         )
     else:
         body = (
-            f"敏感反应（彻底动摇）：{lead}{cue_part}；你几乎招架不住，整个人软了下来、呼吸发紧、思绪发散，"
-            "只顾着依着他靠近与短促回应，字句更轻更碎，仍保留原本人设底色而不硬套台词。"
+            ad("敏感反应（彻底动摇）：")
+            + lead
+            + cue_part
+            + ad(
+                "；你几乎招架不住，整个人软了下来、呼吸发紧、思绪发散，"
+                "只顾着依着他靠近与短促回应，字句更轻更碎，仍保留原本人设底色而不硬套台词。"
+            )
         )
 
     if softened_unsat:
-        body += (
+        body += ad(
             "你原本憋着一股想反扑占上风的劲头，被他这么戳中软肋后已经破防软了下来，"
             "别再硬撑着强势反压，自然转为顺从与黏近。"
         )
