@@ -1,13 +1,18 @@
 """高亲密阶段「敏感偏好 / 弱点」纯标准库模块。
 
 设计要点：
-1. 双类商店中性、男女中性人设通用的预置敏感偏好池（共 22 项，2,970 种组合）：
+1. 三类男女中性人设通用的预置敏感偏好池（共 34 项）：
    - 触碰敏感点（12 项 `TACTILE_POOL`）：严格要求亲密触碰/吻/抚/蹭/轻咬/吹气语境，
      排除耳机、落枕、腰痛、肩酸、胸闷、腹痛、拍大腿、崴脚、戴手表、洗头、揉眼睛等日常非亲密表达；
    - 语气心理软肋（10 项 `VERBAL_POOL`）：覆盖纯聊天无动作块场景，并按各小类提供差异化反应侧重，
-     同样接入调用方的 `match_filter(text, match)` 回调继承否定、问句、第三方与虚构转述过滤。
-2. 状态懒初始化兼容 `STATE_VERSION = 4` 旧档，支持「人格自定义 > 全局自定义 >
-   持久化自动抽定（2 触碰 + 2 语气）」三级优先级与 `read_only=True` 纯读隔离。
+     同样接入调用方的 `match_filter(text, match)` 回调继承否定、问句、第三方与虚构转述过滤；
+   - 情景氛围偏好（12 项 `SCENE_POOL`）：覆盖露出与公开冒险、车内密闭、隔墙偷欢、镜前直视、
+     蒙眼轻缚、通话远程暗撩、镜头记录留痕、衣装半褪、成年身份扮演、浴室水汽、微醺半梦、深夜雨夜独处，
+     严格遵守未满 18 岁零容忍与成年人自愿红线，要求明确亲密/暧昧语境并排除日常聊地点误触，
+     命中后在本场情景内跨轮保持简洁氛围余韵（不重复刷数值），离场或 15 分钟静默自动消退。
+2. 状态懒初始化兼容 `STATE_VERSION = 4` 旧档（原有 4 项旧预置档自动无损补抽 2 项场景并保留已摸清与命中次数），
+   支持「人格完整自定义 / 混合追加自定义 > 全局自定义 > 持久化自动抽定（2 触碰 + 2 语气 + 2 场景）」
+   多级优先级与 `read_only=True` 纯读隔离。
 3. 场内动摇度 1→2→3 递进、15 分钟静默衰减与连 3 轮未命中回落、前端 Payload
    未摸清严格脱敏（固定 `"???"` 绝不泄露真实标签）。
 4. 提示词统一用「你 / 他」基准口吻（由调用方单次 `_adapt_desire_partner` 适配，
@@ -27,16 +32,20 @@ STATE_KEY = "desire_traits"
 
 CATEGORY_TACTILE = "tactile"
 CATEGORY_VERBAL = "verbal"
+CATEGORY_SCENE = "scene"
 CATEGORY_BOTH = "both"
 
 CATEGORY_CN: dict[str, str] = {
     CATEGORY_TACTILE: "触碰",
     CATEGORY_VERBAL: "语气",
+    CATEGORY_SCENE: "场景",
 }
 
 AUTO_TACTILE_COUNT = 2
 AUTO_VERBAL_COUNT = 2
-MAX_CUSTOM_TRAITS = 4
+AUTO_SCENE_COUNT = 2
+MAX_CUSTOM_TRAITS = 6
+MAX_ACTIVE_SCENES = 2
 SCENE_MAX_LEVEL = 3
 SCENE_DECAY_SEC = 15 * 60.0
 SCENE_MISS_DECAY_STREAK = 3
@@ -216,35 +225,46 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "t_chest",
-        "label": "胸口与心口",
+        "label": "胸部与胸口",
         "category": CATEGORY_TACTILE,
-        "mild_cue": "心口猛地漏跳一拍、生怕被他听见心跳",
-        "scene_cue": "胸口传来的温度和藏不住的急促心跳让你格外慌乱又贪恋，整个人更容易彻底敞开交给他",
+        "mild_cue": "心口猛地漏跳一拍、耳根一下泛热，呼吸顿了半拍",
+        "scene_cue": "胸前敏感得一碰就泛起一阵酥麻与发软、呼吸很快乱掉，被他贴近揉弄或含吮时几乎藏不住急促心跳与轻喘",
         "pattern": re.compile(
             rf"(?:{_KISS_QIN}|{_KISS_WEN}|轻吻|细吻|啄吻|深吻|"
-            r"轻咬|咬住|咬了咬|轻舔|舔了舔|"
-            r"轻揉|揉揉|揉|揉弄|揉搓|搓揉|按揉|揉按|轻捏|捏捏|捏|抓揉|抓|搓|"
-            r"捧住|捧着|托住|托着|握住)"
-            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
-            r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前|胸部|胸脯|"
+            r"轻咬|咬住|咬了咬|轻啃|啃|含住|轻含|含着|含进|含入|吞吐|"
+            r"轻舔|舔了舔|舔弄|舔舐|舔|吮吸|轻吮|吮吻|吮弄|吮咬|吮着|吮住|吮|"
+            r"(?<!呼)吸住|(?<!呼)吸了吸|(?<!呼)吸着|(?<!呼)吸一下|(?<!呼)吸一口|轻吸|猛吸|(?<!呼)吸|嘬|"
+            r"轻揉|揉揉|揉|揉弄|揉搓|搓揉|按揉|揉按|轻捏|捏捏|捏|捏弄|抓揉|抓|搓|"
+            r"挤压|挤揉|拨弄|挑逗|逗弄|爱抚|抚弄|玩弄|轻刮|刮过|"
+            r"捧住|捧着|捧起|托住|托着|托起|握住|握紧|握着)"
+            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,4}})?"
+            r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前(?:那|的)?(?:两点|凸起|饱满|柔软|小红豆|小樱桃)?|"
+            r"胸部|胸脯|酥胸|双峰|乳房|双乳|雪乳|嫩乳|丰乳|玉乳|奶子|欧派|(?<![猫叫养只])咪咪(?!眼)|"
+            r"乳尖|乳头|乳晕|乳珠|乳粒|奶头|"
             r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
             r"(?:摸摸|摸|轻抚|抚摸|抚过|轻触|触碰|摩挲|轻按|按着|按住|按在|覆着|覆在|"
             r"轻蹭|蹭了蹭|蹭着|贴着|贴在|靠在|抵着|抵在|埋进|埋在|滑过|划过|擦过|拂过|掠过)"
-            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
-            r"(?:胸部|胸脯|(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
+            rf"{_VERB_PART}(?:(?:你|我)(?:的)?)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,4}})?"
+            r"(?:胸部|胸脯|酥胸|双峰|乳房|双乳|雪乳|嫩乳|丰乳|玉乳|奶子|欧派|(?<![猫叫养只])咪咪(?!眼)|"
+            r"乳尖|乳头|乳晕|乳珠|乳粒|奶头|胸前(?:那|的)?(?:两点|凸起|饱满|柔软|小红豆|小樱桃)|"
+            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
             r"(?:摸摸|摸|轻抚|抚摸|抚过|轻触|触碰|摩挲|轻按|按着|按住|按在|覆着|覆在|"
             r"轻蹭|蹭了蹭|蹭着|贴着|贴在|靠在|抵着|抵在|埋进|埋在|滑过|划过|擦过|拂过|掠过)"
-            rf"{_VERB_PART}(?:你|我)(?:的)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,3}})?"
+            rf"{_VERB_PART}(?:你|我)(?:的)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{{0,4}})?"
             r"(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前)|"
-            r"(?:手|手掌|掌心|指尖|手指|指腹|唇|嘴唇|耳朵|脸|侧脸)[^，,。！？!?；;\n不没吗么]{0,4}"
-            r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划|揉|摸|捏|抓)在?[^，,。！？!?；;\n不没吗么]{0,3}"
-            r"(?:(?:你|我)(?:的)?)?(?:胸部|胸脯|(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
+            r"(?:手|手掌|掌心|指尖|手指|指腹|嘴|唇|嘴唇|舌|舌尖|耳朵|脸|侧脸)[^，,。！？!?；;\n不没吗么]{0,4}"
+            r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划|揉|摸|捏|抓|含|舔|吮|(?<!呼)吸|嘬|拨|挑|刮)在?[^，,。！？!?；;\n不没吗么]{0,3}"
+            r"(?:(?:你|我)(?:的)?)?(?:胸部|胸脯|酥胸|双峰|乳房|双乳|雪乳|嫩乳|丰乳|玉乳|奶子|欧派|(?<![猫叫养只])咪咪(?!眼)|"
+            r"乳尖|乳头|乳晕|乳珠|乳粒|奶头|胸前(?:那|的)?(?:两点|凸起|饱满|柔软|小红豆|小樱桃)|"
+            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))|"
             r"(?:手|手掌|掌心|指尖|手指|指腹|唇|嘴唇|耳朵|脸|侧脸)[^，,。！？!?；;\n不没吗么]{0,4}"
             r"(?:贴|靠|抵|覆|按|放|落|停|埋|印|滑|划|揉|摸|捏|抓)在?[^，,。！？!?；;\n不没吗么]{0,3}"
             r"(?:你|我)(?:的)?(?:[^，,。！？!?；;\n自他她它别不没吗么]{0,3})?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前)|"
-            r"(?:把|将)(?:(?:你|我)(?:的)?)?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前|胸部|胸脯|"
-            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))[^，,。！？!?；;\n不没吗么]{0,4}"
-            r"(?:轻揉|揉|摸|捏|轻抚|摩挲|按住|托住|捧住|握住|轻吻|吻|亲|轻咬|贴紧)|"
+            r"(?:把|将)(?:(?:你|我)(?:的)?)?(?:胸口(?![闷疼痛胀慌堵])|心口(?![闷疼痛胀慌堵])|胸膛(?![闷疼痛])|胸肌|胸前|胸部|胸脯|酥胸|双峰|乳房|双乳|雪乳|嫩乳|丰乳|玉乳|奶子|欧派|(?<![猫叫养只])咪咪(?!眼)|"
+            r"乳尖|乳头|乳晕|乳珠|乳粒|奶头|"
+            r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))[^，,。！？!?；;\n不没吗么]{0,5}"
+            r"(?:轻揉|揉弄|揉搓|揉|摸|捏|轻抚|摩挲|按住|托住|捧住|握住|轻吻|吻|亲|轻咬|咬住|含住|舔|吮|(?<!呼)吸|嘬|拨弄|挑逗|贴紧)|"
+            r"揉奶|摸奶|抓奶|捏奶|嘬奶|吮奶|舔奶|"
             r"(?:贴着|靠着|伏在|趴在)[^，,。！？!?；;\n]{0,4}(?:你|我)(?:的)?(?:胸口|心口|胸膛)[^，,。！？!?；;\n]{0,4}听(?:着)?(?:(?:你|我)(?:的)?)?心跳|"
             r"(?:听(?:着)?(?:你|我)(?:的)?心跳声?|感受(?:着)?(?:你|我)(?:的)?心跳)"
         ),
@@ -506,29 +526,368 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
     },
 )
 
+SCENE_POOL: tuple[dict[str, Any], ...] = (
+    {
+        "id": "s_exhibition",
+        "label": "露出与公开冒险",
+        "category": CATEGORY_SCENE,
+        "allow_embedded_3p": True,
+        "aliases": ("露出", "露出play", "公开冒险", "野外", "野外露出", "户外露出", "公共场所", "试衣间", "野战", "打野战"),
+        "mild_cue": "想到可能被人撞见的危险念头，让你耳根瞬间发烫、心跳莫名漏了一拍",
+        "scene_cue": "随时可能被人看见或撞见的公开禁忌感让你又羞又慌，连呼吸都发紧发颤，羞耻混着燥热反而让身体格外敏感",
+        "ambient_cue": "随时可能被人看见的公开禁忌感仍压在心口，羞耻与燥热交织让你比平时更紧绷敏感",
+        "pattern": re.compile(
+            r"(?:去|玩|试试|想玩|想试试|带(?:着)?你(?:去)?|一起(?:去)?|喜欢|爱玩|在(?:野外|户外|室外|公园|阳台|楼道|走廊|天台|路边)?)"
+            r"(?:野外|户外|室外|公开|当众)?露出(?:play|玩法|体验|调教)?|"
+            r"(?:野外|户外)(?:做爱|欢爱|亲热|亲密|纠缠|缠绵|要你|弄你|做到|高潮)|(?:去|想|一起)?(?:打)?野战|"
+            r"(?:野外|户外|室外|公开|当众|公共场所|公园(?:角落|树林|长椅|偏僻处)?|小树林|天台|楼顶|楼梯间|安全通道|楼道|走廊|电梯(?:里|间)?|试衣间|更衣室|阳台|窗台|落地窗(?:边|前)?|窗边)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:露出|裸露|真空|不穿(?:内衣|内裤|打底)|脱(?:衣|光|掉|下|裤|裙)|褪下|掀(?:开|起)?(?:裙子|衣摆|衣服|裙摆)|"
+            r"被(?:别人|路人|外面|人)看(?:见|到)|被撞见|偷情|偷欢|亲热|做爱|欢爱|纠缠|缠绵|深吻|激吻|拥吻|吻住|轻吻|爱抚|抚弄|"
+            r"揉捏|轻揉|揉你(?:的)?|摸你(?:的)?|按在(?:墙|玻璃|门|栏杆)|压在(?:墙|玻璃|门|栏杆)|抵在(?:墙|玻璃|门|栏杆)|顶着|要你|弄你|做到|高潮)|"
+            r"(?:不拉窗帘|没拉窗帘|拉开窗帘|敞开窗帘|窗帘(?:没拉|不拉|敞开着)|隔着(?:落地)?玻璃)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:吻|亲|抱紧|搂紧|按住|压住|脱|褪|掀|摸|揉|爱抚|贴紧|顶|做|要你|弄你|亲热|缠绵|看(?:见|到)|被看)|"
+            r"(?:拉(?:着)?你|带(?:着)?你|拽(?:着)?你|把你(?:拉|带|拽|按|压|抵))(?:进|到|在)?"
+            r"(?:试衣间|更衣室|楼梯间|安全通道|电梯(?:里|角落)?|楼道|阳台|落地窗(?:边|前)?|小树林|公园角落)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:亲|吻|抱紧|搂紧|按住|压住|抵住|脱|褪|掀|摸|揉|爱抚|亲热|纠缠|做|要你|弄你)|"
+            r"(?:大衣里|风衣里|裙子(?:底下|下面))什么都?(?:不穿|没穿)|真空(?:出门|上街|散步|逛街|穿)|"
+            r"(?:把|将)(?:你(?:的)?)?(?:裙子|衣服)(?:掀起来|掀开|脱掉|扒开).{0,6}(?:给(?:别人|外面|路人)看|在(?:外面|窗边|阳台|楼道|试衣间|电梯))",
+            re.IGNORECASE,
+        ),
+        "exit_pattern": re.compile(
+            r"(?:把)?窗帘(?:拉上|拉好|合上|关上)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|屋里|家里|床上)|"
+            r"离开(?:阳台|窗边|落地窗|试衣间|更衣室|楼梯间|楼道|电梯|公园|野外|户外)|"
+            r"走出(?:试衣间|更衣室|楼梯间|安全通道|电梯)"
+        ),
+    },
+    {
+        "id": "s_car_confined",
+        "label": "车内与密闭空间",
+        "category": CATEGORY_SCENE,
+        "aliases": ("车内", "车震", "车里", "密闭空间", "后座", "狭小空间"),
+        "mild_cue": "想到狭小密闭的车厢里无处可退的距离，让你脸颊微热、呼吸略紧",
+        "scene_cue": "狭小密闭的空间里退无可退，每一寸呼吸和体温都贴得极近，窗外随时可能有人经过的焦灼感让你越发燥热难耐",
+        "ambient_cue": "狭小密闭的车厢与无处可退的贴近感仍包裹着你，窗外隐约的动静让你呼吸和神经都绷得更敏感",
+        "pattern": re.compile(
+            r"(?:玩|试试|想|来(?:一次|一场)?|在车里)?车震|"
+            r"(?:车里|车内|车厢(?:里|内)?|后座|副驾(?:驶)?|驾驶座|放倒(?:座椅|椅背|后座)|"
+            r"停在(?:路边|偏僻处|地下车库|停车场|树荫下)(?:的车里)?)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:亲热|做爱|欢爱|纠缠|缠绵|深吻|激吻|拥吻|吻住|轻吻|吻你|亲你|抱紧|搂紧|按住|压住|按倒|压倒|"
+            r"跨坐|坐(?:在|到)我腿上|脱(?:衣|掉|下|裤|裙)|褪下|掀(?:裙|衣)|爱抚|抚弄|揉|摸你(?:的)?|顶着|要你|弄你|做到|高潮|起雾|车窗起雾)|"
+            r"(?:拉(?:着)?你|带(?:着)?你|拽(?:着)?你|把你(?:拉|带|拽|按|压))(?:进|到|在)?"
+            r"(?:后座|车里|车内|杂物间|储物间|衣柜(?:里)?|狭窄(?:的)?(?:隔间|空间|角落)|小隔间)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:亲|吻|抱紧|搂紧|按住|压住|脱|褪|摸|揉|爱抚|亲热|纠缠|做|要你|弄你)|"
+            r"(?:杂物间|储物间|衣柜里|小隔间)[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:亲热|做爱|深吻|吻住|抱紧|按住|压住|脱|摸|揉|纠缠|缠绵|要你|弄你)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:下车|推开车门|走出车|开车回家)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|屋里|家里|床上)|"
+            r"走出(?:杂物间|储物间|小隔间|隔间|衣柜)"
+        ),
+    },
+    {
+        "id": "s_eavesdrop",
+        "label": "隔墙偷欢压声",
+        "category": CATEGORY_SCENE,
+        "allow_embedded_3p": True,
+        "aliases": ("隔墙偷欢", "隔墙", "压声", "偷欢", "偷情", "不敢出声", "捂嘴压声"),
+        "mild_cue": "想到隔着一扇门绝不能发出声音的紧绷感，让你下意识咬紧唇、耳根泛红",
+        "scene_cue": "门外或隔墙随时有人经过、绝不能泄出半点声音的偷欢紧张感让你浑身发紧，越是捂嘴憋住喘息，感官越被放大得格外敏感",
+        "ambient_cue": "隔墙随时可能被听见的紧张感仍悬在心头，强压着喘息不敢泄出声响反而让你浑身更敏感发颤",
+        "pattern": re.compile(
+            r"(?:门(?:没锁|没反锁|没关严|虚掩着|外(?:有|就是)人)|外面(?:有人|有脚步声|还在说话)|"
+            r"隔壁(?:有人|住着人)|隔着(?:一扇)?(?:门|墙|帘子|布帘|屏风|窗帘)|旁边(?:还)?有人)"
+            r"(?:[^。！？!?；;\n]{0,12})"
+            r"(?:压低喘息|憋住(?:喘息|声音|别叫|别喘)|忍住(?:别叫|别喘|声音)|"
+            r"捂(?:着|住)(?:你(?:的)?)?嘴|咬(?:着|住)(?:唇|衣角|枕头|手指|肩膀)|"
+            r"别叫出声|别喘出声|不许叫出声|怕被听见|"
+            r"亲热|吻住|深吻|轻吻|吻你|亲你|抱紧|按住|压住|摸你(?:的)?|揉你(?:的)?|做爱|要你|弄你|纠缠|缠绵|偷欢|偷情)|"
+            r"(?:捂(?:着|住)(?:你(?:的)?)?嘴|堵住你(?:的)?(?:嘴|声音)|让你咬(?:着|住)(?:衣角|手指|被角|嘴唇))"
+            r"[^。！？!?；;\n]{0,10}"
+            r"(?:别出声|不许出声|别叫(?:出声)?|别让人听见|怕被听见|压低(?:喘息|声音)|忍住|憋住|继续|别停|顶|揉|摸|吻|做|要你|弄你)|"
+            r"(?:别|不要|不许|不准)(?:叫出声|喘出声|发出声音|被(?:外面|隔壁|别人)听见)"
+            r"[^。！？!?；;\n]{0,8}(?:门外|外面|隔壁|有人|捂嘴|咬住|忍住|憋住|亲|吻|摸|揉|做|继续|弄你|要你)|"
+            r"偷欢|隔墙(?:亲热|缠绵|纠缠|做爱|吻)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:反锁|锁好|锁上)(?:了)?(?:房)?门|外面(?:没人了|走远了|走了)|隔壁(?:没人了|走了)|不用再(?:压低声音|小声|捂嘴)"
+        ),
+    },
+    {
+        "id": "s_mirror",
+        "label": "镜前直视",
+        "category": CATEGORY_SCENE,
+        "aliases": ("镜前", "镜子", "落地镜", "照镜子", "镜子前"),
+        "mild_cue": "被提到在镜子前清清楚楚看见自己动情模样的画面，让你耳根一烫、眼神下意识躲闪",
+        "scene_cue": "被带到镜子前直面彼此交叠的身影与自己潮红失控的模样，无处可藏的羞耻感瞬间拉满，越不敢看越让人心跳失控",
+        "ambient_cue": "镜子里清清楚楚映出彼此紧贴与你泛红动情的模样，无处躲闪的注视感仍让你羞得发软",
+        "pattern": re.compile(
+            r"(?:落地镜|穿衣镜|全身镜|镜子(?:前|面前|前面|里)?|镜前|镜面)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|从背后抱|按在镜|压在镜|抵在镜|贴在镜|扶着镜|"
+            r"看着(?:镜子里(?:的)?(?:自己|你|我们)|自己(?:泛红|潮红|动情|失控|这副样子|的表情)|我(?:怎么)?(?:吻|亲|摸|揉|碰|弄|要)你)|"
+            r"别闭眼|睁开眼看|脱|褪|掀|摸|揉|爱抚|亲热|缠绵|纠缠|做爱|要你|弄你|高潮)|"
+            r"(?:按(?:着)?你|压(?:着)?你|抵(?:着)?你|把你(?:按|压|抵))(?:到|在)?"
+            r"(?:落地镜|穿衣镜|全身镜|镜子)(?:前|面前|前面|边|上)?|"
+            r"(?:拉(?:着)?你|带(?:着)?你|把你(?:拉|带|抱))(?:到|在)?(?:落地镜|穿衣镜|全身镜|镜子)(?:前|面前|前面|边)?"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:吻|亲|拥吻|抱紧|搂紧|从背后抱|贴紧|脱|褪|掀|摸|揉|爱抚|看(?:着)?镜子里|别闭眼|亲热|缠绵|纠缠|做|要你|弄你)|"
+            r"(?:看着|看看|睁眼看|不许闭眼看)镜子里(?:的)?(?:自己|你|我们)(?:这副样子|泛红|脸红|潮红|动情|喘|哭|软|被)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:离开|退离|远离|转过身背对)(?:落地镜|穿衣镜|全身镜|镜子|镜前)|(?:回|走回|退回|回到|抱回)(?:床上|卧室)"
+        ),
+    },
+    {
+        "id": "s_bondage_blind",
+        "label": "蒙眼与轻度束缚",
+        "category": CATEGORY_SCENE,
+        "aliases": ("蒙眼", "束缚", "捆绑", "轻度束缚", "眼罩", "手铐", "丝带"),
+        "mild_cue": "想到视线被遮住或手腕被轻缚、把主动权交给他的感觉，让你心口一紧、呼吸微乱",
+        "scene_cue": "视觉被遮蔽或双手被轻缚后，所有感官都骤然放大，无力挣脱又完全信赖他的失控感让你格外顺从、一碰就颤",
+        "ambient_cue": "被蒙住视线或轻缚手腕带来的失控与依赖感仍在持续，黑暗与约束让每一丝触碰和气息都被成倍放大",
+        "pattern": re.compile(
+            r"(?:蒙(?:住|上|着)|遮(?:住|上|着)|绑上)(?:你(?:的)?)?(?:眼睛|双眼|视线)|"
+            r"(?:给你|帮你|替你)(?:戴上|系上|蒙上)眼罩|"
+            r"(?:用|拿)(?:丝带|领带|发带|布条|围巾|黑布|眼罩)[^，,。！？!?；;\n]{0,6}(?:蒙(?:住|上|着)|遮(?:住|上|着))(?:你(?:的)?)?(?:眼睛|双眼|视线)?|"
+            r"(?:用|拿)?(?:丝带|领带|发带|红绳|绳子|手铐|毛绒手铐|皮带|束缚带|衣带)[^，,。！？!?；;\n]{0,6}"
+            r"(?:绑(?:住|紧|起|在)|捆(?:住|紧|起)|缚(?:住|紧)|拴(?:住|在)|铐(?:住|紧|在)|缠(?:住|紧))(?:你(?:的)?)?(?:手腕|双手|双腕|脚踝|在床头|到床头|在头顶|在身后)|"
+            r"(?:把|将)(?:你(?:的)?)?(?:手腕|双手)(?:绑(?:住|紧|在|到)|捆(?:住|紧)|缚(?:住|紧)|铐(?:住|紧|在)|固定(?:在|住)|按在头顶(?:绑|捆|铐))|"
+            r"(?:轻度)?(?:束缚|捆绑)(?:play|玩法|体验|着你)?|"
+            r"(?:不许|不要|别)(?:摘(?:掉|下)|扯掉|挣开)(?:眼罩|丝带|领带|手铐|绳子)[^，,。！？!?；;\n]{0,6}(?:吻|亲|摸|揉|喘|感受|乖|别动|继续|做|要你|弄你)|"
+            r"(?:蒙着眼|戴着眼罩|绑着手腕|被绑着)[^，,。！？!?；;\n]{0,8}(?:感受|猜|听|吻|亲|摸|揉|喘|抖|颤|乖|别动)",
+            re.IGNORECASE,
+        ),
+        "exit_pattern": re.compile(
+            r"(?:摘下|摘掉|取下|解下|解开|扯下)(?:你(?:的)?)?(?:眼罩|丝带|领带|绳子|手铐|束缚|捆绑)|(?:给你|帮你)松绑"
+        ),
+    },
+    {
+        "id": "s_remote_call",
+        "label": "通话与远程暗撩",
+        "category": CATEGORY_SCENE,
+        "aliases": ("远程", "遥控", "通话暗撩", "远程遥控", "跳蛋", "语音暗撩", "远程暗撩"),
+        "mild_cue": "想到隔着听筒或屏幕强装镇定却暗中被他撩拨的画面，让你指尖微紧、耳根泛热",
+        "scene_cue": "一边强装镇定维持正常语调、一边隔着声音或远程指令被他步步撩拨，生怕喘息露馅的焦灼感让你心慌又发软",
+        "ambient_cue": "隔着声音或远程指令强装镇定、生怕泄出异样喘息的紧张感仍缭绕在耳边，让你每一句回应都更易发颤",
+        "pattern": re.compile(
+            r"(?:远程|手机|app|隔着屏幕|偷偷|故意)?(?:遥控|调高|调大|打开|开启|按下|切换)(?:了|着|到)?(?:跳蛋|震动棒|震动玩具|最高档|强档|频率)|"
+            r"(?:塞着|戴着|夹着)(?:跳蛋|震动棒|震动玩具)(?:出门|逛街|说话|聊天|打电话|开语音)?|"
+            r"(?:跳蛋|震动棒|远程玩具)(?:打开|开了|震动|调大|调高|遥控)|"
+            r"(?:打着电话|通着话|连着麦|开着语音|开着视频|电话没挂|语音没挂|别挂电话|别挂语音)"
+            r"[^，,。！？!?；;\n]{0,12}"
+            r"(?:吻|亲|摸|揉|舔|咬|弄你|欺负你|逗你|喘|别出声|别露馅|装(?:作)?正常|装(?:作)?镇定|听你(?:喘|叫|哼)|继续|高潮)|"
+            r"(?:一边|边)(?:打电话|通话|开语音|连麦|发语音)[^，,。！？!?；;\n]{0,10}(?:一边|边)?"
+            r"(?:吻|亲|摸|揉|舔|弄你|喘|发抖|忍住|憋住|亲热|缠绵|做|高潮)|"
+            r"(?:隔着屏幕|远程|在语音里|在电话里)(?:听我指挥|按我说的做|命令你|指挥你|一步步教你怎么)"
+            r"[^，,。！？!?；;\n]{0,10}(?:脱|摸|揉|碰|喘|叫|自慰|弄自己|给我听|发给我)",
+            re.IGNORECASE,
+        ),
+        "exit_pattern": re.compile(
+            r"(?:挂断|挂掉|关掉)(?:了)?(?:电话|语音|视频|连麦)|(?:关掉|关闭|取出|拿出来)(?:了)?(?:跳蛋|震动棒|遥控|震动)"
+        ),
+    },
+    {
+        "id": "s_camera_mark",
+        "label": "镜头记录与留痕",
+        "category": CATEGORY_SCENE,
+        "aliases": ("镜头", "拍照", "录像", "留痕", "种草莓", "吻痕", "镜头记录", "记录留痕"),
+        "mild_cue": "想到被镜头定格下动情模样，或被特意留下只属于他的印记，让你脸颊一热、心口轻颤",
+        "scene_cue": "被镜头直直记录下失神潮红的模样，或被特意啃吮留下鲜明吻痕与牙印的占有仪式感，让你羞耻又隐隐沉溺",
+        "ambient_cue": "被镜头定格与留下专属印记的羞耻占有感仍停在肌肤与心头，让你的一举一动都格外敏感觉察",
+        "pattern": re.compile(
+            r"(?:拿(?:起|出)?(?:手机|相机|镜头)|打开(?:相机|录像|摄像|镜头)|架好(?:相机|手机|镜头)|对着镜头)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:拍(?:下|着|你)|录(?:下|着|视频|下来)|记录)(?:你(?:的)?)?"
+            r"(?:动情|潮红|泛红|脸红|发抖|喘|哭|迷离|高潮|裸|脱|亲热|缠绵|这副样子|现在的样子|被|身上)|"
+            r"(?:拍下|录下|拍下来|录下来)(?:你)?(?:这副样子|现在的样子|动情|潮红|喘息|高潮|脸红|迷离|失控|被我)|"
+            r"(?:看着镜头|对着镜头)(?:喘|轻喘|娇喘|叫出声|亲我|吻我|脱|褪|掀|动情|潮红|发抖|高潮|露)|"
+            r"(?:给你|帮你|在你(?:颈侧|脖子|锁骨|胸口|肩头|大腿|身上)?)"
+            r"(?:种(?:颗|个|满|下)?草莓|留(?:下|个|满)?(?:一片|一排|鲜红(?:的)?|深深(?:的)?)?(?:吻痕|红痕|红印|牙印|咬痕|专属印记))|"
+            r"(?:故意|特意|偏要)(?:在你[^，,。！？!?；;\n]{0,6})?(?:吸出|吮出|咬出|啃出)(?:一片|一排|鲜红(?:的)?|深深(?:的)?)?(?:吻痕|红痕|红印|草莓|牙印|咬痕)|"
+            r"(?:颈侧|锁骨|胸口|肩头|身上)(?:种满|留满|布满)(?:吻痕|草莓|红痕|牙印)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:关掉|关闭|放下|收起)(?:了)?(?:相机|录像|摄像|镜头)|不拍了|不录了"
+        ),
+    },
+    {
+        "id": "s_costume",
+        "label": "衣装半褪与装扮",
+        "category": CATEGORY_SCENE,
+        "aliases": ("衣装", "制服", "丝袜", "衬衫", "情趣内衣", "衣装半褪", "换装", "情趣装扮", "黑丝", "白丝"),
+        "mild_cue": "想到穿着特别的衣衫或衣衫半褪的若隐若现，让你耳根微微发烫、莫名有些在意",
+        "scene_cue": "衣衫半褪未脱尽的若隐若现、或专门换上他偏爱的薄料装扮，那种刻意迎合又半遮半掩的羞涩感让你一碰就心跳加速",
+        "ambient_cue": "衣衫半褪与贴身薄料带来的若隐若现羞涩感仍缠在身上，隔着布料或半敞的肌肤反而更敏感觉察",
+        "pattern": re.compile(
+            r"(?:只穿|光着腿穿|套上|穿着)(?:我(?:的)?)?(?:白)?衬衫|"
+            r"(?:衣衫|衣服|睡衣|衬衫|裙子)(?:半褪|半敞|半解|滑落(?:肩头)?|松松垮垮)|"
+            r"(?:解开|扯开|拉低|褪下|退到)(?:一半|几颗扣子|领口|肩带|腰间)(?:不脱|别脱|留着)|"
+            r"(?:隔着|透过)(?:丝袜|黑丝|白丝|蕾丝|薄纱|睡裙|情趣内衣|内衣|内裤|薄料|衬衫)"
+            r"[^，,。！？!?；;\n]{0,8}(?:摸|揉|捏|吻|亲|舔|蹭|爱抚|抚弄|顶|碰|滑过|划过)|"
+            r"(?:穿(?:上|着)?|换(?:上|成)?|给我穿)(?:黑丝|白丝|渔网袜|吊带袜|丝袜|蕾丝(?:睡裙|内衣|吊带)?|情趣(?:内衣|睡衣|装)|透视装|兔女郎|女仆装|猫耳|旗袍|制服诱惑)"
+            r"(?:[^，,。！？!?；;\n]{0,8}(?:给我看|让我看|别脱|不许脱|吻|亲|摸|揉|撕|扯|拉|抱|按|压|亲热|缠绵|做|要你|弄你))?|"
+            r"(?:撕(?:开|破)|扯(?:破|开)|褪下|脱下)(?:你(?:的)?)?(?:黑丝|白丝|丝袜|渔网袜|吊带袜|蕾丝|情趣内衣|内裤|内衣)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:把衣服|把睡衣)(?:穿好|扣好|整理好)|(?:换回|穿上)(?:普通|日常)?(?:衣服|睡衣)"
+        ),
+    },
+    {
+        "id": "s_roleplay",
+        "label": "成年身份扮演",
+        "category": CATEGORY_SCENE,
+        "allow_embedded_3p": True,
+        "aliases": ("角色扮演", "身份扮演", "主仆", "主奴", "陌生人搭讪", "角色反差", "女仆", "管家", "执事"),
+        "mild_cue": "想到换一种成年身份与他上演反差戏码，让你心里微微发痒、耳尖泛热",
+        "scene_cue": "带入截然不同的成年身份反差里，平时端着的理智悄悄让位于角色心境，那种既熟悉又陌生的违和刺激让你格外容易沉溺",
+        "ambient_cue": "眼下这层角色反差带来的新鲜与违和感仍在发酵，让你比平时更容易顺着设定流露羞意与动情",
+        "pattern": re.compile(
+            r"(?:玩|来玩|试试|开始)(?:一场|一次)?(?:角色扮演|身份扮演|情景扮演|主仆(?:play|扮演)?|主奴(?:play|扮演)?|搭讪(?:play|扮演)?|制服扮演)|"
+            r"(?:假装|扮演|演成)(?:我们)?(?:陌生人|上司和下属|总裁和秘书|主人和(?:女仆|执事|管家|小宠物))"
+            r"[^，,。！？!?；;\n]{0,8}(?:亲|吻|抱|摸|揉|撩|搭讪|调情|亲热|缠绵|做|要你|命令|服从|听话|第一次见面)|"
+            r"(?:今晚|现在)(?:叫|喊|唤)我(?:主人|长官|大人)(?:吧|哦|喔)?(?=[，,。！？!?~～\s）\)\*]|$)|"
+            r"(?:你(?:今晚|现在)是我的|当我的|做我的)(?:专属)?(?:女仆|执事|管家|小宠物|私人秘书)",
+            re.IGNORECASE,
+        ),
+        "exit_pattern": re.compile(
+            r"不演了|退出角色|出戏了|变回原来|做回自己|扮演结束"
+        ),
+    },
+    {
+        "id": "s_bath",
+        "label": "浴室水汽纠缠",
+        "category": CATEGORY_SCENE,
+        "aliases": ("浴室", "花洒", "浴缸", "淋浴", "水汽", "共浴", "鸳鸯浴", "浴室水汽"),
+        "mild_cue": "想到温热水汽氤氲里湿漉漉紧贴在一起的画面，让你耳根发烫、气息轻软",
+        "scene_cue": "满室热气与水流顺着肌肤滑落，湿漉漉的体温贴得严丝合缝，水声遮掩着急促呼吸，让你整个人软在水汽里无力抗拒",
+        "ambient_cue": "浴室里氤氲的热气与湿漉漉紧贴的体温仍裹着你，温热的水雾让感官与呼吸都变得格外柔软迷离",
+        "pattern": re.compile(
+            r"(?:一起(?:洗澡|冲澡|淋浴|泡澡|进浴室)|共浴|鸳鸯浴)|"
+            r"(?:抱(?:着)?你|按(?:着)?你|压(?:着)?你|把你(?:抱|按|压))(?:进|到|在)(?:浴室|淋浴间|浴缸|花洒下)|"
+            r"(?:拉(?:着)?你|带(?:着)?你|把你(?:拉|带))(?:进|到)(?:浴室|淋浴间|浴缸|花洒下)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:吻|亲|拥吻|抱紧|搂紧|贴紧|脱|湿身|摸|揉|洗|爱抚|亲热|缠绵|纠缠|做|要你|弄你)|"
+            r"(?:浴室|淋浴间|花洒(?:下|里)?|浴缸(?:里)?|热气氤氲|水汽(?:氤氲|弥漫))"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|贴紧|湿身|湿漉漉|按在(?:瓷砖|墙|玻璃)|压在(?:瓷砖|墙|玻璃)|摸|揉|舔|洗遍|爱抚|抚弄|亲热|缠绵|纠缠|做爱|要你|弄你|高潮)"
+        ),
+        "exit_pattern": re.compile(
+            r"(?:洗完(?:澡)?|冲完(?:澡)?|泡完(?:澡)?)(?:擦干|出来|回房间|回卧室|上床)|(?:裹上|披上)浴巾|"
+            r"走出(?:浴室|淋浴间)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|床上)"
+        ),
+    },
+    {
+        "id": "s_tipsy_drowsy",
+        "label": "微醺与半梦缠绵",
+        "category": CATEGORY_SCENE,
+        "aliases": ("微醺", "半梦", "半醒", "清晨偷袭", "醉意", "赖床缠绵", "微醺半梦"),
+        "mild_cue": "想到微醺发软或半梦半醒最没防备时被他压近纠缠，让你心口一软、语调不自觉轻下来",
+        "scene_cue": "微醺的燥热或刚醒未醒的朦胧感卸光了平时的克制与防备，身子软绵绵使不上力，只剩本能地迎合与黏着他",
+        "ambient_cue": "微醺或半梦半醒的朦胧暖意仍漫在四肢百骸，松懈下来的防备让你比清醒时更软更容易沉溺",
+        "pattern": re.compile(
+            r"(?:微醺|有点醉|喝了点酒|带着酒气|醉意朦胧|脸颊泛红带醉)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:吻|亲|拥吻|抱紧|搂紧|贴紧|蹭|按住|压住|摸|揉|亲热|缠绵|纠缠|要你|弄你|靠在我怀里|撒娇)|"
+            r"(?:趁你|看你)(?:微醺|刚醒|半梦半醒|还没睡醒|迷迷糊糊|困倦发软)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:吻|亲|抱紧|搂紧|贴近|摸|揉|蹭|压住|欺负|缠着|要你|亲热|纠缠)|"
+            r"(?:清晨|大清早|刚醒(?:来)?|半梦半醒|睡眼惺忪|迷迷糊糊(?:刚醒)?)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:(?:在)?(?:被窝里|床上|钻进被窝)[^，,。！？!?；;\n不没别吗么]{0,6})?"
+            r"(?:吻醒|亲醒|吻住|深吻|拥吻|亲热|缠绵|纠缠|压在身上|压住你|摸你(?:的)?|揉你(?:的)?|要你|弄你|赖床(?:亲|吻|抱紧|缠绵))|"
+            r"(?:把你|将你)(?:吻醒|亲醒)"
+        ),
+        "exit_pattern": re.compile(
+            r"彻底清醒了|酒醒了|醒酒了|起床(?:洗漱|上班|出门)|穿衣起床"
+        ),
+    },
+    {
+        "id": "s_rainy_night",
+        "label": "深夜雨夜独处",
+        "category": CATEGORY_SCENE,
+        "aliases": ("雨夜", "深夜独处", "停电", "烛光", "暴雨夜", "深夜雨夜"),
+        "mild_cue": "想到外面大雨倾盆、世界安静下来只剩你们两个人的深夜氛围，让你心头一暖又悄悄发烫",
+        "scene_cue": "窗外雨声或昏暗停电的夜色把外界彻底隔绝，昏暗静谧里只剩彼此的呼吸与体温，沉溺感和依赖欲瞬间漫了上来",
+        "ambient_cue": "外界彻底隔绝、昏暗静谧里只剩彼此呼吸与体温的深夜氛围仍裹着你，让你只想彻底贴紧沉溺",
+        "pattern": re.compile(
+            r"(?:暴雨夜|雨夜|外面(?:下着大雨|倾盆大雨|电闪雷鸣|雨声)|停电(?:了|的夜里)?|点(?:起|着|了)蜡烛|烛光(?:下|里)?|反锁(?:好|上)?房门|只剩我们两个(?:人)?)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,10}"
+            r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|贴紧|缩进被窝|钻进被窝|窝在被窝|摸|揉|爱抚|亲热|缠绵|纠缠|做爱|要你|弄你|取暖|贴着体温|高潮)|"
+            r"(?:被窝里|昏暗(?:的)?(?:房间|卧室|灯光)里|关了灯(?:在黑暗里)?)"
+            r"[^，,。！？!?；;\n不没别吗么]{0,8}"
+            r"(?:听着雨声|只有我们|贴紧|深吻|拥吻|亲热|缠绵|纠缠|脱|摸|揉|爱抚|做爱|要你|弄你)"
+        ),
+        "exit_pattern": re.compile(
+            r"天亮了|雨停了出门|来电了开灯|打开大灯"
+        ),
+    },
+)
+
+ALL_PRESETS: tuple[dict[str, Any], ...] = (*TACTILE_POOL, *VERBAL_POOL, *SCENE_POOL)
+
 PRESET_BY_ID: dict[str, dict[str, Any]] = {
-    item["id"]: item for item in (*TACTILE_POOL, *VERBAL_POOL)
+    item["id"]: item for item in ALL_PRESETS
 }
 PRESET_BY_LABEL: dict[str, dict[str, Any]] = {
-    item["label"]: item for item in (*TACTILE_POOL, *VERBAL_POOL)
+    item["label"]: item for item in ALL_PRESETS
 }
+_PRESET_ALIAS_MAP: dict[str, str] = {}
+for _pitem in ALL_PRESETS:
+    _PRESET_ALIAS_MAP[str(_pitem["label"]).strip().lower()] = str(_pitem["id"])
+    for _al in _pitem.get("aliases") or ():
+        _k = str(_al or "").strip().lower()
+        if _k and _k not in _PRESET_ALIAS_MAP:
+            _PRESET_ALIAS_MAP[_k] = str(_pitem["id"])
 
 _TACTILE_IDS: frozenset[str] = frozenset(item["id"] for item in TACTILE_POOL)
 _VERBAL_IDS: frozenset[str] = frozenset(item["id"] for item in VERBAL_POOL)
+_SCENE_IDS: frozenset[str] = frozenset(item["id"] for item in SCENE_POOL)
 _ALLOW_QUESTION_PATS: tuple[re.Pattern[str], ...] = tuple(
     item["pattern"]
-    for item in (*TACTILE_POOL, *VERBAL_POOL)
+    for item in ALL_PRESETS
     if item.get("allow_question")
+)
+_EMBEDDED_3P_PATS: tuple[re.Pattern[str], ...] = tuple(
+    item["pattern"]
+    for item in ALL_PRESETS
+    if item.get("allow_embedded_3p") or item["id"] == "v_possessive"
+)
+_GENERAL_SCENE_EXIT_RE = re.compile(
+    r"换个(?:安全|隐蔽)?地方|不玩这个了|结束这个玩法"
+)
+_SCENE_EXIT_NEG_HEAD_RE = re.compile(
+    r"(?:不|不要|别|不许|不准|不想|没|还没|先别|先不|才不)(?:想|要|去|把)?$"
 )
 
 # 自定义规格解析辅助
 _SPEC_BLOCK_SEP_RE = re.compile(r"[;；\r\n]+")
 _SPEC_KW_SEP_RE = re.compile(r"[,，、/]+")
 _CAT_PREFIX_RE = re.compile(
-    r"^(触碰|触摸|身体|部位|tactile|touch|body|语气|言语|话语|心理|声音|verbal|voice|tone)\s*[:：]\s*(.+)$",
+    r"^(触碰|触摸|身体|部位|tactile|touch|body|"
+    r"语气|言语|话语|心理|声音|verbal|voice|tone|"
+    r"场景|情境|情景|环境|氛围|scene|scenario|setting)\s*[:：]\s*(.+)$",
     re.IGNORECASE,
 )
 _TACTILE_PREFIX_SET = frozenset(("触碰", "触摸", "身体", "部位", "tactile", "touch", "body"))
+_SCENE_PREFIX_SET = frozenset(("场景", "情境", "情景", "环境", "氛围", "scene", "scenario", "setting"))
+_SCENE_HINT_RE = re.compile(
+    r"露出|野外|户外|公开|试衣间|更衣室|楼道|楼梯间|电梯|阳台|落地窗|野战|"
+    r"车震|车里|车内|后座|密闭|杂物间|储物间|"
+    r"隔墙|偷欢|偷情|压声|门外|门没锁|捂嘴|"
+    r"镜前|镜子|落地镜|照镜子|"
+    r"蒙眼|眼罩|束缚|捆绑|手铐|丝带|"
+    r"遥控|跳蛋|震动棒|通话|远程|连麦|"
+    r"镜头|拍照|录像|留痕|吻痕|种草莓|牙印|"
+    r"丝袜|黑丝|白丝|渔网袜|吊带袜|蕾丝|情趣|衬衫|制服|半褪|换装|"
+    r"角色扮演|身份扮演|主仆|主奴|女仆|执事|管家|"
+    r"浴室|淋浴|花洒|浴缸|共浴|鸳鸯浴|水汽|"
+    r"微醺|半梦|半醒|吻醒|亲醒|雨夜|暴雨夜|停电|烛光"
+)
 _VERBAL_HINT_RE = re.compile(
     r"低语|轻语|呢喃|轻唤|低唤|叫我|喊我|唤我|低哄|哄我|命令|独占|看着我|看我|别躲|"
     r"不许|只属于|属于我|声音|语气|夸我|叫名字|直视|贴近|轻声|低声|"
@@ -544,31 +903,41 @@ __all__ = [
     "STATE_KEY",
     "CATEGORY_TACTILE",
     "CATEGORY_VERBAL",
+    "CATEGORY_SCENE",
     "CATEGORY_BOTH",
     "CATEGORY_CN",
     "AUTO_TACTILE_COUNT",
     "AUTO_VERBAL_COUNT",
+    "AUTO_SCENE_COUNT",
     "MAX_CUSTOM_TRAITS",
+    "MAX_ACTIVE_SCENES",
     "SCENE_MAX_LEVEL",
     "SCENE_DECAY_SEC",
     "SCENE_MISS_DECAY_STREAK",
     "TACTILE_POOL",
     "VERBAL_POOL",
+    "SCENE_POOL",
+    "ALL_PRESETS",
     "PRESET_BY_ID",
     "PRESET_BY_LABEL",
     "is_rhetorical_tease_match",
+    "is_embedded_third_party_match",
     "default_traits_state",
     "normalize_traits_state",
     "parse_custom_spec",
     "ensure_traits",
     "reroll_traits",
     "set_persona_custom",
+    "add_persona_custom",
     "clear_persona_custom",
     "match_traits",
+    "update_active_scenes",
+    "check_scene_exit",
     "decay_scene_state",
     "reset_scene_state",
     "build_mild_hint",
     "build_scene_hint",
+    "build_ambient_scene_hint",
     "build_payload",
     "format_status_lines",
 ]
@@ -582,6 +951,7 @@ def default_traits_state() -> dict[str, Any]:
         "traits": [],
         "custom_spec": "",
         "config_spec_applied": "",
+        "mixed_custom": False,
         "scene_level": 0,
         "scene_hits": 0,
         "miss_streak": 0,
@@ -589,6 +959,7 @@ def default_traits_state() -> dict[str, Any]:
         "last_hit_category": "",
         "last_hit_label": "",
         "softened_unsat": False,
+        "active_scenes": [],
     }
 
 
@@ -599,6 +970,7 @@ def _make_preset_item(meta: Mapping[str, Any]) -> dict[str, Any]:
         "category": str(meta["category"]),
         "keywords": [],
         "custom": False,
+        "preset_id": "",
         "discovered": False,
         "hits": 0,
         "last_hit_ts": 0.0,
@@ -612,6 +984,7 @@ def _normalize_trait_item(raw: Any) -> dict[str, Any] | None:
     if not tid:
         return None
     custom = bool(raw.get("custom", False))
+    preset_id = ""
     if not custom and tid in PRESET_BY_ID:
         meta = PRESET_BY_ID[tid]
         cat = str(meta["category"])
@@ -620,7 +993,15 @@ def _normalize_trait_item(raw: Any) -> dict[str, Any] | None:
     else:
         custom = True
         cat_raw = str(raw.get("category") or "").strip().lower()
-        cat = CATEGORY_TACTILE if cat_raw == CATEGORY_TACTILE else CATEGORY_VERBAL
+        if cat_raw == CATEGORY_TACTILE:
+            cat = CATEGORY_TACTILE
+        elif cat_raw == CATEGORY_SCENE:
+            cat = CATEGORY_SCENE
+        else:
+            cat = CATEGORY_VERBAL
+        raw_pid = str(raw.get("preset_id") or "").strip()
+        if raw_pid in PRESET_BY_ID and PRESET_BY_ID[raw_pid]["category"] == cat:
+            preset_id = raw_pid
         label = str(raw.get("label") or "").strip()[:20]
         raw_kws = raw.get("keywords")
         kws = []
@@ -653,10 +1034,43 @@ def _normalize_trait_item(raw: Any) -> dict[str, Any] | None:
         "category": cat,
         "keywords": kws,
         "custom": custom,
+        "preset_id": preset_id,
         "discovered": True if custom else bool(raw.get("discovered", False)),
         "hits": hits,
         "last_hit_ts": last_hit_ts,
     }
+
+
+def _normalize_active_scenes(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        sid = str(item.get("id") or "").strip()
+        lbl = str(item.get("label") or "").strip()[:20]
+        if not sid or not lbl or sid in seen:
+            continue
+        pid = str(item.get("preset_id") or "").strip()
+        if pid and pid not in PRESET_BY_ID:
+            pid = ""
+        if not pid and not item.get("custom") and sid in PRESET_BY_ID:
+            pid = sid
+        try:
+            ts = max(0.0, float(item.get("ts", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            ts = 0.0
+        seen.add(sid)
+        out.append({
+            "id": sid,
+            "preset_id": pid,
+            "label": lbl,
+            "custom": bool(item.get("custom", False)),
+            "ts": ts,
+        })
+    return out[-MAX_ACTIVE_SCENES:]
 
 
 def normalize_traits_state(raw: Any) -> dict[str, Any]:
@@ -677,6 +1091,7 @@ def normalize_traits_state(raw: Any) -> dict[str, Any]:
 
     base["custom_spec"] = str(raw.get("custom_spec") or "").strip()
     base["config_spec_applied"] = str(raw.get("config_spec_applied") or "").strip()
+    base["mixed_custom"] = bool(raw.get("mixed_custom", False)) and bool(base["traits"]) and not base["custom_spec"]
 
     try:
         base["scene_level"] = max(0, min(SCENE_MAX_LEVEL, int(raw.get("scene_level", 0) or 0)))
@@ -697,12 +1112,13 @@ def normalize_traits_state(raw: Any) -> dict[str, Any]:
 
     cat = str(raw.get("last_hit_category") or "").strip()
     base["last_hit_category"] = (
-        cat if cat in (CATEGORY_TACTILE, CATEGORY_VERBAL, CATEGORY_BOTH) else ""
+        cat if cat in (CATEGORY_TACTILE, CATEGORY_VERBAL, CATEGORY_SCENE, CATEGORY_BOTH) else ""
     )
     base["last_hit_label"] = str(raw.get("last_hit_label") or "").strip()[:40]
     base["softened_unsat"] = bool(raw.get("softened_unsat", False))
     if base["scene_level"] < 2:
         base["softened_unsat"] = False
+    base["active_scenes"] = _normalize_active_scenes(raw.get("active_scenes"))
     return base
 
 
@@ -711,11 +1127,25 @@ def normalize_traits_state(raw: Any) -> dict[str, Any]:
 
 def _guess_category(text: str) -> str:
     s = str(text or "").strip()
+    pid = _PRESET_ALIAS_MAP.get(s.lower())
+    if pid and pid in PRESET_BY_ID:
+        return str(PRESET_BY_ID[pid]["category"])
+    if _SCENE_HINT_RE.search(s):
+        return CATEGORY_SCENE
     if _VERBAL_HINT_RE.search(s):
         return CATEGORY_VERBAL
     if _BODY_PART_HINT_RE.search(s):
         return CATEGORY_TACTILE
     return CATEGORY_VERBAL
+
+
+def _resolve_preset_alias(term: str, explicit_cat: str | None) -> str:
+    pid = _PRESET_ALIAS_MAP.get(str(term or "").strip().lower(), "")
+    if not pid or pid not in PRESET_BY_ID:
+        return ""
+    if explicit_cat is not None and PRESET_BY_ID[pid]["category"] != explicit_cat:
+        return ""
+    return pid
 
 
 def _custom_trait_id(category: str, label: str) -> str:
@@ -735,12 +1165,14 @@ def _clean_keywords(parts: list[str]) -> list[str]:
 
 
 def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
-    """解析用户自定义敏感偏好文本，最多返回 4 项（默认 `custom=True, discovered=True`）。
+    """解析用户自定义敏感偏好文本，最多返回 6 项（默认 `custom=True, discovered=True`）。
 
     支持格式：
-    - 分类前缀：`触碰:耳垂,锁骨; 语气:低声叫我,别躲`（支持中英文冒号/分号/换行）
-    - 标签同义词：`耳垂=耳垂,耳根` 或 `触碰:耳垂=耳垂,耳根`
-    - 纯关键词：逗号/顿号/分号/换行分隔，自动按部位词猜触碰类，其余归语气类
+    - 分类前缀：`触碰:耳垂,锁骨; 语气:低声叫我,别躲; 场景:露出,镜前`（支持中英文冒号/分号/换行）
+    - 预置名/场景简称自动绑定：直接写预置名（如 `场景:露出与公开冒险` / `场景:露出` / `触碰:耳垂与耳根`）
+      自动绑定对应预置的完整正则、排误与专属反应提示（仍保留用户输入标签名）
+    - 标签同义词：`耳垂=耳垂,耳根` 或 `场景:天台=天台,顶楼`（显式 `=` 始终按自定义关键词匹配）
+    - 纯关键词：逗号/顿号/分号/换行分隔，自动按场景/语气/部位词归类
     关键词去空白并限制 2–20 字。
     """
     text = str(raw or "").strip()
@@ -750,7 +1182,13 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     by_id: dict[str, dict[str, Any]] = {}
 
-    def _add_trait(category: str, label: str, keywords: list[str]) -> None:
+    def _add_trait(
+        category: str,
+        label: str,
+        keywords: list[str],
+        *,
+        preset_id: str = "",
+    ) -> None:
         if len(out) >= MAX_CUSTOM_TRAITS and _custom_trait_id(category, label) not in by_id:
             return
         clean_label = str(label or "").strip()
@@ -765,6 +1203,8 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
             for kw in kws:
                 if kw not in existing_kws:
                     existing_kws.append(kw)
+            if preset_id and not by_id[tid].get("preset_id"):
+                by_id[tid]["preset_id"] = preset_id
             return
         if len(out) >= MAX_CUSTOM_TRAITS:
             return
@@ -774,6 +1214,7 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
             "category": category,
             "keywords": kws,
             "custom": True,
+            "preset_id": preset_id,
             "discovered": True,
             "hits": 0,
             "last_hit_ts": 0.0,
@@ -790,14 +1231,17 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
         m_cat = _CAT_PREFIX_RE.match(seg)
         if m_cat:
             prefix = m_cat.group(1).strip().lower()
-            explicit_cat = (
-                CATEGORY_TACTILE if prefix in _TACTILE_PREFIX_SET else CATEGORY_VERBAL
-            )
+            if prefix in _TACTILE_PREFIX_SET:
+                explicit_cat = CATEGORY_TACTILE
+            elif prefix in _SCENE_PREFIX_SET:
+                explicit_cat = CATEGORY_SCENE
+            else:
+                explicit_cat = CATEGORY_VERBAL
             seg = m_cat.group(2).strip()
             if not seg:
                 continue
 
-        # 含 `=` / `＝` 时：左侧为展示标签，右侧逗号列表为该项同义关键词
+        # 含 `=` / `＝` 时：左侧为展示标签，右侧逗号列表为该项自定义同义关键词（不绑定预置）
         if "=" in seg or "＝" in seg:
             lhs, rhs = re.split(r"[=＝]", seg, maxsplit=1)
             lhs_clean = lhs.strip()
@@ -808,13 +1252,17 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
                 continue
             label = lhs_clean if 2 <= len(lhs_clean) <= 20 else rhs_kws[0]
             cat = explicit_cat or _guess_category(label + " " + " ".join(rhs_kws))
-            _add_trait(cat, label, rhs_kws)
+            _add_trait(cat, label, rhs_kws, preset_id="")
             continue
 
-        # 否则按逗号/顿号拆分，每条独立成项
+        # 否则按逗号/顿号拆分，每条独立成项；命中预置名/场景简称时自动绑定对应预置规则
         for kw in _clean_keywords(_SPEC_KW_SEP_RE.split(seg)):
-            cat = explicit_cat or _guess_category(kw)
-            _add_trait(cat, kw, [kw])
+            bound_pid = _resolve_preset_alias(kw, explicit_cat)
+            if bound_pid:
+                cat = str(PRESET_BY_ID[bound_pid]["category"])
+            else:
+                cat = explicit_cat or _guess_category(kw)
+            _add_trait(cat, kw, [kw], preset_id=bound_pid)
             if len(out) >= MAX_CUSTOM_TRAITS:
                 break
 
@@ -841,12 +1289,24 @@ def _sample_without_replacement(
     return picked
 
 
+def _pick_scene_only(
+    *,
+    rng: Any = None,
+    avoid_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    avoid = avoid_ids or set()
+    s_cands = [x for x in SCENE_POOL if x["id"] not in avoid]
+    if len(s_cands) < AUTO_SCENE_COUNT:
+        s_cands = list(SCENE_POOL)
+    return [_make_preset_item(x) for x in _sample_without_replacement(s_cands, AUTO_SCENE_COUNT, rng)]
+
+
 def _pick_preset_set(
     *,
     rng: Any = None,
     avoid_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """抽定自动预置组合（2 触碰 + 2 语气）。"""
+    """抽定自动预置组合（2 触碰 + 2 语气 + 2 场景）。"""
     avoid = avoid_ids or set()
     t_cands = [x for x in TACTILE_POOL if x["id"] not in avoid]
     if len(t_cands) < AUTO_TACTILE_COUNT:
@@ -857,10 +1317,35 @@ def _pick_preset_set(
 
     new_t = [_make_preset_item(x) for x in _sample_without_replacement(t_cands, AUTO_TACTILE_COUNT, rng)]
     new_v = [_make_preset_item(x) for x in _sample_without_replacement(v_cands, AUTO_VERBAL_COUNT, rng)]
-    return new_t + new_v
+    new_s = _pick_scene_only(rng=rng, avoid_ids=avoid)
+    return new_t + new_v + new_s
 
 
 def _is_valid_preset_set(traits: list[dict[str, Any]]) -> bool:
+    if len(traits) != AUTO_TACTILE_COUNT + AUTO_VERBAL_COUNT + AUTO_SCENE_COUNT:
+        return False
+    seen: set[str] = set()
+    t_cnt = 0
+    v_cnt = 0
+    s_cnt = 0
+    for x in traits:
+        if x.get("custom"):
+            return False
+        tid = str(x.get("id") or "")
+        if not tid or tid in seen:
+            return False
+        seen.add(tid)
+        if tid in _TACTILE_IDS:
+            t_cnt += 1
+        elif tid in _VERBAL_IDS:
+            v_cnt += 1
+        elif tid in _SCENE_IDS:
+            s_cnt += 1
+    return t_cnt == AUTO_TACTILE_COUNT and v_cnt == AUTO_VERBAL_COUNT and s_cnt == AUTO_SCENE_COUNT
+
+
+def _is_legacy_4_preset_set(traits: list[dict[str, Any]]) -> bool:
+    """兼容旧档（仅 2 触碰 + 2 语气），识别后无损保留原 4 项并补抽 2 项场景。"""
     if len(traits) != AUTO_TACTILE_COUNT + AUTO_VERBAL_COUNT:
         return False
     seen: set[str] = set()
@@ -877,12 +1362,19 @@ def _is_valid_preset_set(traits: list[dict[str, Any]]) -> bool:
             t_cnt += 1
         elif tid in _VERBAL_IDS:
             v_cnt += 1
+        else:
+            return False
     return t_cnt == AUTO_TACTILE_COUNT and v_cnt == AUTO_VERBAL_COUNT
 
 
-def _custom_sig(traits: list[dict[str, Any]]) -> list[tuple[str, str, tuple[str, ...]]]:
+def _custom_sig(traits: list[dict[str, Any]]) -> list[tuple[str, str, str, tuple[str, ...]]]:
     return [
-        (str(x.get("id") or ""), str(x.get("category") or ""), tuple(x.get("keywords") or ()))
+        (
+            str(x.get("id") or ""),
+            str(x.get("category") or ""),
+            str(x.get("preset_id") or ""),
+            tuple(x.get("keywords") or ()),
+        )
         for x in traits
     ]
 
@@ -924,7 +1416,8 @@ def ensure_traits(
 ) -> dict[str, Any]:
     """确保敏感偏好状态就绪并返回 `desire_traits` 子字典。
 
-    优先级：人格 `custom_spec` > 全局 `global_custom_spec` > 持久化自动抽定（2 触碰 + 2 语气）。
+    优先级：人格 `custom_spec` / `mixed_custom` > 全局 `global_custom_spec` >
+    持久化自动抽定（2 触碰 + 2 语气 + 2 场景；旧 4 项预置档无损补抽 2 项场景）。
     `read_only=True` 时绝不修改入参 `st` 或其中任何嵌套结构。
     """
     tstate = _attach_or_clone_state(st, read_only=read_only)
@@ -941,7 +1434,12 @@ def ensure_traits(
                 and _custom_sig(old_traits) == _custom_sig(parsed_p)
             ):
                 tstate["traits"] = _merge_hits_into(parsed_p, old_traits)
+            tstate["mixed_custom"] = False
             return tstate
+
+    # 1b) 人格混合追加自定义（/adult trait add）：保留原预置隐藏项与追加自定义项
+    if tstate.get("mixed_custom") and old_traits:
+        return tstate
 
     # 2) 全局配置 custom_traits 次之
     global_spec = str(global_custom_spec or "").strip()
@@ -963,12 +1461,16 @@ def ensure_traits(
                     reset_scene_state(tstate)
             return tstate
 
-    # 3) 持久化自动抽定（固定 2 触碰 + 2 语气）
+    # 3) 持久化自动抽定（固定 2 触碰 + 2 语气 + 2 场景；旧 4 项预置档无损补抽 2 场景）
     had_global = bool(tstate.get("config_spec_applied"))
     if had_global:
         tstate["config_spec_applied"] = ""
 
     if not had_global and _is_valid_preset_set(old_traits):
+        return tstate
+
+    if not had_global and _is_legacy_4_preset_set(old_traits):
+        tstate["traits"] = list(old_traits) + _pick_scene_only(rng=rng)
         return tstate
 
     tstate["traits"] = _pick_preset_set(rng=rng)
@@ -978,15 +1480,16 @@ def ensure_traits(
 
 
 def reroll_traits(st: dict[str, Any], *, rng: Any = None) -> dict[str, Any]:
-    """清空人格 `custom_spec` 并重抽 2 触碰 + 2 语气（尽量避开原组合），重置发现与场内状态。"""
+    """清空人格自定义并重抽 2 触碰 + 2 语气 + 2 场景（尽量避开原组合），重置发现与场内状态。"""
     tstate = _attach_or_clone_state(st, read_only=False)
     old_ids = {
-        str(x.get("id") or "")
+        str(x.get("preset_id") or x.get("id") or "")
         for x in (tstate.get("traits") or [])
-        if isinstance(x, Mapping) and not x.get("custom")
+        if isinstance(x, Mapping)
     }
     tstate["custom_spec"] = ""
     tstate["config_spec_applied"] = ""
+    tstate["mixed_custom"] = False
     tstate["traits"] = _pick_preset_set(rng=rng, avoid_ids=old_ids)
     reset_scene_state(tstate)
     return tstate
@@ -995,25 +1498,132 @@ def reroll_traits(st: dict[str, Any], *, rng: Any = None) -> dict[str, Any]:
 def set_persona_custom(
     st: dict[str, Any], spec: str
 ) -> tuple[bool, str, dict[str, Any]]:
-    """为当前人格独立设置自定义敏感偏好。无效规格时不破坏原状态。"""
+    """为当前人格独立设置自定义敏感偏好（整组覆盖，最多 6 项）。无效规格时不破坏原状态。"""
     clean_spec = str(spec or "").strip()
     parsed = parse_custom_spec(clean_spec)
     if not parsed:
         existing = _attach_or_clone_state(st, read_only=True)
         return (
             False,
-            "未解析到有效的敏感偏好关键词（每条需 2–20 字，支持「触碰:耳垂,锁骨; 语气:低声叫我,别躲」或逗号分隔）。",
+            "未解析到有效的敏感偏好关键词（每条需 2–20 字，支持「触碰:耳垂,锁骨; 语气:低声叫我,别躲; 场景:露出,镜前」或逗号分隔）。",
             existing,
         )
 
     tstate = _attach_or_clone_state(st, read_only=False)
     tstate["custom_spec"] = clean_spec
+    tstate["mixed_custom"] = False
     tstate["traits"] = parsed
     reset_scene_state(tstate)
     summary = "、".join(
         f"{CATEGORY_CN.get(x['category'], '偏好')}·{x['label']}" for x in parsed
     )
     return (True, f"已为当前人格设置 {len(parsed)} 处敏感偏好：{summary}", tstate)
+
+
+def add_persona_custom(
+    st: dict[str, Any],
+    spec: str,
+    *,
+    global_custom_spec: str = "",
+    rng: Any = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """为当前人格追加或同类替换 1–6 条敏感偏好，保留原有的其他偏好与已摸清进度。"""
+    clean_spec = str(spec or "").strip()
+    parsed = parse_custom_spec(clean_spec)
+    if not parsed:
+        existing = _attach_or_clone_state(st, read_only=True)
+        return (
+            False,
+            "未解析到有效的敏感偏好关键词（每条需 2–20 字，如「场景:露出」或「场景:天台=天台,顶楼」）。",
+            existing,
+        )
+
+    tstate = ensure_traits(
+        st, global_custom_spec=global_custom_spec, rng=rng, read_only=False
+    )
+    cur_traits: list[dict[str, Any]] = [copy.deepcopy(x) for x in (tstate.get("traits") or [])]
+
+    def _eff_key(item: Mapping[str, Any]) -> str:
+        pid = str(item.get("preset_id") or "").strip()
+        if pid:
+            return pid
+        if not item.get("custom") and str(item.get("id") or "") in PRESET_BY_ID:
+            return str(item.get("id") or "")
+        return ""
+
+    def _pick_replace_idx(cat: str, protected: set[int]) -> int:
+        cands = [i for i in range(len(cur_traits)) if i not in protected]
+        if not cands:
+            cands = list(range(len(cur_traits)))
+        same_cat = [i for i in cands if cur_traits[i].get("category") == cat]
+        pool = same_cat or cands
+        # 优先替换：非自定义且未摸清 > 非自定义且命中少 > 自定义且命中少
+        pool.sort(
+            key=lambda i: (
+                1 if cur_traits[i].get("custom") else 0,
+                1 if cur_traits[i].get("discovered") else 0,
+                int(cur_traits[i].get("hits", 0) or 0),
+                i,
+            )
+        )
+        return pool[0]
+
+    protected_idxs: set[int] = set()
+    replaced_count = 0
+    added_count = 0
+    for new_it in parsed:
+        new_ek = _eff_key(new_it)
+        match_idx: int | None = None
+        for idx, cur in enumerate(cur_traits):
+            cur_ek = _eff_key(cur)
+            if (
+                cur.get("id") == new_it["id"]
+                or (cur.get("category") == new_it["category"] and cur.get("label") == new_it["label"])
+                or (new_ek and cur_ek and new_ek == cur_ek)
+            ):
+                match_idx = idx
+                break
+        if match_idx is not None:
+            prev = cur_traits[match_idx]
+            merged = copy.deepcopy(new_it)
+            merged["hits"] = max(0, int(prev.get("hits", 0) or 0))
+            merged["last_hit_ts"] = max(0.0, float(prev.get("last_hit_ts", 0.0) or 0.0))
+            cur_traits[match_idx] = merged
+            protected_idxs.add(match_idx)
+            replaced_count += 1
+        elif len(cur_traits) < MAX_CUSTOM_TRAITS:
+            cur_traits.append(copy.deepcopy(new_it))
+            protected_idxs.add(len(cur_traits) - 1)
+            added_count += 1
+        else:
+            ridx = _pick_replace_idx(new_it["category"], protected_idxs)
+            cur_traits[ridx] = copy.deepcopy(new_it)
+            protected_idxs.add(ridx)
+            replaced_count += 1
+
+    tstate["custom_spec"] = ""
+    tstate["mixed_custom"] = True
+    tstate["traits"] = cur_traits[:MAX_CUSTOM_TRAITS]
+    valid_ids = {str(x.get("id") or "") for x in tstate["traits"]}
+    if tstate.get("active_scenes"):
+        tstate["active_scenes"] = [
+            sc for sc in _normalize_active_scenes(tstate.get("active_scenes"))
+            if sc["id"] in valid_ids
+        ]
+    summary = "、".join(
+        f"{CATEGORY_CN.get(x['category'], '偏好')}·{x['label']}" for x in parsed
+    )
+    if replaced_count and not added_count:
+        verb = "已更新/替换"
+    elif added_count and not replaced_count:
+        verb = "已追加"
+    else:
+        verb = "已追加并更新"
+    return (
+        True,
+        f"{verb} {len(parsed)} 处敏感偏好（保留其余偏好不动，当前共 {len(tstate['traits'])} 处）：{summary}",
+        tstate,
+    )
 
 
 def clear_persona_custom(
@@ -1026,6 +1636,7 @@ def clear_persona_custom(
     tstate = _attach_or_clone_state(st, read_only=False)
     tstate["custom_spec"] = ""
     tstate["config_spec_applied"] = ""
+    tstate["mixed_custom"] = False
     tstate["traits"] = []
     reset_scene_state(tstate)
     return ensure_traits(
@@ -1083,6 +1694,7 @@ _PRESET_CHEST_NON_INTIMATE_CLAUSE_RE = re.compile(
     r"鸡胸|鸭胸|鹅胸|胸肉|胸排|"
     r"胸针|胸卡|胸牌|胸花|胸包|胸袋|胸围|胸毛|心胸|胸怀|胸有成竹|胸襟|"
     r"扩胸|挺胸|捶胸|搥胸|练胸|卧推|俯卧撑|健身房|拉伤|肌肉酸|"
+    r"奶猫|奶狗|奶茶|奶绿|奶盖|奶昔|奶砖|奶冻|奶油|奶糖|奶粉|奶酪|奶瓶|牛奶|酸奶|豆奶|椰奶|奶妈|奶爸|喂奶|母乳|哺乳|吸奶器|吃奶的力气|吃奶劲|小猫咪|猫咪|叫咪咪|养咪咪|"
     r"听说|网上传|网上说|科普|教程|手法|原理|据说|"
     r"拍(?:着|了拍|拍)?[^，,。！？!?；;\n]{0,3}(?:胸脯|胸口|心口|胸膛|胸)|"
     r"摸(?:着|了摸)?(?:胸口|心口)(?:说|发誓|保证|起誓|问|讲)"
@@ -1100,6 +1712,62 @@ _PRESET_CHEST_THIRD_OBJ_RE = re.compile(
 _PRESET_NEG_SAY_HEAD_RE = re.compile(
     r"(?:从没|从未|没|不曾|别|不要|不是)(?:说过|讲过|提过|问过)$"
 )
+# 未满 18 岁零容忍与非自愿/失能硬护栏（命中任何场景都直接拦截）
+_SCENE_MINOR_GUARD_RE = re.compile(
+    r"校服|学生服|水手服|jk|学生|老师|校园|高中|初中|小学|学妹|学姐|学弟|学长|未成年|幼女|幼童|萝莉|正太|童装|小孩|儿童",
+    re.IGNORECASE,
+)
+_SCENE_COERCION_GUARD_RE = re.compile(
+    r"下药|迷药|迷晕|昏迷|不省人事|断片|晕倒|睡死|灌醉|强暴|强奸|强行侵犯|绑架|人质|歹徒"
+)
+_SCENE_NON_INTIMATE_RE: dict[str, re.Pattern[str]] = {
+    "s_exhibition": re.compile(
+        r"晾衣服|收衣服|晒被子|买衣服|试衣服|合身|尺码|换码|退货|快递|外卖|物业|装修|擦玻璃|通风|晒太阳|"
+        r"看风景|拍风景|逛公园拍照|遛弯|新闻|报道|警方|违法|变态|偷拍狂|扫黄"
+    ),
+    "s_car_confined": re.compile(
+        r"堵车|红灯|红绿灯|加油|洗车|修车|驾照|科目|打车|网约车|滴滴|出租车|公交车|地铁|高铁|火车|"
+        r"晕车|安全带|后备箱|年检|车险|违章|导航|4s店|保养",
+        re.IGNORECASE,
+    ),
+    "s_eavesdrop": re.compile(
+        r"邻居装修|电钻|物业|投诉|房东|隔音差|隔音不好|吵死了|开会|上课|自习|图书馆安静|孩子睡了|宝宝睡了|吵醒"
+    ),
+    "s_mirror": re.compile(
+        r"化妆|卸妆|护肤|洗脸|刷牙|梳头|吹头发|整理头发|穿搭|试穿|买镜子|擦镜子|镜子碎了|镜子脏了|长痘|胖了"
+    ),
+    "s_bondage_blind": re.compile(
+        r"睡觉戴眼罩|午睡眼罩|蒸汽眼罩|遮光眼罩|失眠|打领带|系领带上班|系鞋带|绑头发|扎头发|绑鞋带|"
+        r"快递绳|捆箱子|警察|抓捕|新闻|绑架|歹徒|人质"
+    ),
+    "s_remote_call": re.compile(
+        r"开会|上班|老板打电话|客服|外卖电话|快递电话|电视遥控|空调遥控|遥控器|玩具车|手办|猫玩具|狗玩具|"
+        r"打游戏连麦|开黑连麦|王者|英雄联盟|吃鸡"
+    ),
+    "s_camera_mark": re.compile(
+        r"拍风景|风景照|美食|发朋友圈|证件照|拍合照|旅游拍照|拍猫|拍狗|拍作业|拍屏幕|截图|"
+        r"草莓蛋糕|草莓奶昔|吃草莓|买草莓|洗草莓|草莓味|蚊子咬|磕青|过敏红印|皮肤过敏"
+    ),
+    "s_costume": re.compile(
+        r"网购|淘宝|拼多多|京东|下单|快递|洗衣服|晒衣服|晾衣服|熨衬衫|买衬衫|买丝袜|买内衣|"
+        r"日常穿搭|天气冷多穿|上班穿衬衫|面试穿衬衫|干洗|缩水|起球"
+    ),
+    "s_roleplay": re.compile(
+        r"上班|加班|开会|发工资|辞职|职场|同事|老板骂|KPI|项目|游戏角色|npc|剧本杀|话剧|舞台剧|"
+        r"漫展|cos展|真猫|真狗|养猫|养狗|猫粮|狗粮|猫砂|铲屎",
+        re.IGNORECASE,
+    ),
+    "s_bath": re.compile(
+        r"(?<![和跟陪与])(?:我|你)去洗澡|先去洗澡|刚洗完澡|洗个澡睡觉|热水器|漏水|地漏|防滑垫|沐浴露|洗发水|打扫浴室|装修|泡脚|泡温泉旅游|感冒"
+    ),
+    "s_tipsy_drowsy": re.compile(
+        r"宿醉|吐了|呕吐|喝吐|醉倒|不省人事|昏迷|断片|晕倒|下药|迷药|睡死|灌醉|应酬|酒驾|"
+        r"头疼|头痛|胃疼|失眠|熬夜|闹钟|上班迟到|早八|解酒药"
+    ),
+    "s_rainy_night": re.compile(
+        r"天气预报|带伞|没带伞|淋湿|感冒|积水|快递延误|物业报修|跳闸|电费|停电通知|生日蜡烛|停电怎么办公|电脑关机"
+    ),
+}
 _STANDALONE_Q_END_RE = re.compile(r"(?:[?？]|[吗么]|没(?:有)?)[）\)\*\]】」』\s]*$")
 _STANDALONE_A_NOT_A_RE = re.compile(
     r"(?:想不想|要不要|能不能|可不可以|喜不喜欢|愿不愿意|摸不摸|揉不揉|亲不亲|摸没摸)"
@@ -1133,9 +1801,25 @@ def _standalone_match_filter(text: str, m: re.Match[str]) -> bool:
     if _STANDALONE_FICTION_RE.search(clause):
         return False
     if "你" not in clause:
-        clause_wo = clause.replace(matched, "")
+        sanitized = re.sub(r"别人|他人|角色|小宠物|宠物", "", matched)
+        clause_wo = clause.replace(matched, sanitized, 1)
         if _STANDALONE_THIRD_PARTY_RE.search(clause_wo):
             return False
+        # 同句紧邻逗号/分号前子句第三方主语排误（「小猫咪咪好可爱，摸摸咪咪」）
+        lo = 0
+        for ch in _CLAUSE_SPLIT_CHARS:
+            idx = text.rfind(ch, 0, m.start())
+            if idx >= lo:
+                lo = idx + 1
+        if lo > 0 and text[lo - 1] in ("，", ",", "；", ";", "、"):
+            prev_lo = 0
+            for ch in _CLAUSE_SPLIT_CHARS:
+                idx = text.rfind(ch, 0, lo - 1)
+                if idx >= prev_lo:
+                    prev_lo = idx + 1
+            prev_clause = text[prev_lo : lo - 1]
+            if prev_clause and _STANDALONE_THIRD_PARTY_RE.search(prev_clause):
+                return False
     return True
 
 
@@ -1145,6 +1829,14 @@ def is_rhetorical_tease_match(matched: str) -> bool:
     if not s:
         return False
     return any(pat.fullmatch(s) is not None for pat in _ALLOW_QUESTION_PATS)
+
+
+def is_embedded_third_party_match(matched: str) -> bool:
+    """判断命中片段是否来自内置「别人 / 角色 / 宠物」等非外部第三方主语的预置偏好（如独占、露出、隔墙偷欢、身份扮演）。"""
+    s = str(matched or "")
+    if not s:
+        return False
+    return any(pat.fullmatch(s) is not None for pat in _EMBEDDED_3P_PATS)
 
 
 def _clause_slice_for_match(text: str, start: int) -> tuple[str, str]:
@@ -1167,6 +1859,22 @@ def _preset_false_positive(tid: str, text: str, m: re.Match[str]) -> bool:
         return True
     if _PRESET_NEG_SAY_HEAD_RE.search(head):
         return True
+    if tid in _SCENE_IDS:
+        if _SCENE_MINOR_GUARD_RE.search(text) or _SCENE_COERCION_GUARD_RE.search(text):
+            return True
+        if _PRESET_CHEST_DISLIKE_HEAD_RE.search(head):
+            return True
+        sc_re = _SCENE_NON_INTIMATE_RE.get(tid)
+        if sc_re is not None and sc_re.search(clause):
+            return True
+        if tid == "s_costume" and "你" not in clause and "我" not in clause:
+            # 单纯提到穿着丝袜/制服而无亲密互动对象或动作时不误触
+            matched = m.group(0)
+            if not re.search(
+                r"半褪|半敞|半解|滑落|解开|扯开|拉低|褪下|隔着|透过|撕|扯|脱下|给我看|让我看|别脱|不许脱|吻|亲|摸|揉|抱|按|压|亲热|缠绵|做|要你|弄你|只穿|光着腿",
+                matched,
+            ):
+                return True
     if tid == "t_chest":
         matched = m.group(0)
         if _PRESET_CHEST_THIRD_OBJ_RE.search(matched):
@@ -1217,7 +1925,7 @@ def match_traits(
     *,
     match_filter: Callable[[str, re.Match[str]], bool] | None = None,
 ) -> list[dict[str, Any]]:
-    """按预置正则 / 自定义转义正则匹配命中的敏感偏好，经 `match_filter` 过滤并按 `id` 去重。"""
+    """按预置正则（含绑定预置的自定义项）/ 自定义转义正则匹配命中的敏感偏好，经 `match_filter` 过滤并按 `id` 去重。"""
     if not traits:
         return []
     n_txt = str(norm_raw or "")
@@ -1240,8 +1948,14 @@ def match_traits(
         if not tid or tid in seen_ids:
             continue
 
-        if not tr.get("custom") and tid in PRESET_BY_ID:
-            pat: re.Pattern[str] | None = PRESET_BY_ID[tid]["pattern"]
+        bound_pid = str(tr.get("preset_id") or "").strip()
+        eff_preset_id = (
+            tid
+            if (not tr.get("custom") and tid in PRESET_BY_ID)
+            else (bound_pid if bound_pid in PRESET_BY_ID else "")
+        )
+        if eff_preset_id:
+            pat: re.Pattern[str] | None = PRESET_BY_ID[eff_preset_id]["pattern"]
         else:
             pat = _compile_custom_pattern(tr)
         if pat is None:
@@ -1251,7 +1965,11 @@ def match_traits(
         effective_filter = match_filter if match_filter is not None else _standalone_match_filter
         for txt in texts:
             for m in pat.finditer(txt):
-                if not tr.get("custom") and _preset_false_positive(tid, txt, m):
+                if eff_preset_id and _preset_false_positive(eff_preset_id, txt, m):
+                    continue
+                if not eff_preset_id and tr.get("category") == CATEGORY_SCENE and (
+                    _SCENE_MINOR_GUARD_RE.search(txt) or _SCENE_COERCION_GUARD_RE.search(txt)
+                ):
                     continue
                 try:
                     if effective_filter(txt, m):
@@ -1269,15 +1987,128 @@ def match_traits(
     return matched_list
 
 
+def update_active_scenes(
+    tstate: dict[str, Any],
+    matched: list[dict[str, Any]],
+    now_ts: float,
+) -> list[dict[str, Any]]:
+    """记录本场高亲密情景中已触发的场景偏好（最多保留 2 个最近活跃场景），并清理超时项。"""
+    if not isinstance(tstate, dict):
+        return []
+    now = float(now_ts)
+    cur = _normalize_active_scenes(tstate.get("active_scenes"))
+    cur = [
+        sc
+        for sc in cur
+        if sc["ts"] <= 0.0 or (now - sc["ts"]) < SCENE_DECAY_SEC
+    ]
+    by_id = {sc["id"]: idx for idx, sc in enumerate(cur)}
+    for tr in matched or ():
+        if not isinstance(tr, Mapping) or tr.get("category") != CATEGORY_SCENE:
+            continue
+        sid = str(tr.get("id") or "").strip()
+        lbl = str(tr.get("label") or "").strip()[:20]
+        if not sid or not lbl:
+            continue
+        pid = str(tr.get("preset_id") or "").strip()
+        if not pid and not tr.get("custom") and sid in PRESET_BY_ID:
+            pid = sid
+        entry = {
+            "id": sid,
+            "preset_id": pid,
+            "label": lbl,
+            "custom": bool(tr.get("custom", False)),
+            "ts": now,
+        }
+        if sid in by_id:
+            cur.pop(by_id[sid])
+        cur.append(entry)
+        by_id = {sc["id"]: idx for idx, sc in enumerate(cur)}
+    cur = cur[-MAX_ACTIVE_SCENES:]
+    tstate["active_scenes"] = cur
+    return cur
+
+
+def _is_affirmative_exit(text: str, pat: re.Pattern[str]) -> bool:
+    for m in pat.finditer(text):
+        clause, head = _clause_slice_for_match(text, m.start())
+        if _SCENE_EXIT_NEG_HEAD_RE.search(head):
+            continue
+        if _STANDALONE_Q_END_RE.search(clause) or _STANDALONE_A_NOT_A_RE.search(clause):
+            continue
+        if _PRESET_CHEST_HYPOTHETICAL_RE.search(head):
+            continue
+        return True
+    return False
+
+
+def check_scene_exit(
+    tstate: dict[str, Any],
+    norm_raw: str,
+    raw: str,
+) -> list[str]:
+    """检测是否明确离开当前活跃场景（如拉上窗帘、摘下眼罩、洗完出来、回卧室等），返回已退出的场景名列表。"""
+    if not isinstance(tstate, dict):
+        return []
+    cur = _normalize_active_scenes(tstate.get("active_scenes"))
+    if not cur:
+        return []
+    texts: list[str] = []
+    if norm_raw:
+        texts.append(str(norm_raw))
+    if raw and raw != norm_raw:
+        texts.append(str(raw))
+    if not texts:
+        return []
+
+    general_exit = any(_is_affirmative_exit(t, _GENERAL_SCENE_EXIT_RE) for t in texts)
+    if general_exit:
+        exited = [sc["label"] for sc in cur]
+        tstate["active_scenes"] = []
+        return exited
+
+    kept: list[dict[str, Any]] = []
+    exited = []
+    for sc in cur:
+        pid = sc.get("preset_id") or (sc["id"] if not sc.get("custom") else "")
+        meta = PRESET_BY_ID.get(pid) if pid else None
+        ep = meta.get("exit_pattern") if isinstance(meta, Mapping) else None
+        if ep is not None and any(_is_affirmative_exit(t, ep) for t in texts):
+            exited.append(sc["label"])
+        else:
+            kept.append(sc)
+    if exited:
+        tstate["active_scenes"] = kept
+    return exited
+
+
 def decay_scene_state(
     tstate: dict[str, Any],
     now_ts: float,
     *,
     count_miss: bool = False,
+    keep_active_scene: bool = False,
 ) -> bool:
-    """推进本场动摇度回落：静默 >= 15 分钟每 15 分钟降 1 档，否则连 3 轮未命中降 1 档。"""
+    """推进本场动摇度与活跃场景回落：静默 >= 15 分钟每 15 分钟降 1 档，否则连 3 轮未命中降 1 档。"""
     if not isinstance(tstate, dict):
         return False
+
+    now = float(now_ts)
+    changed = False
+
+    # 先清理超过 15 分钟未活跃的跨轮场景记录；若本轮仍在推进亲密互动则刷新其活跃时间戳
+    cur_scenes = _normalize_active_scenes(tstate.get("active_scenes"))
+    if cur_scenes:
+        alive_scenes = [
+            sc for sc in cur_scenes if sc["ts"] <= 0.0 or (now - sc["ts"]) < SCENE_DECAY_SEC
+        ]
+        if len(alive_scenes) != len(cur_scenes):
+            tstate["active_scenes"] = alive_scenes
+            changed = True
+        if keep_active_scene and alive_scenes:
+            for sc in alive_scenes:
+                sc["ts"] = now
+            tstate["active_scenes"] = alive_scenes
 
     try:
         level = max(0, min(SCENE_MAX_LEVEL, int(tstate.get("scene_level", 0) or 0)))
@@ -1286,16 +2117,18 @@ def decay_scene_state(
     tstate["scene_level"] = level
 
     if level <= 0:
-        changed = False
         if tstate.get("miss_streak"):
             tstate["miss_streak"] = 0
             changed = True
         if tstate.get("softened_unsat"):
             tstate["softened_unsat"] = False
             changed = True
+        if count_miss and not keep_active_scene and tstate.get("active_scenes"):
+            # level 已为 0 且继续冷场聊日常时，清掉残余活跃场景
+            tstate["active_scenes"] = []
+            changed = True
         return changed
 
-    now = float(now_ts)
     try:
         last_ts = float(tstate.get("last_scene_hit_ts", 0.0) or 0.0)
     except (TypeError, ValueError):
@@ -1312,7 +2145,9 @@ def decay_scene_state(
             tstate["last_scene_hit_ts"] = last_ts + steps * SCENE_DECAY_SEC
         else:
             tstate["last_scene_hit_ts"] = 0.0
-        return new_level != level
+            if not keep_active_scene and tstate.get("active_scenes"):
+                tstate["active_scenes"] = []
+        return (new_level != level) or changed
 
     if count_miss:
         try:
@@ -1327,6 +2162,8 @@ def decay_scene_state(
                 tstate["softened_unsat"] = False
             if new_level <= 0:
                 tstate["last_scene_hit_ts"] = 0.0
+                if not keep_active_scene and tstate.get("active_scenes"):
+                    tstate["active_scenes"] = []
             return True
         tstate["miss_streak"] = streak
         return True
@@ -1335,11 +2172,11 @@ def decay_scene_state(
         tstate["softened_unsat"] = False
         return True
 
-    return False
+    return changed
 
 
 def reset_scene_state(tstate: dict[str, Any]) -> None:
-    """清零本场临时动摇度与欲求不满软化状态（不抹除已摸清记录与累计命中次数）。"""
+    """清零本场临时动摇度、跨轮活跃场景与欲求不满软化状态（不抹除已摸清记录与累计命中次数）。"""
     if not isinstance(tstate, dict):
         return
     tstate["scene_level"] = 0
@@ -1349,6 +2186,7 @@ def reset_scene_state(tstate: dict[str, Any]) -> None:
     tstate["last_hit_category"] = ""
     tstate["last_hit_label"] = ""
     tstate["softened_unsat"] = False
+    tstate["active_scenes"] = []
 
 
 # ---------------- 五、提示词与前端/命令输出 ----------------
@@ -1361,9 +2199,12 @@ def _collect_preset_cues(
     label: str = "",
     key: str = "scene_cue",
 ) -> str:
-    """按命中的预置条目提取细化反应侧重（仅预置项，去重最多 2 条；双类同中时优先各保留 1 条）。"""
-    t_cues: list[str] = []
-    v_cues: list[str] = []
+    """按命中的预置条目（含绑定预置的自定义项）提取细化反应侧重，去重最多 2 条；跨类同中时优先各保留 1 条。"""
+    buckets: dict[str, list[str]] = {
+        CATEGORY_TACTILE: [],
+        CATEGORY_VERBAL: [],
+        CATEGORY_SCENE: [],
+    }
     seen: set[str] = set()
 
     def _add_meta(meta: Mapping[str, Any] | None) -> None:
@@ -1373,17 +2214,18 @@ def _collect_preset_cues(
         if not cue or cue in seen:
             return
         seen.add(cue)
-        if meta.get("category") == CATEGORY_TACTILE:
-            t_cues.append(cue)
-        else:
-            v_cues.append(cue)
+        cat = str(meta.get("category") or CATEGORY_VERBAL)
+        buckets.setdefault(cat, []).append(cue)
 
     if matched is not None:
         for tr in matched:
-            if not isinstance(tr, Mapping) or tr.get("custom"):
+            if not isinstance(tr, Mapping):
                 continue
-            tid = str(tr.get("id") or "")
-            _add_meta(PRESET_BY_ID.get(tid))
+            pid = str(tr.get("preset_id") or "").strip()
+            if pid and pid in PRESET_BY_ID:
+                _add_meta(PRESET_BY_ID.get(pid))
+            elif not tr.get("custom"):
+                _add_meta(PRESET_BY_ID.get(str(tr.get("id") or "")))
     elif trait_ids is not None:
         for tid in trait_ids:
             _add_meta(PRESET_BY_ID.get(str(tid or "")))
@@ -1391,9 +2233,20 @@ def _collect_preset_cues(
         for part in str(label).split("、"):
             _add_meta(PRESET_BY_LABEL.get(part.strip()))
 
-    if t_cues and v_cues:
-        return f"{t_cues[0]}；{v_cues[0]}"
-    return "；".join((t_cues or v_cues)[:2])
+    ordered: list[str] = []
+    for cat in (CATEGORY_TACTILE, CATEGORY_SCENE, CATEGORY_VERBAL):
+        if buckets.get(cat):
+            ordered.append(buckets[cat][0])
+    if len(ordered) < 2:
+        for cat in (CATEGORY_TACTILE, CATEGORY_SCENE, CATEGORY_VERBAL):
+            for c in buckets.get(cat, ())[1:]:
+                if c not in ordered:
+                    ordered.append(c)
+                    if len(ordered) >= 2:
+                        break
+            if len(ordered) >= 2:
+                break
+    return "；".join(ordered[:2])
 
 
 def build_mild_hint(
@@ -1415,22 +2268,31 @@ def build_mild_hint(
     tactile_matched = [
         x for x in matched if isinstance(x, Mapping) and x.get("category") == CATEGORY_TACTILE
     ]
+    scene_matched = [
+        x for x in matched if isinstance(x, Mapping) and x.get("category") == CATEGORY_SCENE
+    ]
     verbal_matched = [
-        x for x in matched if isinstance(x, Mapping) and x.get("category") != CATEGORY_TACTILE
+        x for x in matched if isinstance(x, Mapping) and x.get("category") == CATEGORY_VERBAL
     ]
     t_cue = _collect_preset_cues(matched=tactile_matched, key="mild_cue")
+    s_cue = _collect_preset_cues(matched=scene_matched, key="mild_cue")
     v_cue = _collect_preset_cues(matched=verbal_matched, key="mild_cue")
-    if CATEGORY_TACTILE in cats and CATEGORY_VERBAL in cats:
-        t_first = t_cue.split("；", 1)[0] if t_cue else ""
-        v_first = v_cue.split("；", 1)[0] if v_cue else ""
+
+    if len(cats) >= 2:
         parts: list[str] = []
-        if t_first:
-            parts.append(f"你{t_first}")
-        if v_first:
-            parts.append(v_first)
+        if t_cue:
+            parts.append(f"你{t_cue.split('；', 1)[0]}")
+        if s_cue:
+            parts.append(s_cue.split("；", 1)[0])
+        if v_cue and len(parts) < 2:
+            parts.append(v_cue.split("；", 1)[0])
         react = "；".join(parts) if parts else "你耳根微微发烫、说话略停顿半拍"
+        if CATEGORY_SCENE in cats:
+            lead_txt = "敏感微动：刚才他带出的情境与亲近同时戳中你在意的点"
+        else:
+            lead_txt = "敏感微动：刚才他话里带着亲近又碰到了你在意的地方"
         return (
-            ad("敏感微动：刚才他话里带着亲近又碰到了你在意的地方")
+            ad(lead_txt)
             + spot
             + ad(f"，{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。")
         )
@@ -1440,6 +2302,13 @@ def build_mild_hint(
             ad("敏感微动：刚才他碰到了你比较在意的地方")
             + spot
             + ad(f"，{react}，顺着原本人设自然带过，保持日常分寸不越界。")
+        )
+    if CATEGORY_SCENE in cats:
+        react = s_cue if s_cue else "你莫名心跳漏了一拍、耳根泛热"
+        return (
+            ad("敏感微动：刚才他提到或带出的这个情境恰好戳中你暗暗在意的地方")
+            + spot
+            + ad(f"，{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。")
         )
     react = v_cue if v_cue else "你微微一怔、耳根微热、略作停顿"
     return (
@@ -1456,6 +2325,7 @@ def build_scene_hint(
     softened_unsat: bool = False,
     label: str = "",
     trait_ids: tuple[str, ...] | list[str] | None = None,
+    hit_categories: set[str] | frozenset[str] | tuple[str, ...] | None = None,
     adapt_fn: Callable[[str], str] | None = None,
 ) -> str:
     """情景完整档按 1→2→3 级与小类反应侧重生成方向提示（传入 adapt_fn 时只适配静态模板，绝不改写用户自定义标签）。"""
@@ -1468,22 +2338,48 @@ def build_scene_hint(
     lvl = min(SCENE_MAX_LEVEL, lvl)
     ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
 
-    cat = category if category in (CATEGORY_TACTILE, CATEGORY_VERBAL, CATEGORY_BOTH) else CATEGORY_TACTILE
+    cat = (
+        category
+        if category in (CATEGORY_TACTILE, CATEGORY_VERBAL, CATEGORY_SCENE, CATEGORY_BOTH)
+        else CATEGORY_TACTILE
+    )
     clean_label = str(label or "").strip()
     spot = f"（{clean_label}）" if clean_label else ""
     cue = _collect_preset_cues(trait_ids=trait_ids, label=clean_label, key="scene_cue")
     cue_part = ad(f"；{cue}") if cue else ""
 
+    hcats = set(hit_categories or ())
     if cat == CATEGORY_TACTILE:
         lead = ad("他刚好碰到了你最敏感的位置") + spot
     elif cat == CATEGORY_VERBAL:
         lead = ad("他这句语气刚好戳中你心口最软的软肋") + spot
+    elif cat == CATEGORY_SCENE:
+        lead = ad("眼下这个让人心慌意乱的特殊情境恰好戳中你最隐秘的软肋") + spot
     else:
-        lead = (
-            ad("他一边触碰敏感处一边用戳心的语气贴近")
-            + spot
-            + ad("，双重叠加让你更难稳住")
-        )
+        if CATEGORY_SCENE in hcats and CATEGORY_TACTILE in hcats and CATEGORY_VERBAL in hcats:
+            lead = (
+                ad("他在这个让你最难招架的情境里一边触碰敏感处一边贴近低撩")
+                + spot
+                + ad("，双重叠加让你几乎彻底失守")
+            )
+        elif CATEGORY_SCENE in hcats and CATEGORY_TACTILE in hcats:
+            lead = (
+                ad("他在这个让你心慌发烫的情境里刚好碰到了你最敏感的位置")
+                + spot
+                + ad("，双重叠加让你更难稳住")
+            )
+        elif CATEGORY_SCENE in hcats and CATEGORY_VERBAL in hcats:
+            lead = (
+                ad("他在这个让你心慌发烫的情境里又用最戳心的语气贴近")
+                + spot
+                + ad("，双重叠加让你更难稳住")
+            )
+        else:
+            lead = (
+                ad("他一边触碰敏感处一边用戳心的语气贴近")
+                + spot
+                + ad("，双重叠加让你更难稳住")
+            )
 
     if lvl == 1:
         body = (
@@ -1524,6 +2420,58 @@ def build_scene_hint(
     return body
 
 
+def build_ambient_scene_hint(
+    active_scenes: list[dict[str, Any]],
+    *,
+    inline: bool = False,
+    adapt_fn: Callable[[str], str] | None = None,
+) -> str:
+    """跨轮场景氛围余韵提示（不叠动摇不刷欲；只适配静态文案与预置氛围句，绝不改写用户自定义标签）。"""
+    scenes = _normalize_active_scenes(active_scenes)
+    if not scenes:
+        return ""
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
+    labels = "、".join(sc["label"] for sc in scenes if sc.get("label"))
+    if not labels:
+        return ""
+    cues: list[str] = []
+    for sc in scenes:
+        pid = sc.get("preset_id") or (sc["id"] if not sc.get("custom") else "")
+        meta = PRESET_BY_ID.get(pid) if pid else None
+        if isinstance(meta, Mapping):
+            ac = str(meta.get("ambient_cue") or "").strip()
+            if ac and ac not in cues:
+                cues.append(ac)
+    cue_txt = ad("；".join(cues[:2])) if cues else ""
+    if inline:
+        if cue_txt:
+            return (
+                ad("同时你们此刻仍在【")
+                + labels
+                + ad("】的情境里，")
+                + cue_txt
+                + ad("，让这一下触动比平时更难稳住。")
+            )
+        return (
+            ad("同时你们此刻仍在【")
+            + labels
+            + ad("】的情境里，这份特殊氛围让这一下触动比平时更难稳住。")
+        )
+    if cue_txt:
+        return (
+            ad("场景余韵：眼下你们仍在【")
+            + labels
+            + ad("】的情境里，")
+            + cue_txt
+            + ad("；顺着当下互动自然带出这份紧绷与羞意即可，不必刻意反复重提地点。")
+        )
+    return (
+        ad("场景余韵：眼下你们仍在【")
+        + labels
+        + ad("】的情境里，这份特殊氛围仍压在心口让你比平时更敏感；顺着当下互动自然衔接即可，不必刻意反复重提地点。")
+    )
+
+
 def build_payload(
     tstate: dict[str, Any],
     *,
@@ -1539,19 +2487,26 @@ def build_payload(
             "total_count": 0,
             "scene_level": 0,
             "softened": False,
+            "active_scenes": [],
         }
 
     items: list[dict[str, Any]] = []
+    discovered_ids: set[str] = set()
     for tr in tstate.get("traits") or ():
         if not isinstance(tr, Mapping):
             continue
-        cat = (
-            CATEGORY_TACTILE
-            if tr.get("category") == CATEGORY_TACTILE
-            else CATEGORY_VERBAL
-        )
+        raw_cat = str(tr.get("category") or "")
+        if raw_cat == CATEGORY_TACTILE:
+            cat = CATEGORY_TACTILE
+        elif raw_cat == CATEGORY_SCENE:
+            cat = CATEGORY_SCENE
+        else:
+            cat = CATEGORY_VERBAL
         discovered = bool(tr.get("discovered", False))
         custom = bool(tr.get("custom", False))
+        tid = str(tr.get("id") or "")
+        if discovered and tid:
+            discovered_ids.add(tid)
         try:
             hits = max(0, int(tr.get("hits", 0) or 0))
         except (TypeError, ValueError):
@@ -1573,6 +2528,12 @@ def build_payload(
     except (TypeError, ValueError):
         scene_level = 0
 
+    # 安全硬约束：仅暴露已摸清场景的活跃标签
+    active_scene_labels: list[str] = []
+    for sc in _normalize_active_scenes(tstate.get("active_scenes")):
+        if sc["id"] in discovered_ids and sc["label"] not in active_scene_labels:
+            active_scene_labels.append(sc["label"])
+
     return {
         "enabled": True,
         "items": items,
@@ -1580,6 +2541,7 @@ def build_payload(
         "total_count": len(items),
         "scene_level": scene_level,
         "softened": bool(tstate.get("softened_unsat", False)) if scene_level >= 2 else False,
+        "active_scenes": active_scene_labels,
     }
 
 
@@ -1603,12 +2565,15 @@ def format_status_lines(
 
     if tstate.get("custom_spec"):
         source = "当前人格自定义"
+    elif tstate.get("mixed_custom"):
+        source = "当前人格混合自定义"
     elif tstate.get("config_spec_applied"):
         source = "全局自定义"
     else:
         source = "自动抽定"
 
     discovered_items = [x for x in traits if x.get("discovered")]
+    discovered_ids = {str(x.get("id") or "") for x in discovered_items if str(x.get("id") or "")}
     undiscovered_cnt = len(traits) - len(discovered_items)
 
     lines: list[str] = [
@@ -1629,6 +2594,14 @@ def format_status_lines(
 
     if undiscovered_cnt > 0:
         lines.append(f"  · 尚有 {undiscovered_cnt} 处未摸清")
+
+    active_labels = [
+        sc["label"]
+        for sc in _normalize_active_scenes(tstate.get("active_scenes"))
+        if sc["id"] in discovered_ids
+    ]
+    if active_labels:
+        lines.append(f"  · 当前情景氛围：{'、'.join(active_labels)}")
 
     try:
         scene_level = max(0, min(SCENE_MAX_LEVEL, int(tstate.get("scene_level", 0) or 0)))

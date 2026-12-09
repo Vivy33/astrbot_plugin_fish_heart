@@ -12,6 +12,7 @@
   const API_STATE = "state";
   const API_TICK = "tick";
   const API_WALLPAPER = "wallpaper";
+  const API_IDENTITY = "identity";
   const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
   const WP_MAX_BYTES = 4 * 1024 * 1024;
   const WP_MAX_EDGE = 1920;
@@ -41,6 +42,13 @@
   let SELECTED_PERSONA_ID = readSavedPersonaId();
   let CURRENT_PERSONA = null;
   let LOAD_SEQ = 0;
+
+  const FX = window.FishHeartFX || null;
+  const AUTO_REFRESH_MS = 18000;
+  let LAST_LOAD_TS = 0;
+  let AUTO_REFRESH_TIMER = 0;
+  let LAST_RENDERED_PERSONA_KEY = "";
+  let LAST_RENDER_DATA = null;
 
   function formatPersonaOption(item) {
     const name = String((item && (item.name || item.id)) || "默认人格");
@@ -180,6 +188,13 @@
     owner_symbol: "♂",
     fish_call: "",
     owner_call: "",
+    fish_gender_source: "global",
+    owner_gender_source: "global",
+    fish_gender_override: "",
+    owner_gender_override: "",
+    fish_gender_default: "female",
+    owner_gender_default: "male",
+    has_gender_override: false,
   };
   let HAS_IDENTITY = false;
 
@@ -199,6 +214,13 @@
         owner_symbol: String(id.owner_symbol || "♂"),
         fish_call: String(id.fish_call || "").trim(),
         owner_call: String(id.owner_call || "").trim(),
+        fish_gender_source: String(id.fish_gender_source || "global"),
+        owner_gender_source: String(id.owner_gender_source || "global"),
+        fish_gender_override: String(id.fish_gender_override || ""),
+        owner_gender_override: String(id.owner_gender_override || ""),
+        fish_gender_default: String(id.fish_gender_default || id.fish_gender || "female"),
+        owner_gender_default: String(id.owner_gender_default || id.owner_gender || "male"),
+        has_gender_override: Boolean(id.has_gender_override || id.fish_gender_override || id.owner_gender_override),
       };
     }
     const root = document.documentElement;
@@ -282,7 +304,11 @@
     return Math.min(1, clamp100(drives[k]) / max);
   }
 
-  function drawRadar(drives) {
+  function drawRadar(drives, d, isPersonaSwitch) {
+    if (FX && typeof FX.updateRadar === "function") {
+      FX.updateRadar(drives, d || LAST_RENDER_DATA || {}, !!isPersonaSwitch);
+      return;
+    }
     const root = $("radar");
     root.replaceChildren();
 
@@ -352,17 +378,59 @@
 
   /* ---------------- 卡片渲染 ---------------- */
 
-  function renderVitals(d) {
-    const rings = [
-      { k: "attachment", cn: "依恋" },
-      { k: "intimacy", cn: "亲密" },
-      { k: "__exp", cn: "期待" },
-      { k: "__blame", cn: "责怪" },
-      { k: "__doubt", cn: "怀疑" },
-    ];
+  const VITAL_RING_DEFS = [
+    { k: "attachment", cn: "依恋" },
+    { k: "intimacy", cn: "亲密" },
+    { k: "__exp", cn: "期待" },
+    { k: "__blame", cn: "责怪" },
+    { k: "__doubt", cn: "怀疑" },
+  ];
+
+  const VITAL_METER_DEFS = [
+    { k: "stress", cn: "压力" },
+    { k: "joy", cn: "喜悦" },
+    { k: "social", cn: "社交" },
+    { k: "fatigue", cn: "疲惫" },
+    { k: "curiosity", cn: "好奇" },
+    { k: "reflection", cn: "反刍" },
+    { k: "duty", cn: "责任" },
+  ];
+
+  const VITAL_NEG_KEYS = new Set(["stress", "fatigue", "__blame", "__doubt"]);
+
+  function collectNumericSnapshot(d) {
+    const snap = {};
+    VITAL_RING_DEFS.forEach(({ k }) => {
+      const val = k === "__exp" ? d.expectation
+        : k === "__blame" ? d.blame
+          : k === "__doubt" ? (d.doubt || 0)
+            : (d.drives || {})[k];
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      snap[k] = normInt(val, dm);
+    });
+    VITAL_METER_DEFS.forEach(({ k }) => {
+      const v = clamp100((d.drives || {})[k]);
+      const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
+      snap[k] = normInt(v, dm);
+    });
+    if (d.desire_awakened && Number.isFinite(Number(d.desire))) {
+      snap.__desire = normInt(clamp100(d.desire), 100);
+    }
+    return snap;
+  }
+
+  function renderVitals(d, diffInfo) {
+    const fxLevel = FX ? FX.getLevel() : "off";
+    const diff = diffInfo || { samePersona: false, prevValues: {}, deltas: {} };
     const box = $("rings");
-    box.replaceChildren();
-    rings.forEach(({ k, cn }) => {
+    const existingRings = {};
+    box.querySelectorAll(".ring[data-dim]").forEach((el) => {
+      existingRings[el.dataset.dim] = el;
+    });
+    const rebuildRings = Object.keys(existingRings).length !== VITAL_RING_DEFS.length;
+    if (rebuildRings) box.replaceChildren();
+
+    VITAL_RING_DEFS.forEach(({ k, cn }) => {
       const val =
         k === "__exp" ? d.expectation
           : k === "__blame" ? d.blame
@@ -373,57 +441,148 @@
       const shown = normInt(val, dm);
       // 里程碑刻度线：依恋/亲密在「黏人」门槛处标一道；怀疑在 25 轻度线处标一道
       const tickVal = Number((d.display_tick && d.display_tick[k]) || (k === "__doubt" ? 25 : 0));
-      const wrap = document.createElement("div");
-      wrap.className = "ring";
+
+      let wrap = rebuildRings ? null : existingRings[k];
+      let dial;
+      let b;
+      let tick;
+      if (!wrap) {
+        wrap = document.createElement("div");
+        wrap.className = "ring";
+        wrap.dataset.dim = k;
+        dial = document.createElement("div");
+        dial.className = "dial";
+        tick = document.createElement("i");
+        tick.className = "tick";
+        tick.hidden = true;
+        dial.appendChild(tick);
+        b = document.createElement("b");
+        b.textContent = shown;
+        dial.appendChild(b);
+        const cap = document.createElement("div");
+        cap.className = "cap";
+        cap.textContent = cn;
+        wrap.append(dial, cap);
+        box.appendChild(wrap);
+      } else {
+        dial = wrap.querySelector(".dial");
+        b = dial.querySelector("b");
+        tick = dial.querySelector(".tick");
+      }
+
       wrap.title = k === "__doubt"
         ? `怀疑：${shown}/100｜刻度线 = 25（轻度怀疑门槛，55 起较重暂收隐藏欲）`
         : (dm === 100
           ? `${cn}：${shown}`
           : `${cn}：真实 ${clamp100(val).toFixed(1)}（按 ${dm} 归一成 ${shown}）`
             + (tickVal > 0 ? `｜刻度线 = ${tickVal}（黏人门槛）` : ""));
-      const dial = document.createElement("div");
-      dial.className = "dial";
-      if (tickVal > 0) {
-        const tick = document.createElement("i");
-        tick.className = "tick";
-        dial.appendChild(tick);
-        const tpct = Math.min(100, (tickVal / dm) * 100);
-        requestAnimationFrame(() => tick.style.setProperty("--t", tpct));
+
+      if (tick) {
+        if (tickVal > 0) {
+          tick.hidden = false;
+          const tpct = Math.min(100, (tickVal / dm) * 100);
+          tick.style.setProperty("--t", tpct);
+        } else {
+          tick.hidden = true;
+        }
       }
-      const b = document.createElement("b");
-      // 归一化：依恋/亲密按 display_max 映射到 0-100 显示（向下取整，避免 79.7 显示 100）
-      b.textContent = shown;
-      dial.appendChild(b);
-      const cap = document.createElement("div");
-      cap.className = "cap";
-      cap.textContent = cn;
-      wrap.append(dial, cap);
-      box.appendChild(wrap);
+
+      // 语义阈值变色与微颤/脉动标记
+      const tone = FX ? FX.semanticTone(k, shown, clamp100(val), d) : null;
+      if (tone && tone.color) {
+        wrap.dataset.tone = tone.tone;
+        wrap.dataset.tremor = tone.tremor ? "true" : "false";
+        wrap.dataset.pulse = tone.pulse ? "true" : "false";
+        wrap.style.setProperty("--ring-color", tone.color);
+        wrap.style.setProperty("--ring-soft", tone.soft || "transparent");
+      } else {
+        wrap.removeAttribute("data-tone");
+        wrap.removeAttribute("data-tremor");
+        wrap.removeAttribute("data-pulse");
+        wrap.style.removeProperty("--ring-color");
+        wrap.style.removeProperty("--ring-soft");
+      }
+
+      // 归一化数字滚动与 ±Δ 瞬时浮标（依恋/亲密向下取整，避免 79.7 显示 100）
+      const prevShown = diff.samePersona ? diff.prevValues[k] : Number(b.textContent);
+      if (FX) FX.animateNumber(b, prevShown, shown, fxLevel);
+      else b.textContent = shown;
+
+      const delta = diff.samePersona ? (diff.deltas[k] || 0) : 0;
+      if (delta && FX) {
+        const isNeg = VITAL_NEG_KEYS.has(k);
+        FX.spawnDeltaPop(wrap, delta, isNeg, fxLevel);
+        FX.flashElement(dial, isNeg ? delta > 0 : delta < 0, fxLevel);
+      }
+
       requestAnimationFrame(() => dial.style.setProperty("--p", pct));
     });
 
-    const meters = [
-      { k: "stress", cn: "压力" },
-      { k: "joy", cn: "喜悦" },
-      { k: "social", cn: "社交" },
-      { k: "fatigue", cn: "疲惫" },
-      { k: "curiosity", cn: "好奇" },
-      { k: "reflection", cn: "反刍" },
-      { k: "duty", cn: "责任" },
-    ];
     const mbox = $("meters");
-    mbox.replaceChildren();
-    meters.forEach(({ k, cn }) => {
+    const existingMeters = {};
+    mbox.querySelectorAll(".meter[data-dim]").forEach((el) => {
+      existingMeters[el.dataset.dim] = el;
+    });
+    const rebuildMeters = Object.keys(existingMeters).length !== VITAL_METER_DEFS.length;
+    if (rebuildMeters) mbox.replaceChildren();
+
+    VITAL_METER_DEFS.forEach(({ k, cn }) => {
       const v = clamp100(d.drives[k]);
       const dm = k in (d.display_max || {}) ? Number(d.display_max[k]) : 100;
       const pct = Math.min(100, (v / dm) * 100);
       const shown = normInt(v, dm);
-      const row = document.createElement("div");
-      row.className = "meter";
-      row.innerHTML = `<span class="name">${cn}</span><span class="bar"><i></i></span><span class="val">${shown}</span>`;
+
+      let row = rebuildMeters ? null : existingMeters[k];
+      let barFill;
+      let valEl;
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "meter";
+        row.dataset.dim = k;
+        const nameEl = document.createElement("span");
+        nameEl.className = "name";
+        nameEl.textContent = cn;
+        const barEl = document.createElement("span");
+        barEl.className = "bar";
+        barFill = document.createElement("i");
+        barEl.appendChild(barFill);
+        valEl = document.createElement("span");
+        valEl.className = "val";
+        valEl.textContent = shown;
+        row.append(nameEl, barEl, valEl);
+        mbox.appendChild(row);
+      } else {
+        barFill = row.querySelector(".bar i");
+        valEl = row.querySelector(".val");
+      }
+
       row.title = dm === 100 ? `${cn}：${shown}` : `${cn}：真实 ${v.toFixed(1)}（按 ${dm} 归一成 ${shown}）`;
-      mbox.appendChild(row);
-      requestAnimationFrame(() => { row.querySelector("i").style.width = `${pct}%`; });
+
+      const tone = FX ? FX.semanticTone(k, shown, v, d) : null;
+      if (tone && tone.color) {
+        row.dataset.tone = tone.tone;
+        row.dataset.tremor = tone.tremor ? "true" : "false";
+        row.style.setProperty("--meter-color", tone.color);
+        row.style.setProperty("--meter-soft", tone.soft || "transparent");
+      } else {
+        row.removeAttribute("data-tone");
+        row.removeAttribute("data-tremor");
+        row.style.removeProperty("--meter-color");
+        row.style.removeProperty("--meter-soft");
+      }
+
+      const prevShown = diff.samePersona ? diff.prevValues[k] : Number(valEl.textContent);
+      if (FX) FX.animateNumber(valEl, prevShown, shown, fxLevel);
+      else valEl.textContent = shown;
+
+      const delta = diff.samePersona ? (diff.deltas[k] || 0) : 0;
+      if (delta && FX) {
+        const isNeg = VITAL_NEG_KEYS.has(k);
+        FX.spawnDeltaPop(row, delta, isNeg, fxLevel);
+        FX.flashElement(barFill, isNeg ? delta > 0 : delta < 0, fxLevel);
+      }
+
+      requestAnimationFrame(() => { barFill.style.width = `${pct}%`; });
     });
   }
 
@@ -722,6 +881,7 @@
   const TRAIT_CAT_CN = {
     tactile: "触碰",
     verbal: "语气",
+    scene: "场景",
   };
 
   function renderDesireTraits(d) {
@@ -768,6 +928,17 @@
       meta.appendChild(soft);
     }
 
+    const activeScenes = Array.isArray(traits.active_scenes)
+      ? traits.active_scenes.filter((s) => typeof s === "string" && s.trim())
+      : [];
+    if (activeScenes.length > 0) {
+      const scBadge = document.createElement("span");
+      scBadge.className = "desire-trait-badge active-scene";
+      scBadge.textContent = `情境·${activeScenes.join(" / ")}`;
+      scBadge.title = "本场亲密情景中正在持续生效的场景氛围（离场或静默 15 分钟自动消退）";
+      meta.appendChild(scBadge);
+    }
+
     items.forEach((item) => {
       if (!item || typeof item !== "object") return;
       const discovered = !!item.discovered;
@@ -779,7 +950,7 @@
 
       const chip = document.createElement("span");
       chip.className = `desire-trait-chip ${discovered ? "discovered" : "hidden-trait"}`;
-      if (catKey === "tactile" || catKey === "verbal") {
+      if (catKey === "tactile" || catKey === "verbal" || catKey === "scene") {
         chip.dataset.category = catKey;
       }
 
@@ -821,17 +992,126 @@
     });
   }
 
-  function renderDesire(d) {
+  function renderDesireClimax(d) {
+    const box = $("desireClimax");
+    if (!box) return;
+    box.replaceChildren();
+    const cx = d && d.desire_climax;
+    const show = !!(d && d.desire_awakened && cx && cx.enabled && cx.active);
+    box.hidden = !show;
+    if (!show) return;
+
+    const phase = String(cx.phase || "");
+    const phaseCn = String(cx.phase_cn || "");
+    const cnt = Math.max(0, Math.floor(Number(cx.climax_count) || 0));
+    const isInstant = !!(cx.instant_mode || (cx.pace === "instant" && cx.active));
+    const safePhase = (
+      phase === "warming" || phase === "edge" || phase === "afterglow" || phase === "owner_first"
+    )
+      ? phase
+      : "";
+
+    if (isInstant) {
+      const iEl = document.createElement("span");
+      iEl.className = "desire-climax-badge mode-instant";
+      iEl.textContent = String(cx.pace_cn || "一触即潮");
+      iEl.title = `极度淫乱・一触即潮：高亲密状态下任意轻触即可让${P()}直达高潮（无限连潮免受体力限制）`;
+      box.appendChild(iEl);
+    }
+
+    if (safePhase && phaseCn) {
+      const pEl = document.createElement("span");
+      pEl.className = `desire-climax-badge phase-${safePhase}`;
+      pEl.textContent = phaseCn;
+      pEl.title = safePhase === "owner_first"
+        ? `你先缴械了，${P()}这边还没到、仍悬在半空还想要`
+        : `当前高亲密情景阶段（节奏：${String(cx.pace_cn || "适中")}）`;
+      box.appendChild(pEl);
+    }
+
+    if (cnt > 0) {
+      const cEl = document.createElement("span");
+      cEl.className = "desire-climax-badge count";
+      cEl.textContent = `本场高潮 ${cnt} 次`;
+      cEl.title = `本场高亲密情景中${P()}到达高潮的次数（情景收尾后自动清零）`;
+      box.appendChild(cEl);
+    }
+
+    const finKey = String(cx.first_finisher || "");
+    const finCn = String(cx.first_finisher_cn || "");
+    if ((finKey === "fish" || finKey === "owner" || finKey === "together") && finCn) {
+      const fEl = document.createElement("span");
+      fEl.className = `desire-climax-badge finisher fin-${finKey}`;
+      fEl.textContent = finCn;
+      fEl.title = finKey === "fish"
+        ? `本场由${P()}先到达高潮`
+        : (finKey === "owner" ? `本场由你先缴械` : "本场两人同步到达高潮");
+      box.appendChild(fEl);
+    }
+
+    if (cx.rematch_active) {
+      const rEl = document.createElement("span");
+      rEl.className = "desire-climax-badge rematch";
+      rEl.textContent = "不服再战中";
+      rEl.title = `${P()}先到了却还不太甘心，隐约想再来一轮（体力偏低或达上限后会自动缓下来）`;
+      box.appendChild(rEl);
+    }
+
+    if (!isInstant && cx.stamina_pct != null && Number.isFinite(Number(cx.stamina_pct)) && cx.stamina_cn) {
+      const stPct = Math.max(0, Math.min(100, Math.round(Number(cx.stamina_pct))));
+      const rawTier = String(cx.stamina_tier || "high");
+      const stTier = (rawTier === "high" || rawTier === "mid" || rawTier === "low" || rawTier === "critical" || rawTier === "empty")
+        ? rawTier
+        : "high";
+      const stWrap = document.createElement("span");
+      stWrap.className = `desire-stamina tier-${stTier}`;
+      stWrap.title = `场内临时体力：${cx.stamina_cn}（${stPct}%）；轻抚或缓一缓会慢慢恢复，耗空后仍可继续但不再触发不服再战`;
+      const stLbl = document.createElement("span");
+      stLbl.className = "desire-stamina-lbl";
+      stLbl.textContent = "体力";
+      const stTrack = document.createElement("span");
+      stTrack.className = "desire-stamina-bar";
+      const stFill = document.createElement("i");
+      stFill.style.width = `${stPct}%`;
+      stTrack.appendChild(stFill);
+      const stTxt = document.createElement("span");
+      stTxt.className = "desire-stamina-txt";
+      stTxt.textContent = String(cx.stamina_cn);
+      stWrap.append(stLbl, stTrack, stTxt);
+      box.appendChild(stWrap);
+    }
+
+    if (!box.childElementCount) {
+      box.hidden = true;
+    }
+  }
+
+  function renderDesire(d, diffInfo) {
     const card = $("desireCard");
     const on = !!d.desire_awakened && Number.isFinite(Number(d.desire));
     card.hidden = !on;
     if (!on) {
+      renderDesireClimax(null);
       renderDesireTraits(null);
       return;
     }
 
     const value = clamp100(d.desire);
-    $("desireValue").textContent = normInt(value, 100);
+    const shown = normInt(value, 100);
+    const valEl = $("desireValue");
+    const fxLevel = FX ? FX.getLevel() : "off";
+    const diff = diffInfo || { samePersona: false, prevValues: {}, deltas: {} };
+    const prevDesire = diff.samePersona ? diff.prevValues.__desire : Number(valEl.textContent);
+    if (FX) FX.animateNumber(valEl, prevDesire, shown, fxLevel);
+    else valEl.textContent = shown;
+
+    const dDelta = diff.samePersona ? (diff.deltas.__desire || 0) : 0;
+    if (dDelta && FX) {
+      const scoreWrap = valEl.parentElement;
+      FX.spawnDeltaPop(scoreWrap, dDelta, false, fxLevel);
+      FX.flashElement(valEl, dDelta < 0, fxLevel);
+    }
+
     $("desireStage").textContent = d.desire_stage || "";
     $("desireFill").style.width = `${value}%`;
     const status = [];
@@ -855,6 +1135,7 @@
     if (d.desire_satiated) status.push("饱和中 · 收益减半");
     $("desireStatus").textContent = status.join(" · ");
     $("desireHint").textContent = "已解锁";
+    renderDesireClimax(d);
     renderDesireTraits(d);
 
     const ul = $("desireLog");
@@ -1116,20 +1397,76 @@
     return parts.join(" · ");
   }
 
-  /** 九维图例：把九个轴的名字和当前值列出来，避免"责任/责怪"这种误会 */
+  /** 九维图例：把九个轴的名字和当前值列出来，避免"责任/责怪"这种误会；支持与雷达悬停双向联动 */
+  function syncLegendHover(dimKey) {
+    const box = $("radarLegend");
+    if (!box) return;
+    box.querySelectorAll("span[data-dim]").forEach((el) => {
+      el.classList.toggle("active", !!dimKey && el.dataset.dim === dimKey);
+    });
+  }
+
   function renderRadarLegend(d) {
     const box = $("radarLegend");
-    box.replaceChildren();
+    const existing = {};
+    box.querySelectorAll("span[data-dim]").forEach((el) => {
+      existing[el.dataset.dim] = el;
+    });
+    const rebuild = Object.keys(existing).length !== DRIVE_ORDER.length;
+    if (rebuild) box.replaceChildren();
+
     DRIVE_ORDER.forEach((k) => {
       const v = Number((d.drives || {})[k]) || 0;
       const dm = Number((d.display_max || {})[k]) || 100;
       const pct = normInt(v, dm);
-      const s = document.createElement("span");
-      s.innerHTML = `<i></i><em></em> <b>${pct}</b>`;
-      s.querySelector("em").textContent =
-        (d.drives_cn && d.drives_cn[k]) || k;
-      box.appendChild(s);
+      let s = rebuild ? null : existing[k];
+      let nameEl;
+      let numEl;
+      if (!s) {
+        s = document.createElement("span");
+        s.dataset.dim = k;
+        const dot = document.createElement("i");
+        nameEl = document.createElement("em");
+        numEl = document.createElement("b");
+        s.append(dot, nameEl, document.createTextNode(" "), numEl);
+        s.addEventListener("pointerenter", (e) => {
+          if (e.pointerType !== "mouse") return;
+          syncLegendHover(k);
+          if (FX && FX.radar) FX.radar.setHoverByKey(k);
+        });
+        s.addEventListener("pointerleave", (e) => {
+          if (e.pointerType !== "mouse") return;
+          syncLegendHover("");
+          if (FX && FX.radar) FX.radar.setHoverByKey("");
+        });
+        s.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (FX && FX.radar && typeof FX.radar.toggleHoverByKey === "function") {
+            FX.radar.toggleHoverByKey(k);
+          }
+        });
+        box.appendChild(s);
+      } else {
+        nameEl = s.querySelector("em");
+        numEl = s.querySelector("b");
+      }
+
+      if (nameEl) nameEl.textContent = (d.drives_cn && d.drives_cn[k]) || k;
+      if (numEl) numEl.textContent = pct;
+
+      const tone = FX ? FX.semanticTone(k, pct, clamp100(v), d) : null;
+      if (tone && tone.color) {
+        s.dataset.tone = tone.tone;
+        s.style.setProperty("--dim-color", tone.color);
+      } else {
+        s.removeAttribute("data-tone");
+        s.style.removeProperty("--dim-color");
+      }
     });
+
+    if (FX && FX.radar && typeof FX.radar.getHoveredKey === "function") {
+      syncLegendHover(FX.radar.getHoveredKey());
+    }
   }
 
   function hexToSoft(hex) {
@@ -1170,8 +1507,9 @@
       : `鱼主（${id.owner_label || "男"}·${ownerPro}）`;
     pills.push({
       text: `${fishPill} · ${ownerPill}`,
-      cls: "special-pill identity",
-      title: `称呼与性别设定：${fishTip}／${ownerTip}，可在插件配置页修改`,
+      cls: "special-pill identity editable",
+      title: `称呼与性别设定：${fishTip}／${ownerTip}（点击可快捷修改性别）`,
+      interactive: "identity",
     });
     if (vibe && vibe.enabled && vibe.label) {
       const note = vibe.note ? `${vibe.note} · ` : "";
@@ -1225,6 +1563,18 @@
       return;
     }
     pills.forEach((p) => {
+      if (p.interactive === "identity") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = p.cls || "special-pill identity editable";
+        btn.textContent = p.text;
+        btn.setAttribute("aria-haspopup", "dialog");
+        btn.setAttribute("aria-controls", "idModal");
+        if (p.title) btn.title = p.title;
+        btn.addEventListener("click", openIdentityEditor);
+        box.appendChild(btn);
+        return;
+      }
       const span = document.createElement("span");
       span.className = p.cls || "special-pill";
       span.textContent = p.text;
@@ -1303,11 +1653,21 @@
     }
     $("tendency").hidden = !hint && !blameText && !doubtText;
 
+    const personaKey = MULTI_PERSONA
+      ? String((d.persona && d.persona.id) || SELECTED_PERSONA_ID || "")
+      : "__single__";
+    const isPersonaSwitch = LAST_RENDERED_PERSONA_KEY !== "" && LAST_RENDERED_PERSONA_KEY !== personaKey;
+    LAST_RENDERED_PERSONA_KEY = personaKey;
+    LAST_RENDER_DATA = d;
+    const diffInfo = FX
+      ? FX.diffSnapshot(personaKey, collectNumericSnapshot(d))
+      : { samePersona: false, prevValues: {}, deltas: {} };
+
     const drives = { ...d.drives, _cn: d.drives_cn || {}, _max: d.display_max || {} };
-    guard("雷达", () => drawRadar(drives));
+    guard("雷达", () => drawRadar(drives, d, isPersonaSwitch));
     guard("图例", () => renderRadarLegend(d));
-    guard("此刻", () => renderVitals(d));
-    guard("隐藏的欲", () => renderDesire(d));
+    guard("此刻", () => renderVitals(d, diffInfo));
+    guard("隐藏的欲", () => renderDesire(d, diffInfo));
     guard("念头", () => {
       renderThoughts(d.thoughts || [], d.recent_rewards || [],
         d.settle_cooldown_left, d.last_let_go);
@@ -1330,6 +1690,10 @@
 
     $("grid").hidden = false;
     $("errorCard").hidden = true;
+    LAST_LOAD_TS = Date.now();
+    guard("氛围动效", () => {
+      if (FX) FX.applyHeartAndAtmosphere(d);
+    });
   }
 
   function fail(msg) {
@@ -1442,6 +1806,7 @@
   async function tick() {
     const btn = $("btnTick");
     btn.disabled = true;
+    if (FX) FX.triggerHeartPulse();
     try {
       if (!VIEW) VIEW = await waitForBridge();
       if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持调用");
@@ -1979,6 +2344,8 @@
       closeWallpaperEditor(true);
       return;
     }
+    if (ID_EDITOR.saving) return;
+    if (ID_EDITOR.open) closeIdentityEditor(true);
     WP_EDITOR.open = true;
     modal.hidden = false;
     backdrop.hidden = false;
@@ -2165,6 +2532,242 @@
     }
   }
 
+  /* ---------------- 性别设定弹窗（按人格 / 单心） ---------------- */
+
+  const ID_EDITOR = {
+    open: false,
+    saving: false,
+    fishGender: "female",
+    ownerGender: "male",
+    origFishGender: "female",
+    origOwnerGender: "male",
+    targetMulti: false,
+    targetPid: "",
+    targetLabel: "",
+  };
+
+  const GENDER_SRC_CN = {
+    persona_config: "按人格设置",
+    wildcard: "通用兜底",
+    global: "全局默认",
+    override: "按人格设置",
+  };
+
+  function unwrapIdentityData(res) {
+    if (res && res.data && typeof res.data === "object") return res.data;
+    if (res && typeof res === "object" && "identity" in res) return res;
+    return {};
+  }
+
+  async function requestIdentityApi(body) {
+    if (!VIEW) VIEW = await waitForBridge();
+    if (!VIEW) throw new Error("当前环境不支持性别设定接口");
+    const isRead = !body || !body.action || body.action === "get";
+    if (typeof VIEW.apiPost === "function") {
+      try {
+        const res = await VIEW.apiPost(API_IDENTITY, body || {});
+        if (!res || res.ok !== false) return res;
+        const errMsg = String(res.error || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          return res;
+        }
+      } catch (e) {
+        const errMsg = String((e && e.message) || e || "");
+        if (!isRead || !/method not allowed|405|未找到该路由|not found/i.test(errMsg)) {
+          throw e;
+        }
+      }
+    }
+    if (isRead && typeof VIEW.apiGet === "function") {
+      const pid = body && body.persona_id ? `?persona_id=${encodeURIComponent(body.persona_id)}` : "";
+      return await VIEW.apiGet(`${API_IDENTITY}${pid}`);
+    }
+    throw new Error("当前页面桥接对象不支持性别设定接口");
+  }
+
+  function updateIdentityEditorUI() {
+    const titleEl = $("idTitle");
+    const subEl = $("idSub");
+    const fishSrcEl = $("idFishSrc");
+    const ownerSrcEl = $("idOwnerSrc");
+    const resetEl = $("idReset");
+    const saveEl = $("idSave");
+    const cancelEl = $("idCancel");
+    const closeEl = $("idClose");
+    const isMulti = ID_EDITOR.open ? ID_EDITOR.targetMulti : !!MULTI_PERSONA;
+    const pLabel = (ID_EDITOR.open && ID_EDITOR.targetLabel) ? ID_EDITOR.targetLabel : activePersonaLabel();
+    if (titleEl) {
+      titleEl.textContent = isMulti ? `性别设定 · ${pLabel}` : "性别设定";
+    }
+    if (subEl) {
+      subEl.textContent = isMulti
+        ? `仅作用于当前查看的人格「${pLabel}」，保存后同步至配置页「按人格分别设置性别」（优先于上方默认性别）。`
+        : "单心模式：修改后同步至配置页「鱼的默认性别 / 鱼主的默认性别」，随时可点「恢复默认」还原为女/男。";
+    }
+    if (fishSrcEl) {
+      const src = IDENTITY.fish_gender_source || "global";
+      fishSrcEl.textContent = !isMulti
+        ? (src === "global" ? "配置页" : "配置页兜底")
+        : (GENDER_SRC_CN[src] || "全局默认");
+      fishSrcEl.dataset.src = (!isMulti && src === "persona_config") ? "wildcard" : src;
+    }
+    if (ownerSrcEl) {
+      const src = IDENTITY.owner_gender_source || "global";
+      ownerSrcEl.textContent = !isMulti
+        ? (src === "global" ? "配置页" : "配置页兜底")
+        : (GENDER_SRC_CN[src] || "全局默认");
+      ownerSrcEl.dataset.src = (!isMulti && src === "persona_config") ? "wildcard" : src;
+    }
+    document.querySelectorAll("#idModal .id-opt-btn").forEach((btn) => {
+      const role = btn.dataset.role;
+      const val = btn.dataset.val;
+      const cur = role === "fish" ? ID_EDITOR.fishGender : ID_EDITOR.ownerGender;
+      const on = val === cur;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+      btn.disabled = ID_EDITOR.saving;
+    });
+    if (resetEl) {
+      resetEl.disabled = ID_EDITOR.saving || !IDENTITY.has_gender_override;
+    }
+    if (saveEl) {
+      saveEl.disabled = ID_EDITOR.saving;
+      saveEl.textContent = ID_EDITOR.saving ? "保存中…" : "保存设定";
+    }
+    if (cancelEl) cancelEl.disabled = ID_EDITOR.saving;
+    if (closeEl) closeEl.disabled = ID_EDITOR.saving;
+  }
+
+  function openIdentityEditor() {
+    if (ID_EDITOR.saving || WP_EDITOR.saving) return;
+    const pickerWrap = $("personaSelectWrap");
+    if (pickerWrap && pickerWrap.getAttribute("aria-busy") === "true") return;
+    if (WP_EDITOR.open) closeWallpaperEditor(true);
+    ID_EDITOR.open = true;
+    ID_EDITOR.fishGender = IDENTITY.fish_gender || "female";
+    ID_EDITOR.ownerGender = IDENTITY.owner_gender || "male";
+    ID_EDITOR.origFishGender = ID_EDITOR.fishGender;
+    ID_EDITOR.origOwnerGender = ID_EDITOR.ownerGender;
+    ID_EDITOR.targetMulti = !!MULTI_PERSONA;
+    ID_EDITOR.targetPid = activePersonaIdForApi();
+    ID_EDITOR.targetLabel = activePersonaLabel();
+    updateIdentityEditorUI();
+    const bd = $("idBackdrop");
+    const md = $("idModal");
+    if (bd) bd.hidden = false;
+    if (md) md.hidden = false;
+  }
+
+  function closeIdentityEditor(force = false) {
+    if (ID_EDITOR.saving && !force) return;
+    ID_EDITOR.open = false;
+    const bd = $("idBackdrop");
+    const md = $("idModal");
+    if (bd) bd.hidden = true;
+    if (md) md.hidden = true;
+  }
+
+  async function saveIdentity() {
+    if (ID_EDITOR.saving) return;
+    const fishChanged = ID_EDITOR.fishGender !== ID_EDITOR.origFishGender;
+    const ownerChanged = ID_EDITOR.ownerGender !== ID_EDITOR.origOwnerGender;
+    if (!fishChanged && !ownerChanged) {
+      closeIdentityEditor(true);
+      return;
+    }
+    ID_EDITOR.saving = true;
+    updateIdentityEditorUI();
+    const reqMulti = ID_EDITOR.targetMulti;
+    const reqPid = ID_EDITOR.targetPid;
+    const reqLabel = ID_EDITOR.targetLabel || activePersonaLabel();
+    try {
+      const body = { action: "set", persona_id: reqPid };
+      if (fishChanged) body.fish_gender = ID_EDITOR.fishGender;
+      if (ownerChanged) body.owner_gender = ID_EDITOR.ownerGender;
+      const res = await requestIdentityApi(body);
+      if (res && res.ok === false) {
+        throw new Error(res.error || "保存性别设定失败");
+      }
+      const data = unwrapIdentityData(res);
+      if (!data.identity || typeof data.identity !== "object") {
+        throw new Error("服务端未返回性别设定结果（请确认插件已更新并重载后重试）");
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+      );
+      if (stillSameView) {
+        applyIdentity(data.identity);
+        closeIdentityEditor(true);
+        await load();
+      } else if (ID_EDITOR.open) {
+        closeIdentityEditor(true);
+      }
+      const savedMulti = typeof data.multi_persona === "boolean" ? data.multi_persona : reqMulti;
+      if (savedMulti) {
+        if (data.identity.has_gender_override) {
+          toast(`已保存「${reqLabel}」并同步至配置页「按人格分别设置性别」`);
+        } else if (data.config_saved !== false) {
+          toast(`「${reqLabel}」已与默认性别一致，已从「按人格分别设置性别」清除冗余条目`);
+        } else {
+          toast(`「${reqLabel}」当前已与默认性别一致，无需写入「按人格分别设置性别」`);
+        }
+      } else {
+        toast("已保存并同步至配置页「鱼的默认性别 / 鱼主的默认性别」");
+      }
+    } catch (e) {
+      toast(`保存失败：${(e && e.message) || e}`);
+    } finally {
+      ID_EDITOR.saving = false;
+      if (ID_EDITOR.open) updateIdentityEditorUI();
+    }
+  }
+
+  async function resetIdentity() {
+    if (ID_EDITOR.saving || !IDENTITY.has_gender_override) return;
+    ID_EDITOR.saving = true;
+    updateIdentityEditorUI();
+    const reqMulti = ID_EDITOR.targetMulti;
+    const reqPid = ID_EDITOR.targetPid;
+    const reqLabel = ID_EDITOR.targetLabel || activePersonaLabel();
+    try {
+      const res = await requestIdentityApi({
+        action: "reset",
+        persona_id: reqPid,
+        field: "both",
+      });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "恢复默认性别失败");
+      }
+      const data = unwrapIdentityData(res);
+      if (!data.identity || typeof data.identity !== "object") {
+        throw new Error("服务端未返回性别设定结果（请确认插件已更新并重载后重试）");
+      }
+      const stillSameView = (
+        !!MULTI_PERSONA === reqMulti
+        && activePersonaIdForApi() === reqPid
+      );
+      if (stillSameView) {
+        applyIdentity(data.identity);
+        closeIdentityEditor(true);
+        await load();
+      } else if (ID_EDITOR.open) {
+        closeIdentityEditor(true);
+      }
+      const savedMulti = typeof data.multi_persona === "boolean" ? data.multi_persona : reqMulti;
+      toast(
+        savedMulti
+          ? `已恢复「${reqLabel}」为默认性别（已同步清理「按人格分别设置性别」）`
+          : "已恢复默认性别配置（女 / 男）",
+      );
+    } catch (e) {
+      toast(`操作失败：${(e && e.message) || e}`);
+    } finally {
+      ID_EDITOR.saving = false;
+      if (ID_EDITOR.open) updateIdentityEditorUI();
+    }
+  }
+
   /* ---------------- 事件绑定 ---------------- */
 
   $("btnRefresh").addEventListener("click", () => load());
@@ -2173,17 +2776,40 @@
   const personaSelectEl = $("personaSelect");
   if (personaSelectEl) {
     personaSelectEl.addEventListener("change", () => {
-      if (WP_EDITOR.saving) {
+      if (WP_EDITOR.saving || ID_EDITOR.saving) {
         personaSelectEl.value = activePersonaIdForApi();
-        toast("壁纸保存中，请稍候再切换人格");
+        toast(WP_EDITOR.saving ? "壁纸保存中，请稍候再切换人格" : "性别设定保存中，请稍候再切换人格");
         return;
       }
       if (WP_EDITOR.open) closeWallpaperEditor(true);
+      if (ID_EDITOR.open) closeIdentityEditor(true);
       SELECTED_PERSONA_ID = String(personaSelectEl.value || "").trim();
       writeSavedPersonaId(SELECTED_PERSONA_ID);
       load({ switching: true });
     });
   }
+
+  const idCloseEl = $("idClose");
+  if (idCloseEl) idCloseEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idCancelEl = $("idCancel");
+  if (idCancelEl) idCancelEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idBackdropEl = $("idBackdrop");
+  if (idBackdropEl) idBackdropEl.addEventListener("click", () => closeIdentityEditor(false));
+  const idSaveEl = $("idSave");
+  if (idSaveEl) idSaveEl.addEventListener("click", saveIdentity);
+  const idResetEl = $("idReset");
+  if (idResetEl) idResetEl.addEventListener("click", resetIdentity);
+  document.querySelectorAll("#idModal .id-opt-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (ID_EDITOR.saving) return;
+      if (btn.dataset.role === "fish") {
+        ID_EDITOR.fishGender = String(btn.dataset.val || "female");
+      } else if (btn.dataset.role === "owner") {
+        ID_EDITOR.ownerGender = String(btn.dataset.val || "male");
+      }
+      updateIdentityEditorUI();
+    });
+  });
 
   const btnWallpaperEl = $("btnWallpaper");
   if (btnWallpaperEl) btnWallpaperEl.addEventListener("click", openWallpaperEditor);
@@ -2251,7 +2877,10 @@
   const wpResetEl = $("wpReset");
   if (wpResetEl) wpResetEl.addEventListener("click", resetWallpaper);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && WP_EDITOR.open) closeWallpaperEditor(true);
+    if (e.key === "Escape") {
+      if (WP_EDITOR.open) closeWallpaperEditor(true);
+      if (ID_EDITOR.open) closeIdentityEditor(false);
+    }
   });
 
   let themed = false;
@@ -2261,6 +2890,19 @@
     view.onContext((ctx) => {
       if (ctx && typeof ctx.isDark === "boolean") {
         document.documentElement.setAttribute("data-theme", ctx.isDark ? "dark" : "light");
+        if (FX) FX.onThemeChange();
+        if (LAST_RENDER_DATA) {
+          const drives = {
+            ...LAST_RENDER_DATA.drives,
+            _cn: LAST_RENDER_DATA.drives_cn || {},
+            _max: LAST_RENDER_DATA.display_max || {},
+          };
+          guard("主题同步", () => {
+            drawRadar(drives, LAST_RENDER_DATA, false);
+            renderRadarLegend(LAST_RENDER_DATA);
+            renderVitals(LAST_RENDER_DATA, { samePersona: false, prevValues: {}, deltas: {} });
+          });
+        }
       }
     });
   }
@@ -2273,7 +2915,51 @@
     );
   }
 
+  if (FX) {
+    FX.init();
+    if (FX.radar) {
+      FX.radar.onHoverChange((dimKey) => syncLegendHover(dimKey));
+    }
+    FX.onLevelChange((lvl, label) => {
+      const hint = lvl === "full"
+        ? "已开启全部粒子、颤动与活体动效"
+        : (lvl === "soft"
+          ? "已切至轻柔（去粒子与颤动，保留变色与平滑过渡）"
+          : "已切至静态（仅保留语义配色，零动画）");
+      toast(`动效·${label}：${hint}`);
+    });
+  }
+
+  function canAutoRefresh() {
+    return !document.hidden && !$("grid").hidden && !WP_EDITOR.saving && !WP_EDITOR.open && !ID_EDITOR.saving && !ID_EDITOR.open;
+  }
+
+  function stopAutoRefresh() {
+    if (AUTO_REFRESH_TIMER) {
+      clearInterval(AUTO_REFRESH_TIMER);
+      AUTO_REFRESH_TIMER = 0;
+    }
+  }
+
+  function startAutoRefresh() {
+    stopAutoRefresh();
+    if (document.hidden) return;
+    AUTO_REFRESH_TIMER = setInterval(() => {
+      if (canAutoRefresh()) load();
+    }, AUTO_REFRESH_MS);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopAutoRefresh();
+    } else {
+      if (canAutoRefresh() && Date.now() - LAST_LOAD_TS >= 4000) {
+        load();
+      }
+      startAutoRefresh();
+    }
+  });
+
   load();
-  // 面板停留时每 60 秒自动刷新一次
-  setInterval(() => { if (!$("grid").hidden) load(); }, 60000);
+  startAutoRefresh();
 })();
