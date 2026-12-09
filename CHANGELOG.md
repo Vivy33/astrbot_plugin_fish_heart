@@ -93,7 +93,7 @@
   - 修复 `intimate_climax.py` 余韵期 `rematch_turns` 归零未同步关闭 `rematch_active` 以及慢回复（`≥60s`）下 `observe_bot_reply` 双重恢复场内体力的问题；
   - 统一高亲密场景唤醒、私聊加欲（`_apply_intimate_desire_gain`）、敏感偏好与 `/adult status` 睡眠判定的会话时区口径（改走 `_now_for(umo)`）；
   - 加固旧版 `identity_overrides.json` 迁移单条容错（清洗无效键与通配键并跳过异常条目不阻塞其余迁移）及人格 ID 与角色键重名（如 `ai` / `bot`）单边写鱼性别补尾斜杠防泄漏到其他人格；
-  - 放行群聊非鱼主硬责判定补传当前责怪档位 `mode`，并补齐 WebUI 欲卡压制态扫光、压制态「不服再战中」徽章与睡眠贤者态微息静默、清理切人格冗余守卫。
+  - 放行群聊非鱼主硬责判定补传当前责怪档位 `mode`，并补齐 WebUI 欲卡压制态扫光、压制态「意犹未尽」徽章与睡眠贤者态微息静默、清理切人格冗余守卫。
 
 ### 改动
 

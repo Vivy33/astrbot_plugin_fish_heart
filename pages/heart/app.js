@@ -1052,8 +1052,8 @@
     if (cx.rematch_active) {
       const rEl = document.createElement("span");
       rEl.className = "desire-climax-badge rematch";
-      rEl.textContent = "不服再战中";
-      rEl.title = `${P()}先到了却还不太甘心，隐约想再来一轮（体力偏低或达上限后会自动缓下来）`;
+      rEl.textContent = "意犹未尽";
+      rEl.title = `${P()}先到了却仍意犹未尽，隐约想再来一轮（体力偏低或达上限后会自动缓下来）`;
       box.appendChild(rEl);
     }
 
@@ -1065,7 +1065,7 @@
         : "high";
       const stWrap = document.createElement("span");
       stWrap.className = `desire-stamina tier-${stTier}`;
-      stWrap.title = `场内临时体力：${cx.stamina_cn}（${stPct}%）；轻抚或缓一缓会慢慢恢复，耗空后仍可继续但不再触发不服再战`;
+      stWrap.title = `场内临时体力：${cx.stamina_cn}（${stPct}%）；轻抚或缓一缓会慢慢恢复，耗空后仍可继续但不再触发意犹未尽`;
       const stLbl = document.createElement("span");
       stLbl.className = "desire-stamina-lbl";
       stLbl.textContent = "体力";

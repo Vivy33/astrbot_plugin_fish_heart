@@ -1345,7 +1345,7 @@ def format_status_lines(
     if fin_cn:
         parts.append(fin_cn)
     if rematch_active:
-        parts.append("不服再战中")
+        parts.append("意犹未尽")
     if fish_wants and phase != PHASE_OWNER_FIRST:
         parts.append("还想要")
     if bool(cstate.get("started")) and pace_key != PACE_INSTANT:
