@@ -406,7 +406,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -655,6 +655,9 @@ EVENT_EFFECTS = {
     "tease": {"joy": 3.0, "intimacy": 2.0, "stress": -1.0},
     # 他说要睡了
     "goodnight": {"attachment": 2.0, "joy": 2.0, "expectation": -100.0},
+    # 他说要去午睡（午觉 / 午睡 / 小憩 / 补觉）：依恋与喜悦同晚安，
+    # 但面板单独记「午安」，不把白天眯一会儿记成夜里那次收工
+    "nap": {"attachment": 2.0, "joy": 2.0, "expectation": -100.0},
     # 她主动开口后，他 30 分钟内回了
     "reply_fast": {"attachment": 4.0, "stress": -5.0, "intimacy": 2.0,
                    "expectation": -100.0, "joy": 4.0},
@@ -707,6 +710,7 @@ DESIRE_EVENT_DELTA = {
     "apology": -2.0,
     "explain": -1.0,
     "goodnight": -1.0,
+    "nap": -1.0,
     "blame_mild": -3.0,
     "blame_mid": -6.0,
     "blame_hard": -10.0,
@@ -723,7 +727,7 @@ EVENT_CN = {
     "praise_tired": "夸奖（听腻了）", "praise_bored": "夸奖（夸过头了）",
     "comfort": "哄她", "affection": "亲昵", "care": "安抚", "seeking": "撒娇", "owner_sad": "心疼",
     "apology": "道歉", "explain": "解释", "share": "分享", "request": "求助", "tease": "调侃",
-    "goodnight": "晚安", "reply_fast": "及时回", "silent_6h": "沉默 6h",
+    "goodnight": "晚安", "nap": "午安", "reply_fast": "及时回", "silent_6h": "沉默 6h",
     "silent_24h": "沉默 24h", "blame_mild": "责怪", "blame_mid": "责怪",
     "blame_hard": "重责", "fake_comfort": "敷衍", "dismissive": "不耐烦",
     "woken": "被吵醒", "catch_up_nap": "补睡",
@@ -1572,10 +1576,44 @@ def _hits_praise_soft(text: str) -> bool:
     return True
 
 
-def _comfort_not_for_her(text: str) -> bool:
-    """日常档里"乖/抱抱/想你/贴贴/摸摸头/蹭蹭"归入亲昵或安抚；但"狗挺乖的""猫过来贴贴""给猫顺毛"
-    说的是别人/别的东西，不能算对她。"""
+# 鱼的代词只在这些亲昵/安抚动词之后（宾语位置）才视为「她」，避免把「她抱抱我」当成对她
+_FISH_PRON_CTX = "抱亲贴摸蹭牵拉搂哄疼宠想拍揉抚"
+# 代词后接「的 + 这些词」时说的是别人的东西（抱抱她的狗），不替换
+_FISH_PRON_OBJ_GUARD = "狗|猫|孩子|小孩|宠物|朋友"
+_FISH_PRON_RE_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _fish_pronoun_to_you(text: str, fish_pron: str = "") -> str:
+    """把鱼自己的「他 / 她 / TA」在亲昵宾语位置替换成「你」，其余保持原样。
+
+    用于让「抱抱她」「摸摸她的头」「想她」这类第三人称称呼也能走「对她」的判定；
+    只替换动词后 0–2 字内的代词，主语位置（她抱抱我）与「其他 / 吉他 / 他们 / 她的狗 / data」不动。
+    """
     t = (text or "").strip()
+    if not t or not fish_pron:
+        return t
+    pat = _FISH_PRON_RE_CACHE.get(fish_pron)
+    if pat is None:
+        is_ta = fish_pron.upper() == "TA"
+        flags = re.IGNORECASE if is_ta else 0
+        pre_guard = "(?<![A-Za-z])" if is_ta else "(?<![其吉])"
+        post_guard = "(?![A-Za-z])" if is_ta else ""
+        pat = re.compile(
+            rf"([{_FISH_PRON_CTX}])([^，,。！!？?；;\n]{{0,2}}){pre_guard}"
+            + re.escape(fish_pron)
+            + r"(?![人们])"
+            + post_guard
+            + rf"(?!的?家?的?(?:{_FISH_PRON_OBJ_GUARD}))",
+            flags,
+        )
+        _FISH_PRON_RE_CACHE[fish_pron] = pat
+    return pat.sub(lambda m: f"{m.group(1)}{m.group(2)}你", t)
+
+
+def _comfort_not_for_her(text: str, fish_pron: str = "") -> bool:
+    """日常档里"乖/抱抱/想你/贴贴/摸摸头/蹭蹭"归入亲昵或安抚；但"狗挺乖的""猫过来贴贴""给猫顺毛"
+    说的是别人/别的东西，不能算对她。传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」。"""
+    t = _fish_pronoun_to_you(text, fish_pron)
     if "你" in t:
         return False
     return any(k in t for k in PRAISE_SOFT_THIRD + PRAISE_SOFT_OBJECT)
@@ -1602,9 +1640,12 @@ def _has_comfort_kw(cleaned: str) -> bool:
     )
 
 
-def _hits_affection(text: str) -> bool:
-    """判断是否包含面向她的亲昵举动或想念（抱抱/贴贴/亲亲/摸摸头/蹭蹭/牵手/想你等）。"""
-    t = (text or "").strip()
+def _hits_affection(text: str, fish_pron: str = "") -> bool:
+    """判断是否包含面向她的亲昵举动或想念（抱抱/贴贴/亲亲/摸摸头/蹭蹭/牵手/想你等）。
+
+    传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」，再判定与匹配关键词。
+    """
+    t = _fish_pronoun_to_you(text, fish_pron)
     if not t or PRAISE_NEG_RE.search(t) or _comfort_not_for_her(t):
         return False
     cleaned = _clean_comfort_text(t)
@@ -1618,9 +1659,12 @@ def _hits_affection(text: str) -> bool:
     return not ask_hug
 
 
-def _hits_comfort(text: str) -> bool:
-    """判断是否构成真诚哄/安抚/亲昵（剥离否定亲近词与非亲昵蹭蹭，保留「抱抱我」讨抱让路，排除夸奖否定与第三方）。"""
-    t = (text or "").strip()
+def _hits_comfort(text: str, fish_pron: str = "") -> bool:
+    """判断是否构成真诚哄/安抚/亲昵（剥离否定亲近词与非亲昵蹭蹭，保留「抱抱我」讨抱让路，排除夸奖否定与第三方）。
+
+    传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」，再判定与匹配关键词。
+    """
+    t = _fish_pronoun_to_you(text, fish_pron)
     if not t or PRAISE_NEG_RE.search(t) or _comfort_not_for_her(t):
         return False
     cleaned = _clean_comfort_text(t)
@@ -1923,6 +1967,83 @@ def _goodnight_kind(text: str) -> str:
 
 def _hits_goodnight(text: str) -> bool:
     return bool(_goodnight_kind(text))
+
+
+# 午睡类表达（午觉 / 午睡 / 小睡 / 小憩 / 打盹 / 补觉 / 眯一会儿）：
+# 既涵盖「先睡个午觉」，也覆盖自然的「我睡午觉了 / 中午睡个午觉 / 先打个盹 / 补个觉去 / 眯一会儿去 / 我去午睡啦」，
+# 口径仍刻意比 `_OWNER_NAP_RE`（休息/睡一会儿也算午休）窄：
+# 「我先睡一会儿」在夜里仍是晚安，不能因为一句“睡一会”就记成午安。
+_NAP_CORE = r"(?:睡(?:个)?午觉|午睡|小睡|小憩|打(?:个)?盹|眯(?:一|下)?(?:会儿?|眼)|补(?:个)?觉)"
+_NAP_EVENT_RE = re.compile(
+    r"午觉|午睡|小睡|小憩|打(?:个)?盹|眯(?:一|下)?(?:会儿?|眼)|补(?:个)?觉"
+)
+_NAP_INTENT_RE = re.compile(
+    rf"(?:(?:我(?:也|先|去|要|得|准备|打算|先去|也去|要去)?|先|去|先去|也去|要去|准备|打算|中午|下午)\s*{_NAP_CORE}"
+    rf"|{_NAP_CORE}(?:去(?:了|啦)?|啦|了|会儿?|一会儿?|一下|吧))"
+)
+_NAP_NEG_RE = re.compile(
+    r"(?:千万别|先别|可别|别|不要|不想|不准|不许|不能|不|还没|没|忘了|忘记)"
+    r"(?:给我|跟我|对我|和你|跟你|再|快|早点|急着|这么早|打算|准备|想要|想|要|去){0,2}"
+    rf"{_NAP_CORE}"
+)
+_NAP_PAST_OR_BAD_RE = re.compile(
+    r"(?:刚才|刚刚|刚|睡完|睡过头|睡醒|醒了|醒来|睡不着|没睡好|没睡着|失眠|失败|没补够|"
+    r"明天|后天|差点|容易|总是|经常|老是|习惯|喜欢|开会|上课|上班|打工|加班|开车|"
+    r"(?:午睡|小睡|小憩|补觉|眯|睡)了(?:一会儿?|会儿?|一下|半天|好久|一阵|[0-9一二两三四五六七八九十半几]+(?:个)?(?:小时|钟头|分钟)))"
+)
+_NAP_TAIL_Q_RE = re.compile(r"(?:吗|么|没(?:有)?|呢)(?=$|[？?！!~～\s])")
+_NAP_URGE_HER_RE = re.compile(
+    r"(?:(?<![陪跟和给帮替想爱抱亲哄])(?:你|您)[^，,。！!？?；;\n]{0,4}"
+    r"|(?:快点|快|赶紧|早点|赶快|抓紧|乖乖|好好)(?:去)?"
+    r"|(?:叫|让|劝|催|陪|哄|带)(?:你|您))"
+    rf"(?:去睡|先睡|{_NAP_CORE})"
+)
+_NAP_SELF_RE = re.compile(
+    r"(?<![给帮替叫让劝催陪哄带])我(?:也|先|就|要|得|准备|打算|快|早点|赶紧|先去|也去|要去|准备去|打算去|快去|早点去){0,3}"
+    rf"(?:睡了|去睡了|睡觉了|先睡|睡啦|去睡|{_NAP_CORE})"
+)
+
+
+def _hits_nap(text: str) -> bool:
+    """判定用户是否明确要去午睡/小睡/打盹/补觉。
+
+    支持两类子句：
+    1) 含「先睡 / 去睡 / 睡了」等睡意词 + 午睡标记（「先睡个午觉」）；
+    2) 自然午觉意图（「我睡午觉了 / 中午睡个午觉 / 先打个盹 / 补个觉去 / 眯一会儿去 / 我去午睡啦」）。
+    同一子句严格复用否定、问句、过去/完成/假设、第三方、劝睡与元讨论护栏。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    for raw_seg in _GOODNIGHT_CLAUSE_RE.findall(t):
+        raw_seg = raw_seg.strip()
+        if not raw_seg:
+            continue
+        has_qmark = raw_seg.endswith(("?", "？"))
+        seg = _GOODNIGHT_NEG_RE.sub("", _NAP_NEG_RE.sub("", raw_seg)).strip()
+        if not seg or not _NAP_EVENT_RE.search(seg):
+            continue
+        has_sleep_kw = any(k in seg for k in _KW_GOODNIGHT_SLEEP_ONLY)
+        if not has_sleep_kw and not _NAP_INTENT_RE.search(seg):
+            continue
+        if _GOODNIGHT_META_RE.search(raw_seg):
+            continue
+        if (
+            has_qmark
+            or _GOODNIGHT_Q_WORDS_RE.search(seg)
+            or _GOODNIGHT_TAIL_Q_RE.search(seg)
+            or _NAP_TAIL_Q_RE.search(seg)
+        ):
+            continue
+        if _GOODNIGHT_PAST_OR_IF_RE.search(seg) or _NAP_PAST_OR_BAD_RE.search(seg):
+            continue
+        if not (_GOODNIGHT_SELF_SLEEP_RE.search(seg) or _NAP_SELF_RE.search(seg)):
+            if _GOODNIGHT_THIRD_RE.search(seg):
+                continue
+            if _GOODNIGHT_URGE_HER_RE.search(seg) or _NAP_URGE_HER_RE.search(seg):
+                continue
+        return True
+    return False
 
 
 # 对话哄睡早睡：在睡前 2 小时内识别「早点睡 / 快去睡 / 早点休息」等催她早睡的表达（复用晚安否定/问句/第三方护栏）
@@ -2661,6 +2782,10 @@ _SOFT_EXIT_CLAUSE_NEG_RE = re.compile(
     r"不够|不困|没困|不累|没累|不休息|没休息|不睡|没睡|不想睡|别睡|不要睡|不洗|没洗|不歇|没歇|还没够|别走|(?:不|别|不要|不想|没).{0,2}穿|没脱"
 )
 _SOFT_EXIT_CLAUSE_Q_RE = re.compile(r"要不要|想不想|可不可以|能不能|好不好|行不行")
+# 敏感偏好专用补充护栏（只在 _trait_match_filter 使用，不动上面的成人同意判定词表）：
+# 假设/反问与「不曾 / 从未」类否定，避免「我该不该摸你的耳朵」「不曾摸过」点亮敏感偏好。
+_TRAIT_HYPOTHETICAL_Q_RE = re.compile(r"该不该|应不应该|会不会|是不是|有没有")
+_TRAIT_EXTRA_HEAD_NEG_RE = re.compile(r"不曾|从未|从来没|从没|从来不")
 _SOFT_EXIT_SLEPT_PAST_RE = re.compile(
     r"^(?:一觉|一会儿|一会|一下|很久|好久|半天|一整|[0-9一二两三四五六七八九十半几]+(?:个)?(?:小时|钟头|分钟|天))"
 )
@@ -6684,7 +6809,7 @@ class EmotionCore(Star):
             scene_active=scene_live,
             pace=pace,
             instant_ready=instant_ready,
-            fish_pronoun=self._fish_pronoun(),
+            fish_pronoun=self._fish_display_name() or self._fish_pronoun(),
         )
 
     def _clear_adult_scene(self) -> None:
@@ -9546,12 +9671,25 @@ class EmotionCore(Star):
     @classmethod
     def _trait_match_filter(cls, txt: str, m: re.Match[str]) -> bool:
         """敏感偏好统一子句过滤：沿用肯定/问句/否定/第三方/虚构过滤，仅对内置「别人/角色/宠物」等预置场景词与明知故问轻逗反问放行。"""
+        clause0, head0 = cls._affirmative_clause_slice(txt, m.start())
+        matched = m.group(0)
+        rhetorical = bool(
+            intimate_traits_mod is not None
+            and intimate_traits_mod.is_rhetorical_tease_match(matched)
+        )
+        # 敏感偏好专用补充护栏：假设/反问（该不该 / 会不会 / 是不是 / 有没有）与「不曾 / 从未」类否定。
+        # 只作用于敏感偏好匹配，不动成人同意判定的全局词表。
+        # 假设词一律拦（包括「明知故问轻逗」的预设句式）：它的反问是「怎么这么红」这类明知故问，
+        # 而「是不是你的耳朵怎么这么红」是双重疑问，不能算戳中。自然句式「你的耳朵怎么这么红」不受影响。
+        if _TRAIT_EXTRA_HEAD_NEG_RE.search(head0):
+            return False
+        if _TRAIT_HYPOTHETICAL_Q_RE.search(clause0):
+            return False
         if cls._is_affirmative_intimate_match(
             txt, m, check_question=True, check_comfort_neg=True, check_headache_self=False
         ):
             return True
-        matched = m.group(0)
-        if intimate_traits_mod is not None and intimate_traits_mod.is_rhetorical_tease_match(matched):
+        if rhetorical:
             _, head = cls._affirmative_clause_slice(txt, m.start())
             if _INTIMATE_THIRD_PARTY_RE.search(head):
                 return False
@@ -9641,6 +9779,7 @@ class EmotionCore(Star):
                 norm_raw,
                 raw,
                 match_filter=self._trait_match_filter,
+                limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
             )
             if not matched_ro:
                 return ""
@@ -9700,6 +9839,7 @@ class EmotionCore(Star):
                 norm_raw,
                 raw,
                 match_filter=self._trait_match_filter,
+                limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
             )
             use_call = not is_group
             if not matched:
@@ -9845,6 +9985,7 @@ class EmotionCore(Star):
             norm_raw,
             raw,
             match_filter=self._trait_match_filter,
+            limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
         )
         if not matched_mild:
             return ""
@@ -10735,7 +10876,7 @@ class EmotionCore(Star):
         is_explain = ("explain" in ev_set) or (bool(t) and _hits_explain(t))
         is_comfort = (
             bool(ev_set & {"comfort", "affection", "care"})
-            or (bool(t) and _hits_comfort(t))
+            or (bool(t) and _hits_comfort(t, self._fish_pronoun()))
         )
         # 群友模式里的非鱼主群友：绝不碰鱼主全局怀疑值，只维护其个人定向戒心；
         # 群友把她哄回日常也不算「鱼主刚哄好」，不刷新鱼主的反复横跳窗口。
@@ -10835,7 +10976,12 @@ class EmotionCore(Star):
             if is_goodnight:
                 meta_now["last_goodnight_ts"] = now_ts
                 gn_kind = _goodnight_kind(t)
-                meta_now["last_goodnight_style"] = gn_kind if gn_kind in ("goodnight", "sleep") else "goodnight"
+                if gn_kind == "goodnight":
+                    meta_now["last_goodnight_style"] = "goodnight"
+                elif gn_kind == "sleep" or _hits_nap(t):
+                    meta_now["last_goodnight_style"] = "sleep"
+                else:
+                    meta_now["last_goodnight_style"] = "goodnight"
 
         # 3) 吵后反复横跳：刚哄好回日常 12 小时内又挨中/重责或敷衍
         whiplash_hit = False
@@ -11862,10 +12008,9 @@ class EmotionCore(Star):
             self._clear_anger_targets()
         else:
             self._prune_anger_targets()
-        # 5) 念头池：先让到期的念头凉掉，再偶尔冒出新的
+        # 5) 念头池：先让到期的念头凉掉；睡着时不冒新念头（醒来再冒）
         self._expire_thoughts()
-        if random.random() < float(self._cfg("thought.spawn_chance", 0.25)):
-            self._spawn_thought()
+        self._maybe_spawn_thought(asleep=bool(sleep_now.get("asleep")))
 
         # 6) 隐藏的欲：关系双满并持续够久才解锁；掉下锁回线就收回去
         self._tick_desire(n, now_dt=now_dt, asleep=bool(sleep_now.get("asleep")))
@@ -12170,7 +12315,21 @@ class EmotionCore(Star):
         self._dbg("私密念头已完成结算：%s", payload.get("mood"))
         return payload
 
+    def _maybe_spawn_thought(self, *, asleep: bool = False) -> bool:
+        """心跳里按概率冒一个新念头；睡着（含补睡/赖床）时不冒。
+
+        返回是否进入生成调用（`_spawn_thought` 内部仍可能因未启用、引擎缺失
+        或当前没有可用念头类型而跳过）。仅用于调试与探针断言，业务不依赖它。
+        """
+        if asleep:
+            return False
+        if random.random() >= float(self._cfg("thought.spawn_chance", 0.25)):
+            return False
+        self._spawn_thought()
+        return True
+
     def _spawn_thought(self) -> None:
+        """生成一条新念头。只应由 `_maybe_spawn_thought` 在清醒心跳里调用。"""
         if not engine:
             return
         if not self._cfg("thought.enabled", True):
@@ -12305,9 +12464,9 @@ class EmotionCore(Star):
             skip_kinds.append("praise")
         if any(e in NEGATIVE_EVENTS for e in ev_list):
             skip_kinds.extend(("praise", "hug", "miss"))
-        if text and _comfort_not_for_her(text):
+        if text and _comfort_not_for_her(text, self._fish_pronoun()):
             skip_kinds.append("hug")
-        settle_text = _clean_comfort_text(text)
+        settle_text = _clean_comfort_text(_fish_pronoun_to_you(text, self._fish_pronoun()))
         payload = engine.settle(
             st.get("thoughts") or [],
             events,
@@ -12799,7 +12958,7 @@ class EmotionCore(Star):
 
         # 3.5) 真诚哄 / 日常亲昵 / 日常安抚（平静但还有残留冤枉时仍算哄）
         #      "你不乖""不想贴贴""别摸头" 不能误算；"抱抱我"留给下面的 seeking 讨抱让路。
-        if not events and _hits_comfort(t):
+        if not events and _hits_comfort(t, self._fish_pronoun()):
             # "乖，别闹了""乖，别哭了"是在哄小孩，不是日常亲昵/安抚
             coax = "乖" in t and any(k in t for k in PRAISE_SOFT_COMFORT)
             if coax:
@@ -12810,7 +12969,7 @@ class EmotionCore(Star):
                 # 之后褪成委屈时再用——那时她已经被哄过一次却没消气。
                 if mode != MODE_ANGRY:
                     st["comfort_streak"] = int(st.get("comfort_streak", 0)) + 1
-            elif _hits_affection(t):
+            elif _hits_affection(t, self._fish_pronoun()):
                 events.append("affection")
             else:
                 events.append("care")
@@ -12822,8 +12981,14 @@ class EmotionCore(Star):
                 events.append("owner_sad")
             elif "[图片]" in t or any(k in t for k in KW_SHARE):
                 events.append("share")
-            elif _hits_goodnight(t):
-                events.append("goodnight")
+            elif (gn_kind := _goodnight_kind(t)):
+                # 午觉 / 午睡 / 补觉不进「晚安」：面板记「午安」，
+                # 只有当句里有效命中「晚安」（而非被否定/元讨论剥离的字面「晚安」）时才按夜里收工算
+                events.append(
+                    "goodnight" if (gn_kind == "goodnight" or not _hits_nap(t)) else "nap"
+                )
+            elif _hits_nap(t):
+                events.append("nap")
             elif any(k in t for k in KW_REQUEST):
                 events.append("request")
             elif praise_tier:
@@ -14332,6 +14497,7 @@ class EmotionCore(Star):
                 and float(self.state.get("expectation", 0.0) or 0.0) > 0.0
                 and "reply_fast" not in events
                 and "goodnight" not in events
+                and "nap" not in events
             ):
                 self.state["expectation"] = clamp(
                     float(self.state.get("expectation", 0.0) or 0.0)
@@ -23408,7 +23574,7 @@ class EmotionCore(Star):
         is_gentle_comfort = bool(
             ev_set & {"comfort", "affection", "care", "seeking"}
         ) or (
-            bool(text) and not has_neg and _hits_comfort(text)
+            bool(text) and not has_neg and _hits_comfort(text, self._fish_pronoun())
         )
         stop_paused = (
             self._is_adult_paused_now(dt)
@@ -23651,8 +23817,9 @@ class EmotionCore(Star):
         if any(ev in NEGATIVE_EVENTS for ev in ev_set):
             return False
         if text:
-            return _hits_goodnight(text)
-        return "goodnight" in ev_set
+            return _hits_goodnight(text) or _hits_nap(text)
+        # 午觉同样属于「睡觉收束」轮：只影响事件名，睡眠链路行为与晚安一致
+        return "goodnight" in ev_set or "nap" in ev_set
 
     def _effective_chat_hold_until(self) -> float:
         """返回陪聊延迟入睡的有效截止时间戳（热改缩小 chat_delay_minutes 时立即生效）。"""
@@ -28906,7 +29073,7 @@ class EmotionCore(Star):
                         awakened=awakened,
                         scene_active=scene_live,
                         pace=self._climax_pace(),
-                        fish_pronoun=self._fish_pronoun(),
+                        fish_pronoun=self._fish_display_name() or self._fish_pronoun(),
                     )
                 )
             lines.append("欲的数值不显示。")

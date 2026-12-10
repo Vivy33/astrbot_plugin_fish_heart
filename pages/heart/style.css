@@ -1604,10 +1604,123 @@ html[data-fx="full"] .meter[data-tremor="true"] .bar {
 }
 .tendency b { flex: 0 0 auto; color: var(--text); font-weight: 600; }
 
-/* ---------- 念头 ---------- */
-.thought-list { position: relative; z-index: 1; flex: 1 1 0; max-height: none; min-height: 80px; overflow-y: auto; align-content: start; list-style: none; margin: 0; padding: 0 4px 0 0; display: grid; gap: 10px; scrollbar-width: thin; }
+/* ---------- 念头与约定 ---------- */
+.thought-list { position: relative; z-index: 1; flex: 1 1 0; max-height: none; min-height: 80px; overflow-y: auto; align-content: start; list-style: none; margin: 0; padding: 0 4px 0 0; display: grid; gap: 8px; scrollbar-width: thin; mask-image: linear-gradient(to bottom, #000 92%, transparent); }
 
-/* 「最近的变化」：念头卡的下半区 */
+/* 0 念头空态：无约定时居中铺满卡片避免大面积留黑；仅有约定时自动收紧为顶部一行 */
+.thoughts-empty {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px 18px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--mode-soft) 36%, var(--panel)), var(--panel));
+  border: 1px dashed color-mix(in srgb, var(--mode) 22%, var(--line));
+}
+.thoughts-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--mode);
+  background: color-mix(in srgb, var(--mode-soft) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mode) 26%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--mode) 16%, transparent);
+}
+.thoughts-empty-icon svg { width: 20px; height: 20px; display: block; }
+.thoughts-empty-icon .icon-asleep { display: none; }
+.thoughts-empty.is-asleep .thoughts-empty-icon .icon-awake { display: none; }
+.thoughts-empty.is-asleep .thoughts-empty-icon .icon-asleep { display: block; }
+html[data-fx="full"] body:not([data-asleep="true"]) .thoughts-empty:not(.compact):not(.is-asleep) .thoughts-empty-icon {
+  animation: thoughtEmptyFloat 4.8s ease-in-out infinite;
+}
+@keyframes thoughtEmptyFloat {
+  0%, 100% { transform: translateY(0); opacity: 0.92; }
+  50% { transform: translateY(-3px); opacity: 1; }
+}
+.thoughts-empty-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+.thoughts-empty-sub {
+  margin: 0;
+  max-width: 248px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.thoughts-empty-pills {
+  margin-top: 8px;
+  width: 100%;
+  max-width: 276px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.thoughts-empty-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  text-align: left;
+  min-width: 0;
+}
+.thoughts-empty-pill span {
+  font-size: 10.5px;
+  color: var(--dim);
+  letter-spacing: 0.04em;
+}
+.thoughts-empty-pill b {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.thoughts-empty.compact {
+  flex: 0 0 auto;
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 11px;
+}
+.thoughts-empty.compact .thoughts-empty-icon {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  box-shadow: none;
+}
+.thoughts-empty.compact .thoughts-empty-icon svg { width: 13px; height: 13px; }
+.thoughts-empty.compact .thoughts-empty-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.thoughts-empty.compact .thoughts-empty-sub,
+.thoughts-empty.compact .thoughts-empty-pills { display: none; }
+.card-thoughts.only-promises .promise-list { max-height: 244px; }
+
+/* 「最近的变化」已独立成卡：三列表头与小标题继续沿用 */
 .sub-head { margin-top: 12px; margin-bottom: 6px; }
 .sub-head h3 { margin: 0; font-size: 12px; font-weight: 620; color: var(--muted); letter-spacing: 0.04em; }
 .event-cols {
@@ -1724,12 +1837,17 @@ html[data-fx="full"] .meter[data-tremor="true"] .bar {
 
 /* ---------- 念头卡片内的小约定 ---------- */
 .promise-list {
+  /* 约定条数上限 10，必须封顶内滚，否则会把念头列表整栏挤出卡外 */
+  max-height: 122px;
+  min-height: 0;
+  overflow-y: auto;
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 2px 0 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  scrollbar-width: thin;
 }
 .promise-item {
   display: flex;
@@ -1791,43 +1909,56 @@ html[data-fx="full"] .meter[data-tremor="true"] .bar {
 .event-list::-webkit-scrollbar,
 .timeline::-webkit-scrollbar,
 .thought-list::-webkit-scrollbar,
+.promise-list::-webkit-scrollbar,
 .inject-list::-webkit-scrollbar,
 .last-scroll::-webkit-scrollbar { width: 5px; }
 .card-vitals::-webkit-scrollbar-track,
 .event-list::-webkit-scrollbar-track,
 .timeline::-webkit-scrollbar-track,
 .thought-list::-webkit-scrollbar-track,
+.promise-list::-webkit-scrollbar-track,
 .inject-list::-webkit-scrollbar-track,
 .last-scroll::-webkit-scrollbar-track { background: transparent; }
 .card-vitals::-webkit-scrollbar-thumb,
 .event-list::-webkit-scrollbar-thumb,
 .timeline::-webkit-scrollbar-thumb,
 .thought-list::-webkit-scrollbar-thumb,
+.promise-list::-webkit-scrollbar-thumb,
 .inject-list::-webkit-scrollbar-thumb,
 .last-scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 99px; }
 .thought {
-  padding: 12px 14px;
-  border-radius: 13px;
+  padding: 8px 12px;
+  border-radius: 11px;
   background: var(--panel);
   border: 1px solid var(--line);
   display: grid;
-  gap: 8px;
+  gap: 4px;
 }
 /* 已完成的念头还留在列表里展示"心情"，压暗一点，和待满足的区分开 */
 .thought.done { opacity: 0.62; }
-.thought-top { display: flex; align-items: center; gap: 8px; }
+.thought-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .thought-kind {
+  flex: 0 0 auto;
   font-size: 10.5px;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 99px;
   color: var(--mode);
   background: var(--mode-soft);
   border: 1px solid color-mix(in srgb, var(--mode) 26%, transparent);
   white-space: nowrap;
 }
-.thought-text { font-size: 13.5px; }
-.thought-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--dim); }
-.ttl { height: 3px; border-radius: 99px; background: var(--track); overflow: hidden; flex: 1; margin-left: 10px; }
+.thought-text {
+  /* 单行省略：完整原文放 title，两行版式下一条念头约 56px */
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thought-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--dim); }
+.thought-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ttl { height: 3px; border-radius: 99px; background: var(--track); overflow: hidden; flex: 1; margin-left: 8px; }
 .ttl i { display: block; height: 100%; background: var(--mode); opacity: 0.6; }
 
 /* ---------- 主动说话 ---------- */
@@ -1952,20 +2083,20 @@ html[data-fx="full"] .meter[data-tremor="true"] .bar {
 .timeline .what { font-size: 13px; word-break: break-word; }
 .timeline li[data-who="bot"] .what { color: color-mix(in srgb, var(--mode) 78%, var(--text)); }
 
-/* ---------- 注入簿 ---------- */
-.inject-list { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; align-content: start; list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; scrollbar-width: thin; }
+/* ---------- 注入簿（「最近的变化」卡底部常驻小栏，封顶内滚） ---------- */
+.inject-list { position: relative; z-index: 1; flex: 0 0 auto; max-height: 116px; min-height: 0; overflow-y: auto; align-content: start; list-style: none; margin: 0; padding: 0 2px 0 0; display: grid; gap: 7px; scrollbar-width: thin; }
 .inject-list li {
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 11px;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
   background: var(--panel);
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 11.5px;
 }
-.inject-list .umo { color: var(--muted); word-break: break-all; font-size: 11.5px; }
+.inject-list .umo { color: var(--muted); word-break: break-all; font-size: 11px; }
 .inject-list .when { color: var(--dim); font-size: 11px; white-space: nowrap; }
 .inject-list .flag { color: var(--mode); }
 
@@ -2408,6 +2539,12 @@ html[data-fx="full"] .meter[data-tremor="true"] .bar {
   body { padding: 18px 14px 44px; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .card { height: auto; min-height: 320px; }
+  /* 单列时卡片改为自适应高：列表按内容撑开（封顶后内滚），
+     否则 flex: 1 1 0 会把念头/变化列表压回 80px / 60px 的最小高度；
+     同时取消底部遮罩，避免仅有 1-2 条未溢出内容时把末条进度条与边框淡化掉 */
+  .thought-list { flex: 0 1 auto; max-height: 260px; mask-image: none; }
+  .thoughts-empty:not(.compact) { min-height: 210px; }
+  .event-list { flex: 0 1 auto; max-height: 300px; mask-image: none; }
   .hero { min-height: 168px; padding: 46px 20px 18px; }
   .hero-tools { top: 10px; right: 12px; gap: 6px; }
   .hero-fx-btn, .hero-wp-btn { padding: 4px 9px; font-size: 11.5px; }

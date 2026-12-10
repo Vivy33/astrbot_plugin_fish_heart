@@ -229,8 +229,8 @@
     const p = P();
     const errTitle = $("errorTitle");
     if (errTitle) errTitle.textContent = `读不到${p}的状态`;
-    const thoughtEmpty = $("thoughtEmpty");
-    if (thoughtEmpty) thoughtEmpty.textContent = `${p}这会儿什么都没惦记。`;
+    const thoughtEmptyTitle = $("thoughtEmptyTitle");
+    if (thoughtEmptyTitle) thoughtEmptyTitle.textContent = `${p}这会儿什么都没惦记`;
     const btnTick = $("btnTick");
     if (btnTick) btnTick.textContent = `替${p}跳一次心跳`;
     const injectEmpty = $("injectEmpty");
@@ -631,6 +631,7 @@
     const cd = Number(cooldownLeft) || 0;
     $("thoughtCount").textContent =
       `${list.length} 条` + (cd > 0 ? ` · 下次可完成 ${fmtSpan(cd)}` : "");
+    ul.hidden = list.length === 0;
     $("thoughtEmpty").hidden = list.length > 0;
 
     renderRewards(recentRewards);
@@ -666,7 +667,10 @@
           <span>${moodText}</span>
           <span class="ttl"><i></i></span>
         </div>`;
-      li.querySelector(".thought-text").textContent = toYou(t.text || "");
+      const txtEl = li.querySelector(".thought-text");
+      txtEl.textContent = toYou(t.text || "");
+      // 紧凑版式下单行省略，完整原文挂在 title 上
+      txtEl.title = txtEl.textContent;
       li.querySelector(".ttl i").style.width = `${pct}%`;
       ul.appendChild(li);
     });
@@ -1205,6 +1209,7 @@
     const rows = groupRecentEvents(list);
     const cols = $("eventCols");
     if (cols) cols.hidden = rows.length === 0;
+    ul.hidden = rows.length === 0;
     $("eventEmpty").hidden = rows.length > 0;
     rows.forEach((e) => {
       const entries = Object.entries(e._sum)
@@ -1278,6 +1283,7 @@
       shown += 1;
     });
     ol.scrollTop = 0;
+    ol.hidden = shown === 0;
     $("recentEmpty").hidden = shown > 0;
   }
 
@@ -1285,6 +1291,7 @@
     const ul = $("injectList");
     ul.replaceChildren();
     const entries = Object.entries(map || {});
+    ul.hidden = entries.length === 0;
     $("injectEmpty").hidden = entries.length > 0;
     entries
       .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0))
@@ -1588,6 +1595,8 @@
     const wrap = $("promiseWrap");
     const list = $("promiseList");
     if (!wrap || !list) return;
+    // 约定区封顶后需要内滚：18 秒自动刷新重建列表时保留用户滚动位置，避免跳回顶部
+    const keepScroll = list.scrollTop;
     list.replaceChildren();
     if (!enabled || !Array.isArray(rows) || !rows.length) {
       wrap.hidden = true;
@@ -1608,6 +1617,86 @@
       list.appendChild(li);
     });
     wrap.hidden = false;
+    if (keepScroll) list.scrollTop = keepScroll;
+  }
+
+  function syncThoughtsCardState(d) {
+    const tList = Array.isArray(d && d.thoughts) ? d.thoughts : [];
+    const pEnabled = !!(d && d.promises_enabled);
+    const pList = pEnabled && Array.isArray(d && d.promises) ? d.promises : [];
+    const tCount = tList.length;
+    const pCount = pList.length;
+    const cd = Number(d && d.settle_cooldown_left) || 0;
+
+    const countEl = $("thoughtCount");
+    if (countEl) {
+      let base = "暂无";
+      if (tCount > 0 && pCount > 0) base = `${tCount} 念头 · ${pCount} 约定`;
+      else if (tCount > 0) base = `${tCount} 条念头`;
+      else if (pCount > 0) base = `0 念头 · ${pCount} 约定`;
+      countEl.textContent = base + (cd > 0 ? ` · 下次可完成 ${fmtSpan(cd)}` : "");
+    }
+
+    const card = $("thoughtsCard");
+    if (card) card.classList.toggle("only-promises", tCount === 0 && pCount > 0);
+
+    const emptyBox = $("thoughtEmpty");
+    if (!emptyBox || tCount > 0) return;
+
+    const compact = pCount > 0;
+    const asleep = !!(d && d.sleep && d.sleep.asleep);
+    const thoughtOn = !d || d.thought_enabled !== false;
+    const pluginEnabled = !d || d.enabled !== false;
+    const mp = getPersonaFlags(d || {});
+    const p = P();
+
+    emptyBox.classList.toggle("compact", compact);
+    emptyBox.classList.toggle("is-asleep", asleep && pluginEnabled && !mp.uninitialized && !mp.dormant);
+
+    const titleEl = $("thoughtEmptyTitle");
+    const subEl = $("thoughtEmptySub");
+    const tStateEl = $("thoughtEmptyState");
+    const pStateEl = $("promiseEmptyState");
+
+    let title = compact ? `${p}这会儿没有别的念头` : `${p}这会儿什么都没惦记`;
+    let sub = `随心跳偶尔会冒出小念头，私聊里顺口许下的小约定也会自动记在这里。`;
+    let tState = cd > 0 ? `冷却 ${fmtSpan(cd)}` : "随心跳偶发";
+    let pState = pEnabled ? "私聊自动记住" : "已关闭";
+
+    if (mp.uninitialized) {
+      title = `${p}还没跟你聊过天`;
+      sub = `去私聊跟${p}说句话，这里就会慢慢长出念头和小约定。`;
+      tState = "待开启";
+      pState = pEnabled ? "私聊自动记住" : "已关闭";
+    } else if (mp.dormant) {
+      title = "当前人格休眠中";
+      sub = "休眠期间不会冒出新念头，切回这个人格聊天后会继续演进。";
+      tState = "休眠冻结";
+    } else if (!pluginEnabled) {
+      title = "鱼的心已暂停";
+      sub = "在私聊发送 /心 on 或在配置页重新开启后恢复记录念头与小约定。";
+      tState = "已暂停";
+      pState = "已暂停";
+    } else if (asleep) {
+      title = compact ? `${p}正在熟睡，暂不冒新念头` : `${p}正在熟睡中`;
+      sub = "睡着期间不会冒出新念头，醒来后会随心跳自然想起些小事。";
+      tState = "睡醒后恢复";
+    } else if (!thoughtOn && !pEnabled) {
+      title = "念头与约定已暂停";
+      sub = "可在插件配置里随时重新开启念头与小约定。";
+      tState = "已关闭";
+    } else if (!thoughtOn) {
+      title = compact ? "念头生成已关闭" : `${p}这会儿没有小约定`;
+      sub = "念头生成已关闭；私聊里顺口许下的小约定仍会记在这里。";
+      tState = "已关闭";
+    } else if (!pEnabled) {
+      sub = "随心跳偶尔会冒出想被夸、想抱抱之类的小念头。";
+    }
+
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) subEl.textContent = sub;
+    if (tStateEl) tStateEl.textContent = tState;
+    if (pStateEl) pStateEl.textContent = pState;
   }
 
   function render(d) {
@@ -1673,6 +1762,7 @@
         d.settle_cooldown_left, d.last_let_go);
     });
     guard("小约定", () => renderPromises(d.promises || [], d.promises_enabled));
+    guard("念头与约定状态", () => syncThoughtsCardState(d));
     guard("主动说话", () => renderProactive(d));
     // recent 全是单边（历史遗留）时，改用 AstrBot 的真实对话历史
     const recent = Array.isArray(d.recent) ? d.recent : [];
@@ -2785,6 +2875,8 @@
       if (ID_EDITOR.open) closeIdentityEditor(true);
       SELECTED_PERSONA_ID = String(personaSelectEl.value || "").trim();
       writeSavedPersonaId(SELECTED_PERSONA_ID);
+      const pl = $("promiseList");
+      if (pl) pl.scrollTop = 0;
       load({ switching: true });
     });
   }
