@@ -1577,20 +1577,38 @@ def _hits_praise_soft(text: str) -> bool:
 
 
 # 鱼的代词只在这些亲昵/安抚动词之后（宾语位置）才视为「她」，避免把「她抱抱我」当成对她
-_FISH_PRON_CTX = "抱亲贴摸蹭牵拉搂哄疼宠想拍揉抚"
+_FISH_PRON_CTX = "抱亲贴摸蹭牵拉搂哄疼宠拍揉抚"
 # 代词后接「的 + 这些词」时说的是别人的东西（抱抱她的狗），不替换
 _FISH_PRON_OBJ_GUARD = "狗|猫|孩子|小孩|宠物|朋友"
+# 仅在括号 / 星号动作描写旁白片段内（（...） / (...) / *...* / ＊...＊）把鱼代词归一为「你」，
+# 纯正文里的「她 / 他 / TA」一律保留第三人称语义，避免倾诉他人时误判。
+_FISH_ACTION_SPAN_RE = re.compile(
+    r"[（(][^（）()\n]+[）)]"
+    r"|(?<![0-9A-Za-z])\*+(?!\s|\d)[^*\n]{1,80}(?<!\s)\*+(?![0-9A-Za-z])"
+    r"|＊(?!\s|\d)[^＊\n]{1,80}(?<!\s)＊"
+)
+# 动作旁白片段自身若已点名明确第三方人物（如「（我妈哭了，我就抱抱她）」），整段保持第三人称不替换
+_FISH_SPAN_THIRD_WORDS = (
+    "我妈", "我爸", "我女儿", "我儿子",
+    "我妹", "我姐", "我哥", "我弟",
+    "我朋友", "好朋友", "闺蜜", "前女友", "前男友", "前任",
+    "我室友", "我舍友", "我同事", "我同学", "别人",
+)
+# 独立词界的中性第三人称 TA（避免误伤 data / meta / TAXI）
+_THIRD_TA_RE = re.compile(r"(?<![A-Za-z])TA(?![A-Za-z])", re.IGNORECASE)
 _FISH_PRON_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
 
 def _fish_pronoun_to_you(text: str, fish_pron: str = "") -> str:
-    """把鱼自己的「他 / 她 / TA」在亲昵宾语位置替换成「你」，其余保持原样。
+    """仅在动作描写旁白（（...） / (...) / *...* / ＊...＊）内的肢体/安抚宾语位置把鱼代词换成「你」。
 
-    用于让「抱抱她」「摸摸她的头」「想她」这类第三人称称呼也能走「对她」的判定；
-    只替换动词后 0–2 字内的代词，主语位置（她抱抱我）与「其他 / 吉他 / 他们 / 她的狗 / data」不动。
+    用于让「（抱抱她）」「*摸摸他的头*」「(拉拉TA的手)」这类旁白动作也能走「对TA」的判定；
+    纯正文里的「抱抱她」「想她了」、含明确第三方人物的括号补充说明（（我妈哭了，我就抱抱她））
+    及旁白里的主语位置（（她抱抱我））、心理动词（（想她））、
+    「其他 / 吉他 / 她们 / 她的狗 / data」均保持原样，避免把倾诉他人误当成对鱼的亲昵。
     """
     t = (text or "").strip()
-    if not t or not fish_pron:
+    if not t or not fish_pron or not _FISH_ACTION_SPAN_RE.search(t):
         return t
     pat = _FISH_PRON_RE_CACHE.get(fish_pron)
     if pat is None:
@@ -1607,16 +1625,26 @@ def _fish_pronoun_to_you(text: str, fish_pron: str = "") -> str:
             flags,
         )
         _FISH_PRON_RE_CACHE[fish_pron] = pat
-    return pat.sub(lambda m: f"{m.group(1)}{m.group(2)}你", t)
+
+    def _replace_span(sm: re.Match[str]) -> str:
+        span = sm.group(0)
+        if any(w in span for w in _FISH_SPAN_THIRD_WORDS):
+            return span
+        return pat.sub(lambda m: f"{m.group(1)}{m.group(2)}你", span)
+
+    return _FISH_ACTION_SPAN_RE.sub(_replace_span, t)
 
 
 def _comfort_not_for_her(text: str, fish_pron: str = "") -> bool:
     """日常档里"乖/抱抱/想你/贴贴/摸摸头/蹭蹭"归入亲昵或安抚；但"狗挺乖的""猫过来贴贴""给猫顺毛"
-    说的是别人/别的东西，不能算对她。传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」。"""
+    或纯正文里提第三方（含独立 TA）说的是别人/别的东西，不能算对她。
+    传入 `fish_pron` 时先把动作描写旁白里的鱼代词宾语换成「你」。"""
     t = _fish_pronoun_to_you(text, fish_pron)
     if "你" in t:
         return False
-    return any(k in t for k in PRAISE_SOFT_THIRD + PRAISE_SOFT_OBJECT)
+    return any(k in t for k in PRAISE_SOFT_THIRD + PRAISE_SOFT_OBJECT) or bool(
+        _THIRD_TA_RE.search(t)
+    )
 
 
 def _clean_comfort_text(text: str) -> str:
@@ -1643,7 +1671,7 @@ def _has_comfort_kw(cleaned: str) -> bool:
 def _hits_affection(text: str, fish_pron: str = "") -> bool:
     """判断是否包含面向她的亲昵举动或想念（抱抱/贴贴/亲亲/摸摸头/蹭蹭/牵手/想你等）。
 
-    传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」，再判定与匹配关键词。
+    传入 `fish_pron` 时先把动作描写旁白里的鱼代词宾语换成「你」，再判定与匹配关键词。
     """
     t = _fish_pronoun_to_you(text, fish_pron)
     if not t or PRAISE_NEG_RE.search(t) or _comfort_not_for_her(t):
@@ -1662,7 +1690,7 @@ def _hits_affection(text: str, fish_pron: str = "") -> bool:
 def _hits_comfort(text: str, fish_pron: str = "") -> bool:
     """判断是否构成真诚哄/安抚/亲昵（剥离否定亲近词与非亲昵蹭蹭，保留「抱抱我」讨抱让路，排除夸奖否定与第三方）。
 
-    传入 `fish_pron` 时先把鱼的代词按宾语位置换成「你」，再判定与匹配关键词。
+    传入 `fish_pron` 时先把动作描写旁白里的鱼代词宾语换成「你」，再判定与匹配关键词。
     """
     t = _fish_pronoun_to_you(text, fish_pron)
     if not t or PRAISE_NEG_RE.search(t) or _comfort_not_for_her(t):
@@ -12901,7 +12929,7 @@ class EmotionCore(Star):
         # 1) 敷衍式哄（只在委屈以上才成立）
         dismissive_only = False
         if mode in (MODE_WRONGED, MODE_ANGRY, MODE_AFRAID, MODE_SHUT) and _hits_fake(t):
-            if _has_comfort_kw(_clean_comfort_text(t)):
+            if _has_comfort_kw(_clean_comfort_text(_fish_pronoun_to_you(t, self._fish_pronoun()))):
                 # 嘴上在哄，语气却在打发 → 哄的进度作废
                 events.append("fake_comfort")
                 st["comfort_streak"] = 0
