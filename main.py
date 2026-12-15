@@ -2396,7 +2396,7 @@ ADULT_STOP_EXACT = (
 ADULT_STOP = ADULT_STOP_HARD
 # 挽留/正向否定前缀（“别让我停下 / 不要停下来 / 还没停”）
 _STOP_HEAD_NEG_RE = re.compile(
-    r"(?:不要|别|不想|不能|不可以|不许|不会|并不是|不是|别让(?:我|你)?|不让(?:我|你)?|还没|没)$"
+    r"(?:不要|别|不想|不能|不可以|不许|不会|并不是|不是|别让(?:我|你)?|不让(?:我|你)?|还没|没)(?:再|一直|总|老)?$"
 )
 # 旁白/转述/欲拒还迎前缀（“嘴上说着不要继续 / 假装喊停一下”）
 _STOP_ROLEPLAY_PREFIX_RE = re.compile(
@@ -9426,6 +9426,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         block_new_consent: bool = False,
         defer_intimate_sleep_handoff: bool = False,
         pref_turn: dict | None = None,
+        choice_expanded: bool = False,
     ) -> bool:
         """从私聊鱼主或放行群聊的话里识别“明确同意/暂停/亲密完成”。
 
@@ -9484,7 +9485,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             # 2) 绝不再次触发 _apply_sage（防重复说「完事了 / 晚安 / 抱一会儿」二次掉欲）；
             # 3) 仅当鱼主本人（非戒心/非责怪/非暂停/非生气高怀疑/非软收尾）发出明确再次邀请时，提前结束冷却期。
             has_discomfort_s = any(p in raw for p in ADULT_DISCOMFORT_WORDS)
-            if self._is_adult_stop(raw, probe):
+            if not choice_expanded and self._is_adult_stop(raw, probe):
                 if is_group_non_owner:
                     return False
                 if (
@@ -9646,7 +9647,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 and climax_gate_ok
             )
 
-            stop_hit = self._is_adult_stop(raw, probe)
+            # 选项展开出的台词是代拟内容：其中的「别再停下来」之类不是喊停，真正的喊停只认本人亲自输入。
+            stop_hit = (not choice_expanded) and self._is_adult_stop(raw, probe)
             # 方案 A：高亲密私聊场内带明确留场缓和语境的「停一下，缓一缓 / 先停一下，抱着我」只停动作、保留场景，不落 2h 暂停锁。
             if (
                 stop_hit
@@ -15685,7 +15687,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
             # 在任何模型等待之前执行停止、删除和本轮去重后的本人反馈。
             self._pref_maintenance(time.time())
-            pref_turn = self._pref_begin(event, umo, text, defer_feedback=True)
+            pref_turn = self._pref_begin(
+                event, umo, text, defer_feedback=True,
+                choice_expanded=bool(expanded_owner_text),
+            )
             self._pref_link_event(event, pref_turn)
             if pref_turn and not is_group:
                 await self._pref_initialize(pref_turn["pref"], umo)
@@ -15788,6 +15793,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 umo,
                 speaker_guarded=member_guarded_before,
                 block_new_consent=has_blame_turn or pref_block,
+                choice_expanded=bool(expanded_owner_text),
                 defer_intimate_sleep_handoff=True,
                 pref_turn=pref_turn,
             )

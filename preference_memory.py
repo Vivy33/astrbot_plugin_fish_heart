@@ -65,8 +65,9 @@ _WORD = re.compile("|".join(f"(?P<{k}>{v})" for k, v in _VERBS.items()))
 _CUT = re.compile(r"[。！？!?,，、；;\n]|不过|但是|(?<!不)而是|然而")
 _EXAMPLE = re.compile(r"比如|例如|举例|假如|假设|要是|如果|转述|(?:他说|她说|别人说|听说|你说过)|"
                       r"历史摘要|梦里|梦中|梦见|档案[：:]|记忆[：:]|[“「『\"]")
-_NO = re.compile(r"(?<![特分区级])别(?!人|的|致|扭)|不要(?!紧|停)|(?<!可)不可以|不想(?:被|让|要|再|你)|不接受|"
-                 r"(?<!能)不能|不得|(?:不(?:会|想|可能|打算)?再?|没(?:有)?|未(?:曾)?)(?:同意|允许|许可|恢复)|"
+# 「别憋着/别急/别躲着我」是亲昵安抚，「舍不得/吻别」不是拒绝，都不能当成对她的限制。
+_NO = re.compile(r"(?<![特分区级告吻离道辞])别(?!人|的|致|扭|憋|客气|急|躲|忍|紧张|克制|怕|害羞|闭眼|说话)|不要(?!紧|停)|(?<!可)不可以|不想(?:被|让|要|再|你)|不接受|"
+                 r"(?<!能)不能|(?<![舍恨使怪由巴])不得|(?:不(?:会|想|可能|打算)?再?|没(?:有)?|未(?:曾)?)(?:同意|允许|许可|恢复)|"
                  r"(?:未经|未获|未取得|没(?:有)?(?:得到|经过|征得|取得)?).{0,5}(?:同意|允许|许可)|"
                  r"拒绝|禁止|不喜欢|不希望|讨厌|反感|厌恶|不愿意|不准|不许|停止|不需要|暂停|不要再")
 _AVERSION = re.compile(r"反感|讨厌|不喜欢|厌恶|不接受")
@@ -590,6 +591,22 @@ def _references(person, pending, now):
     return list(dict.fromkeys(k for k in refs if k in LABELS or ix.limit_label(k)))
 
 
+_ACTION_BLOCK = re.compile(r"（[^（）]*）|\([^()]*\)|\*[^*]*\*")
+
+
+def _merge_action_blocks(text):
+    """动作描写里的逗号不能把括号劈成两半，否则后半句的动作词会和台词里的「别」凑成拒绝。
+
+    括号里本身就是独立叫停（如「（不舒服）」）时保持原样，仍由后面的叫停规则处理。"""
+    def merge(match):
+        block = match[0]
+        pieces = [p for p in _CUT.split(block[1:-1]) if p]
+        if len(pieces) < 2 or any(_HALT.fullmatch(p) for p in pieces):
+            return block
+        return block[0] + "".join(pieces) + block[-1]
+    return _ACTION_BLOCK.sub(merge, text)
+
+
 def is_halt(text):
     """任务材料里仍识别独立叫停，不能从原文里的拒绝措辞推断本人的长期反感。"""
     return bool(_HALT.fullmatch(text))
@@ -607,7 +624,8 @@ def receive(person, text, contexts, now, enabled=True, tz=None, *, group=False):
     if not text:
         return result
     ctx = _contexts(contexts)
-    parts = [c for c in _CUT.split(ix.join_phase(text)) if c]
+    joined = _merge_action_blocks(ix.join_phase(text))
+    parts = [c for c in _CUT.split(joined) if c]
     positive = []
     example = _EXAMPLE.search(text)
     for i, raw in enumerate(parts):
@@ -633,7 +651,7 @@ def receive(person, text, contexts, now, enabled=True, tz=None, *, group=False):
             if len(refs) == 1:
                 keys = refs
         if example and not _HALT.fullmatch(clause) and not (
-                _NO.search(clause) and re.search(r"(?:但是|但|不过|其实|现在|。|！|!|；|;|\n)" + re.escape(raw), text)):
+                _NO.search(clause) and re.search(r"(?:但是|但|不过|其实|现在|。|！|!|；|;|\n)" + re.escape(raw), joined)):
             continue
         if _DELETE.search(clause):
             if not enabled:

@@ -1078,7 +1078,7 @@ class PreferenceRuntime:
                 return rate / 2 if token["chat"] else 0.
         return rate
 
-    def _pref_begin(self, event, umo, text, *, defer_feedback=False):
+    def _pref_begin(self, event, umo, text, *, defer_feedback=False, choice_expanded=False):
         key = self._pref_identity(umo, event)
         if not key:
             return None
@@ -1102,12 +1102,16 @@ class PreferenceRuntime:
             if "bedtime" in old and "bedtime" not in contexts:
                 contexts.append("bedtime")
         before = {k: copy.deepcopy(person[k]) for k in ("prefs", "pref_quiet", "limits") if k in person}
+        choice_expanded = bool(choice_expanded and not group)
         short_pause = (
             (not group)
+            and not choice_expanded
             and callable(getattr(self, "_is_pref_short_pause_override", None))
             and bool(self._is_pref_short_pause_override(event, text, umo))
         )
-        if short_pause:
+        if short_pause or choice_expanded:
+            # 展开后的选项是系统代拟、本人选用的台词，不是本人的新表态：
+            # 台词里的「别憋着」不能被当成拒绝或喊停，也不能从中抽取喜好或限制。
             person.pop("pref_question", None)
             person.pop("pref_once", None)
             info = {"stop": False, "refused": [], "disliked": [], "changed": False, "reply": ""}
@@ -1251,7 +1255,9 @@ class PreferenceRuntime:
             return
         if not token["chat"]:
             person["sent_at"] = now
-        if _STOP.fullmatch(text.strip()):
+        if _STOP.fullmatch(text.strip()) and not (
+                token.get("stop") or token.get("closed") or token.get("result")):
+            # 本轮已由本人侧记过拒绝或已收尾时，她附和的「停下吧」不再二次升级为 2 小时暂停锁。
             self._pref_cancel(pref, person)
             person.pop("pending", None)
             person.pop("wish", None)
