@@ -245,12 +245,13 @@
     return null;
   }
 
-  /** 计算「隐藏的欲」7 阶色温与颤动档位 */
+  /** 计算「隐藏的欲」7 阶色温、颤动档位与脉冲波档位 */
   function computeDesireVisual(d) {
     if (!d || !d.desire_awakened || !Number.isFinite(Number(d.desire))) {
-      return { tier: "low", tremor: "none", particles: "off" };
+      return { tier: "low", tremor: "none", particles: "off", pulseBar: "off" };
     }
     const val = clamp(d.desire, 0, 100);
+    const full100 = val >= 99.5;
     const cx = (d.desire_climax && typeof d.desire_climax === "object") ? d.desire_climax : {};
     const traits = (d.desire_traits && typeof d.desire_traits === "object") ? d.desire_traits : {};
     const cxActive = !!(cx.enabled && cx.active);
@@ -259,36 +260,36 @@
     const sway = Math.max(0, Math.min(3, Math.floor(Number(traits.scene_level) || 0)));
 
     if (d.desire_sage_active || d.desire_bond_full === false) {
-      return { tier: "sage", tremor: "none", particles: "off" };
+      return { tier: "sage", tremor: "none", particles: "off", pulseBar: "off" };
     }
     const asleep = !!(d.sleep && (d.sleep.asleep || d.sleep.catch_up_nap));
     const suppressed = asleep || (String(d.mode || "calm") !== "calm") || (Number(d.doubt_level || 0) >= 2 && !cxActive);
     if (suppressed) {
-      return { tier: val >= 40 ? "warming" : "low", tremor: "none", particles: "off" };
+      return { tier: val >= 40 ? "warming" : "low", tremor: "none", particles: "off", pulseBar: "off" };
     }
     if (isInstant) {
       if (phase === "afterglow") {
-        return { tier: "instant-afterglow", tremor: "wave", particles: "instant-soft" };
+        return { tier: "instant-afterglow", tremor: "wave", particles: "instant-soft", pulseBar: "off" };
       }
-      return { tier: "instant", tremor: "intense", particles: "instant" };
+      return { tier: "instant", tremor: "intense", particles: "instant", pulseBar: "instant" };
     }
     if ((cxActive && phase === "edge") || sway >= 3) {
-      return { tier: "edge", tremor: "intense", particles: "edge" };
+      return { tier: "edge", tremor: "intense", particles: "edge", pulseBar: "edge" };
     }
     if (cxActive && (cx.rematch_active || cx.fish_wants_more || phase === "owner_first")) {
-      return { tier: "unsatisfied", tremor: "med", particles: "hot" };
+      return { tier: "unsatisfied", tremor: "med", particles: "hot", pulseBar: full100 ? "full" : "off" };
     }
     if (cxActive && phase === "afterglow") {
-      return { tier: "afterglow", tremor: "wave", particles: "afterglow" };
+      return { tier: "afterglow", tremor: "wave", particles: "afterglow", pulseBar: "off" };
     }
     if (d.desire_unsatisfied || val >= 75) {
-      return { tier: "unsatisfied", tremor: "med", particles: "hot" };
+      return { tier: "unsatisfied", tremor: "med", particles: "hot", pulseBar: full100 ? "full" : "off" };
     }
     if ((cxActive && phase === "warming") || sway >= 1 || val >= 40) {
       const tr = (cxActive && phase === "warming") || sway >= 2 ? "soft" : "calm-breath";
-      return { tier: "warming", tremor: tr, particles: val >= 52 || cxActive ? "warm" : "low" };
+      return { tier: "warming", tremor: tr, particles: val >= 52 || cxActive ? "warm" : "low", pulseBar: "off" };
     }
-    return { tier: "low", tremor: "calm-breath", particles: "low" };
+    return { tier: "low", tremor: "calm-breath", particles: "low", pulseBar: "off" };
   }
 
   /** 计算顶栏心率与色泽状态 */
@@ -475,17 +476,17 @@
       }
       if (kind === "desire-instant") {
         return light
-          ? ["#a21caf", "#e11d48", "#c026d3"]
-          : ["#e879f9", "#f43f5e", "#f5d0fe"];
+          ? ["#a21caf", "#e11d48", "#db2777", "#c026d3"]
+          : ["#f0abfc", "#fb7185", "#f472b6", "#e879f9"];
       }
       if (kind === "desire-hot") {
         return light
-          ? ["#e11d48", "#ea580c", "#db2777"]
-          : ["#fb7185", "#f43f5e", "#fdba74"];
+          ? ["#e11d48", "#db2777", "#ec4899", "#f43f5e"]
+          : ["#fb7185", "#f472b6", "#fda4af", "#ec4899"];
       }
       if (kind === "desire-afterglow") {
         return light
-          ? ["#db2777", "#ec4899", "#f43f5e"]
+          ? ["#db2777", "#ec4899", "#f472b6"]
           : ["#f9a8d4", "#fbcfe8", "#fda4af"];
       }
       const g = this.profile.gender;
@@ -556,20 +557,25 @@
         alpha = 0.16 + Math.random() * 0.2;
       } else if (kind === "desire-instant") {
         vx = (Math.random() - 0.5) * 18;
-        vy = -(24 + Math.random() * 34);
-        r = 1.5 + Math.random() * 2.3;
-        alpha = 0.34 + Math.random() * 0.42;
-        shape = Math.random() < 0.25 ? "star" : "dot";
+        vy = -(22 + Math.random() * 32);
+        r = 1.6 + Math.random() * 2.4;
+        alpha = 0.36 + Math.random() * 0.42;
+        const roll = Math.random();
+        shape = roll < 0.24 ? "star" : (roll < 0.48 ? "heart" : (roll < 0.72 ? "petal" : "dot"));
       } else if (kind === "desire-hot") {
-        vx = (Math.random() - 0.5) * 12;
-        vy = -(16 + Math.random() * 26);
-        r = 1.6 + Math.random() * 2.3;
-        alpha = 0.32 + Math.random() * 0.38;
+        vx = (Math.random() - 0.5) * 13;
+        vy = -(14 + Math.random() * 24);
+        r = 1.7 + Math.random() * 2.4;
+        alpha = 0.34 + Math.random() * 0.38;
+        const roll = Math.random();
+        shape = roll < 0.34 ? "petal" : (roll < 0.54 ? "heart" : "dot");
       } else if (kind === "desire-afterglow") {
-        vx = (Math.random() - 0.5) * 8;
-        vy = -(7 + Math.random() * 12);
-        r = 1.8 + Math.random() * 2.5;
-        alpha = 0.26 + Math.random() * 0.32;
+        vx = (Math.random() - 0.5) * 9;
+        vy = -(6 + Math.random() * 11);
+        r = 1.9 + Math.random() * 2.5;
+        alpha = 0.28 + Math.random() * 0.34;
+        const roll = Math.random();
+        shape = roll < 0.42 ? "petal" : (roll < 0.62 ? "heart" : "dot");
       } else {
         // calm: 深海柔光微泡
         vx = (Math.random() - 0.5) * 7;
@@ -688,6 +694,36 @@
           ctx.quadraticCurveTo(p.x, p.y, p.x - s, p.y);
           ctx.quadraticCurveTo(p.x, p.y, p.x, p.y - s);
           ctx.fill();
+        } else if (p.shape === "petal") {
+          const rot = nowSec * 0.9 + p.phase;
+          const rw = p.r * 2.2;
+          const rh = p.r * 1.15;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(rot);
+          ctx.beginPath();
+          ctx.moveTo(0, -rh);
+          ctx.quadraticCurveTo(rw, -rh * 0.6, rw * 0.9, 0);
+          ctx.quadraticCurveTo(rw, rh * 0.6, 0, rh);
+          ctx.quadraticCurveTo(-rw * 0.75, rh * 0.45, -rw * 0.85, 0);
+          ctx.quadraticCurveTo(-rw * 0.75, -rh * 0.45, 0, -rh);
+          ctx.fill();
+        } else if (p.shape === "heart") {
+          const s = p.r * 1.35;
+          const tilt = Math.sin(nowSec * 1.6 + p.phase) * 0.18;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(tilt);
+          if (!light) {
+            ctx.globalAlpha = a * 0.22;
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 2.1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = a;
+          }
+          ctx.beginPath();
+          ctx.moveTo(0, s * 0.95);
+          ctx.bezierCurveTo(-s * 1.35, s * 0.15, -s * 1.2, -s * 0.95, 0, -s * 0.35);
+          ctx.bezierCurveTo(s * 1.2, -s * 0.95, s * 1.35, s * 0.15, 0, s * 0.95);
+          ctx.fill();
         } else if (p.shape === "bubble") {
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -760,32 +796,65 @@
       const light = isLightTheme();
       if (this.mode === "instant" || this.mode === "instant-soft") {
         return light
-          ? ["#a21caf", "#e11d48", "#c026d3"]
-          : ["#e879f9", "#f43f5e", "#f5d0fe"];
+          ? ["#a21caf", "#e11d48", "#db2777", "#c026d3"]
+          : ["#f0abfc", "#fb7185", "#f9a8d4", "#e879f9"];
       }
       if (this.mode === "edge") {
         return light
-          ? ["#e11d48", "#db2777", "#f97316"]
-          : ["#fb7185", "#f43f5e", "#fda4af"];
+          ? ["#e11d48", "#db2777", "#c026d3", "#f43f5e"]
+          : ["#fb7185", "#f472b6", "#f0abfc", "#fda4af"];
       }
       if (this.mode === "afterglow") {
         return light
-          ? ["#db2777", "#ec4899", "#f472b6"]
-          : ["#f9a8d4", "#fbcfe8", "#fda4af"];
+          ? ["#db2777", "#ec4899", "#f472b6", "#e11d48"]
+          : ["#f9a8d4", "#fbcfe8", "#fda4af", "#f472b6"];
       }
       if (this.mode === "hot") {
         return light
-          ? ["#ea580c", "#e11d48", "#f97316"]
-          : ["#fb7185", "#fb923c", "#fdba74"];
+          ? ["#e11d48", "#db2777", "#ec4899", "#f43f5e"]
+          : ["#fb7185", "#f472b6", "#ec4899", "#fda4af"];
       }
       if (this.mode === "low") {
         return light
-          ? ["#d97706", "#f59e0b"]
-          : ["#fcd34d", "#f6ad55"];
+          ? ["#db2777", "#f472b6", "#fb7185"]
+          : ["#fda4af", "#f9a8d4", "#fecdd3"];
       }
       return light
-        ? ["#d97706", "#ea580c"]
-        : ["#f6ad55", "#fdba74"];
+        ? ["#db2777", "#e11d48", "#f472b6"]
+        : ["#fb7185", "#f472b6", "#f9a8d4"];
+    }
+
+    _pickShape() {
+      const r = Math.random();
+      if (this.mode === "instant") {
+        if (r < 0.28) return "heart";
+        if (r < 0.56) return "petal";
+        if (r < 0.78) return "spark";
+        return "bokeh";
+      }
+      if (this.mode === "edge") {
+        if (r < 0.3) return "heart";
+        if (r < 0.62) return "petal";
+        if (r < 0.8) return "spark";
+        return "bokeh";
+      }
+      if (this.mode === "hot") {
+        if (r < 0.24) return "heart";
+        if (r < 0.6) return "petal";
+        if (r < 0.72) return "spark";
+        return "bokeh";
+      }
+      if (this.mode === "afterglow" || this.mode === "instant-soft") {
+        if (r < 0.48) return "petal";
+        if (r < 0.72) return "heart";
+        return "bokeh";
+      }
+      if (this.mode === "warm") {
+        if (r < 0.4) return "petal";
+        if (r < 0.58) return "heart";
+        return "bokeh";
+      }
+      return r < 0.45 ? "petal" : "bokeh";
     }
 
     _spawn(randomY) {
@@ -793,31 +862,36 @@
       const fast = this.mode === "instant" || this.mode === "edge";
       const low = this.mode === "low";
       const soft = low || this.mode === "afterglow" || this.mode === "instant-soft" || this.mode === "warm";
+      const shape = this._pickShape();
+      const isPetal = shape === "petal";
       return {
         x: Math.random() * Math.max(100, this.w),
-        y: randomY ? Math.random() * Math.max(80, this.h) : Math.max(80, this.h) + 8,
-        vx: (Math.random() - 0.5) * (fast ? 16 : (low ? 4 : 8)),
-        vy: -(fast ? (18 + Math.random() * 24) : (low ? (3.5 + Math.random() * 4.5) : (soft ? (6 + Math.random() * 10) : (12 + Math.random() * 16)))),
-        r: (fast ? 1.5 : (low ? 1.4 : 1.8)) + Math.random() * (low ? 1.6 : 2.4),
-        alpha: (fast ? 0.34 : (low ? 0.16 : 0.24)) + Math.random() * (low ? 0.22 : 0.3),
+        y: randomY ? Math.random() * Math.max(80, this.h) : Math.max(80, this.h) + 10,
+        vx: (Math.random() - 0.5) * (fast ? 18 : (low ? 5 : 10)),
+        vy: -(fast ? (16 + Math.random() * 24) : (low ? (4 + Math.random() * 5) : (soft ? (6.5 + Math.random() * 10) : (11 + Math.random() * 17)))),
+        r: (isPetal ? 2.2 : (fast ? 1.8 : (low ? 1.6 : 2.0))) + Math.random() * (low ? 1.8 : 2.6),
+        alpha: (fast ? 0.36 : (low ? 0.2 : 0.28)) + Math.random() * (low ? 0.24 : 0.32),
         color: colors[Math.floor(Math.random() * colors.length)],
+        shape,
         phase: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * (fast ? 2.4 : 1.3),
+        angle: Math.random() * Math.PI * 2,
       };
     }
 
     _rebuild() {
       const mobile = isMobileViewport();
       const countMap = {
-        instant: 26,
-        edge: 24,
-        hot: 18,
-        "instant-soft": 16,
-        afterglow: 14,
-        warm: 11,
-        low: 6,
+        instant: 40,
+        edge: 36,
+        hot: 28,
+        "instant-soft": 24,
+        afterglow: 24,
+        warm: 18,
+        low: 10,
       };
       let n = countMap[this.mode] || 0;
-      if (mobile) n = Math.max(this.mode === "low" ? 4 : 0, Math.round(n * 0.55));
+      if (mobile) n = Math.max(this.mode === "low" ? 5 : 0, Math.round(n * 0.55));
       this.dots = [];
       for (let i = 0; i < n; i++) this.dots.push(this._spawn(true));
     }
@@ -840,34 +914,357 @@
 
       for (let i = 0; i < this.dots.length; i++) {
         const p = this.dots[i];
-        p.x += (p.vx + Math.sin(nowSec * (fast ? 3.6 : 1.5) + p.phase) * (fast ? 14 : 6)) * dt;
+        const swayAmp = p.shape === "petal" ? (fast ? 22 : 13) : (fast ? 15 : 7);
+        p.x += (p.vx + Math.sin(nowSec * (fast ? 3.2 : 1.45) + p.phase) * swayAmp) * dt;
         p.y += p.vy * dt;
-        if (p.y < -12) {
-          p.y = this.h + 8;
+        p.angle += p.spin * dt;
+        if (p.y < -14) {
+          p.y = this.h + 10;
           p.x = Math.random() * this.w;
         }
-        if (p.x < -10) p.x = this.w + 8;
-        else if (p.x > this.w + 10) p.x = -8;
+        if (p.x < -14) p.x = this.w + 10;
+        else if (p.x > this.w + 14) p.x = -10;
 
-        // 顶部柔和渐隐，像升腾消散的热雾
-        const yFade = clamp(p.y / (this.h * 0.32), 0, 1);
-        const tw = 0.72 + 0.28 * Math.sin(nowSec * 3.1 + p.phase);
-        const a = clamp(p.alpha * yFade * tw * (light ? 0.72 : 1), 0, 0.78);
+        // 顶部柔和渐隐，像升腾消散的桃色香雾与花瓣
+        const yFade = clamp(p.y / (this.h * 0.28), 0, 1);
+        const tw = 0.7 + 0.3 * Math.sin(nowSec * (p.shape === "spark" ? 5.2 : 2.8) + p.phase);
+        const a = clamp(p.alpha * yFade * tw * (light ? 0.72 : 1), 0, 0.82);
 
         ctx.save();
         ctx.fillStyle = p.color;
-        if (!light) {
-          ctx.globalAlpha = a * 0.26;
+
+        if (p.shape === "petal") {
+          const rw = p.r * 2.15;
+          const rh = p.r * 1.1;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.angle);
+          if (!light) {
+            ctx.globalAlpha = a * 0.2;
+            ctx.beginPath();
+            ctx.arc(0, 0, rw * 1.15, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = a * 0.92;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * 2.6, 0, Math.PI * 2);
+          ctx.moveTo(0, -rh);
+          ctx.quadraticCurveTo(rw, -rh * 0.65, rw * 0.92, 0);
+          ctx.quadraticCurveTo(rw, rh * 0.65, 0, rh);
+          ctx.quadraticCurveTo(-rw * 0.7, rh * 0.45, -rw * 0.82, 0);
+          ctx.quadraticCurveTo(-rw * 0.7, -rh * 0.45, 0, -rh);
+          ctx.fill();
+        } else if (p.shape === "heart") {
+          const s = p.r * 1.32;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(Math.sin(nowSec * 1.8 + p.phase) * 0.22);
+          if (!light) {
+            ctx.globalAlpha = a * 0.22;
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = a * 0.95;
+          ctx.beginPath();
+          ctx.moveTo(0, s * 0.95);
+          ctx.bezierCurveTo(-s * 1.35, s * 0.15, -s * 1.2, -s * 0.95, 0, -s * 0.35);
+          ctx.bezierCurveTo(s * 1.2, -s * 0.95, s * 1.35, s * 0.15, 0, s * 0.95);
+          ctx.fill();
+        } else if (p.shape === "spark") {
+          const s = p.r * 2.1;
+          if (!light) {
+            ctx.globalAlpha = a * 0.24;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, s * 1.25, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = a;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y - s);
+          ctx.quadraticCurveTo(p.x, p.y, p.x + s, p.y);
+          ctx.quadraticCurveTo(p.x, p.y, p.x, p.y + s);
+          ctx.quadraticCurveTo(p.x, p.y, p.x - s, p.y);
+          ctx.quadraticCurveTo(p.x, p.y, p.x, p.y - s);
+          ctx.fill();
+        } else {
+          if (!light) {
+            ctx.globalAlpha = a * 0.24;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r * 2.9, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = a * 0.88;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
           ctx.fill();
         }
-        ctx.globalAlpha = a;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
       }
+    }
+  }
+
+  /* ---------------- 2b. 「隐藏的欲」满格/临界/瞬潮桃色活体心跳脉冲波 ---------------- */
+
+  class DesirePulseBar {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas ? canvas.getContext("2d") : null;
+      this.barEl = canvas ? canvas.parentElement : null;
+      this.cardEl = (this.barEl && this.barEl.closest) ? this.barEl.closest(".card-desire") : null;
+      this.w = 0;
+      this.h = 0;
+      this.dpr = 1;
+      this.mode = "off";
+      this._xs = null;
+      this._ys = null;
+      this._steps = 0;
+      this._gradKey = "";
+      this._fillGrad = null;
+      this._lineGrad = null;
+    }
+
+    resize() {
+      if (!this.canvas || !this.ctx || !this.barEl) return;
+      const rect = this.barEl.getBoundingClientRect();
+      if (rect.width < 12 || rect.height < 8) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (Math.abs(rect.width - this.w) < 0.8 && Math.abs(rect.height - this.h) < 0.8 && this.dpr === dpr) {
+        return;
+      }
+      this.w = rect.width;
+      this.h = rect.height;
+      this.dpr = dpr;
+      this.canvas.width = Math.round(this.w * dpr);
+      this.canvas.height = Math.round(this.h * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this._gradKey = "";
+    }
+
+    setMode(mode) {
+      const next = mode || "off";
+      if (this.mode === next) return;
+      this.mode = next;
+      this._gradKey = "";
+      if (this.mode === "off") {
+        this.clear();
+        return;
+      }
+      this.resize();
+    }
+
+    clear() {
+      if (this.ctx) this.ctx.clearRect(0, 0, this.w, this.h);
+    }
+
+    _ensureBuffers(steps) {
+      if (this._steps === steps && this._xs && this._ys) return;
+      this._steps = steps;
+      this._xs = new Float32Array(steps + 1);
+      this._ys = new Float32Array(steps + 1);
+    }
+
+    _ensureGradients(ctx, pal, light) {
+      const key = `${this.mode}|${light ? 1 : 0}|${Math.round(this.w)}|${Math.round(this.h)}`;
+      if (this._gradKey === key && this._fillGrad && this._lineGrad) return;
+      this._gradKey = key;
+      const fg = ctx.createLinearGradient(0, 2, 0, this.h);
+      fg.addColorStop(0, pal.fillTop);
+      fg.addColorStop(1, pal.fillBot);
+      this._fillGrad = fg;
+
+      const lg = ctx.createLinearGradient(0, 0, this.w, 0);
+      lg.addColorStop(0, pal.a);
+      lg.addColorStop(0.5, pal.b);
+      lg.addColorStop(1, pal.c);
+      this._lineGrad = lg;
+    }
+
+    _tracePolyline(ctx, xs, ys, count) {
+      ctx.beginPath();
+      ctx.moveTo(xs[0], ys[0]);
+      for (let i = 1; i <= count; i++) ctx.lineTo(xs[i], ys[i]);
+    }
+
+    _smoothstep(edge0, edge1, x) {
+      const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+
+    _beatImpulse(u, mode) {
+      const p = 0.16 * Math.exp(-Math.pow((u - 0.2) / 0.048, 2));
+      const q = -0.2 * Math.exp(-Math.pow((u - 0.335) / 0.017, 2));
+      const r = 1.0 * Math.exp(-Math.pow((u - 0.375) / 0.021, 2));
+      const s = -0.34 * Math.exp(-Math.pow((u - 0.42) / 0.02, 2));
+      const t = 0.25 * Math.exp(-Math.pow((u - 0.56) / 0.068, 2));
+      let v = p + q + r + s + t;
+      if (mode === "instant") {
+        // 一触即潮：主峰后叠加二次连潮高脉冲
+        v += 0.62 * Math.exp(-Math.pow((u - 0.72) / 0.024, 2));
+        v -= 0.18 * Math.exp(-Math.pow((u - 0.765) / 0.018, 2));
+      } else if (mode === "edge") {
+        // 临界失控：余波轻微二次喘息波峰
+        v += 0.26 * Math.exp(-Math.pow((u - 0.74) / 0.03, 2));
+      }
+      return v;
+    }
+
+    _sampleY(nx, nowSec, mode, phaseOffset, ampScale) {
+      const cycles = mode === "instant" ? 4.4 : (mode === "edge" ? 3.7 : 3.0);
+      const speed = mode === "instant" ? 1.55 : (mode === "edge" ? 1.2 : 0.88);
+      const raw = nx * cycles - nowSec * speed + phaseOffset;
+      const u = raw - Math.floor(raw);
+      const env = this._smoothstep(0.0, 0.075, nx) * this._smoothstep(1.0, 0.925, nx);
+      const breath = 0.9 + 0.1 * Math.sin(nowSec * (mode === "instant" ? 5.6 : 3.2) + nx * 5.0);
+      const baseRipple = Math.sin(nx * 18.0 - nowSec * 5.4) * (mode === "full" ? 0.028 : 0.048);
+      const imp = (this._beatImpulse(u, mode) + baseRipple) * env * breath;
+      const cy = this.h * 0.58;
+      const amp = this.h * (mode === "instant" ? 0.44 : (mode === "edge" ? 0.42 : 0.37)) * ampScale;
+      return cy - imp * amp;
+    }
+
+    _colors(light) {
+      if (this.mode === "instant") {
+        return light
+          ? { a: "#a21caf", b: "#e11d48", c: "#d946ef", head: "#ffffff", fillTop: "rgba(192, 38, 211, 0.28)", fillBot: "rgba(225, 29, 72, 0.02)", base: "rgba(192, 38, 211, 0.22)" }
+          : { a: "#e879f9", b: "#fb7185", c: "#f5d0fe", head: "#ffffff", fillTop: "rgba(232, 121, 249, 0.36)", fillBot: "rgba(244, 63, 94, 0.0)", base: "rgba(240, 171, 252, 0.24)" };
+      }
+      if (this.mode === "edge") {
+        return light
+          ? { a: "#e11d48", b: "#db2777", c: "#c026d3", head: "#ffffff", fillTop: "rgba(225, 29, 72, 0.24)", fillBot: "rgba(219, 39, 119, 0.02)", base: "rgba(225, 29, 72, 0.2)" }
+          : { a: "#fb7185", b: "#f43f5e", c: "#f0abfc", head: "#fff1f5", fillTop: "rgba(244, 63, 94, 0.34)", fillBot: "rgba(236, 72, 153, 0.0)", base: "rgba(251, 113, 133, 0.24)" };
+      }
+      return light
+        ? { a: "#f43f5e", b: "#ec4899", c: "#fb7185", head: "#ffffff", fillTop: "rgba(244, 63, 94, 0.22)", fillBot: "rgba(236, 72, 153, 0.02)", base: "rgba(236, 72, 153, 0.2)" }
+        : { a: "#fda4af", b: "#f43f5e", c: "#f472b6", head: "#fff5f7", fillTop: "rgba(244, 114, 182, 0.3)", fillBot: "rgba(244, 63, 94, 0.0)", base: "rgba(253, 164, 175, 0.22)" };
+    }
+
+    step(dt, nowSec) {
+      if (!this.ctx || this.mode === "off") return;
+      const card = this.cardEl;
+      if (!this.barEl || !card || card.hidden || card.offsetParent === null) return;
+      if (this.w < 12 || this.h < 20) this.resize();
+      if (this.w < 12 || this.h < 10) return;
+
+      const ctx = this.ctx;
+      const w = this.w;
+      const h = this.h;
+      const light = isLightTheme();
+      const pal = this._colors(light);
+      const cy = h * 0.58;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // 1. 细腻桃色中轴丝线
+      ctx.save();
+      ctx.strokeStyle = pal.base;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(6, cy);
+      ctx.lineTo(w - 6, cy);
+      ctx.stroke();
+
+      const steps = Math.max(72, Math.min(180, Math.round(w / 3.2)));
+      this._ensureBuffers(steps);
+      this._ensureGradients(ctx, pal, light);
+      const xs = this._xs;
+      const ys = this._ys;
+      for (let i = 0; i <= steps; i++) {
+        const nx = i / steps;
+        xs[i] = nx * w;
+        ys[i] = this._sampleY(nx, nowSec, this.mode, 0, 1);
+      }
+
+      // 2. 波形下方柔光渐变铺底
+      ctx.fillStyle = this._fillGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let i = 0; i <= steps; i++) ctx.lineTo(xs[i], ys[i]);
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // 3. 临界 / 一触即潮附加半透明错相丝影双波
+      if (this.mode === "edge" || this.mode === "instant") {
+        ctx.strokeStyle = pal.c;
+        ctx.globalAlpha = light ? 0.28 : 0.34;
+        ctx.lineWidth = 1.4;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const nx = i / steps;
+          const gy = this._sampleY(nx, nowSec, this.mode, -0.055, 0.86);
+          if (i === 0) ctx.moveTo(xs[i], gy);
+          else ctx.lineTo(xs[i], gy);
+        }
+        ctx.stroke();
+      }
+
+      // 4. 多层发光桃色主脉波（纯多层描边替代 shadowBlur，零性能开销）
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = this._lineGrad;
+
+      if (!light) {
+        ctx.globalAlpha = 0.2;
+        ctx.lineWidth = 6.2;
+        this._tracePolyline(ctx, xs, ys, steps);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.44;
+        ctx.lineWidth = 3.1;
+        this._tracePolyline(ctx, xs, ys, steps);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = 0.24;
+        ctx.lineWidth = 4.4;
+        this._tracePolyline(ctx, xs, ys, steps);
+        ctx.stroke();
+      }
+
+      ctx.globalAlpha = 0.98;
+      ctx.lineWidth = 1.75;
+      this._tracePolyline(ctx, xs, ys, steps);
+      ctx.stroke();
+
+      // 5. 沿脉波高速掠过的亮桃光点与贴波彗尾
+      const scanSpeed = this.mode === "instant" ? 0.72 : (this.mode === "edge" ? 0.56 : 0.42);
+      const scanNx = ((nowSec * scanSpeed) % 1.16) - 0.08;
+      if (scanNx > 0.02 && scanNx < 0.98) {
+        const tailLen = 0.085;
+        const tailSteps = 8;
+        ctx.strokeStyle = pal.head;
+        ctx.lineWidth = 2.4;
+        for (let t = 0; t < tailSteps; t++) {
+          const n0 = scanNx - tailLen * (1 - t / tailSteps);
+          const n1 = scanNx - tailLen * (1 - (t + 1) / tailSteps);
+          if (n1 <= 0.01 || n0 >= 0.99) continue;
+          const frac = (t + 1) / tailSteps;
+          ctx.globalAlpha = frac * frac * (light ? 0.45 : 0.62);
+          ctx.beginPath();
+          ctx.moveTo(clamp(n0, 0, 1) * w, this._sampleY(clamp(n0, 0, 1), nowSec, this.mode, 0, 1));
+          ctx.lineTo(clamp(n1, 0, 1) * w, this._sampleY(clamp(n1, 0, 1), nowSec, this.mode, 0, 1));
+          ctx.stroke();
+        }
+
+        const hx = scanNx * w;
+        const hy = this._sampleY(scanNx, nowSec, this.mode, 0, 1);
+        ctx.fillStyle = pal.b;
+        ctx.globalAlpha = light ? 0.26 : 0.34;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 8.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = pal.c;
+        ctx.globalAlpha = light ? 0.6 : 0.68;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = pal.head;
+        ctx.globalAlpha = 0.98;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
   }
 
@@ -1404,6 +1801,7 @@
     level: "full",
     ambient: null,
     desireLocal: null,
+    desirePulse: null,
     radar: null,
     lastState: null,
     lastSnapshot: null,
@@ -1424,6 +1822,7 @@
 
       this.ambient = new AmbientParticleLayer(document.getElementById("fxBgCanvas"));
       this.desireLocal = new DesireLocalParticles(document.getElementById("fxDesireCanvas"));
+      this.desirePulse = new DesirePulseBar(document.getElementById("desirePulseCanvas"));
       this.radar = new LivingRadar(
         document.getElementById("radar"),
         document.getElementById("radarTip"),
@@ -1441,14 +1840,20 @@
       window.addEventListener("resize", () => {
         if (this.ambient) this.ambient.resize();
         if (this.desireLocal) this.desireLocal.resize();
+        if (this.desirePulse) this.desirePulse.resize();
       }, { passive: true });
 
       const desireCardEl = document.getElementById("desireCard");
-      if (desireCardEl && typeof ResizeObserver === "function") {
-        const ro = new ResizeObserver(() => {
-          if (this.desireLocal) this.desireLocal.resize();
-        });
-        ro.observe(desireCardEl);
+      const desireBarEl = document.getElementById("desireBar");
+      if (typeof ResizeObserver === "function") {
+        if (desireCardEl) {
+          const ro = new ResizeObserver(() => {
+            if (this.desireLocal) this.desireLocal.resize();
+            if (this.desirePulse) this.desirePulse.resize();
+          });
+          ro.observe(desireCardEl);
+          if (desireBarEl) ro.observe(desireBarEl);
+        }
       }
 
       if (typeof MutationObserver === "function") {
@@ -1479,14 +1884,21 @@
       if (this.level !== "full") {
         if (this.ambient) this.ambient.clear();
         if (this.desireLocal) this.desireLocal.setMode("off");
+        if (this.desirePulse) this.desirePulse.setMode("off");
+        const desireCard = document.getElementById("desireCard");
+        if (desireCard) desireCard.dataset.desirePulse = "off";
       } else {
         if (this.ambient) this.ambient.resize();
+        const dv = this.lastState ? computeDesireVisual(this.lastState) : null;
+        const desireCard = document.getElementById("desireCard");
+        if (desireCard && dv) desireCard.dataset.desirePulse = dv.pulseBar;
         if (this.desireLocal) {
           this.desireLocal.resize();
-          if (this.lastState) {
-            const dv = computeDesireVisual(this.lastState);
-            this.desireLocal.setMode(dv.particles);
-          }
+          if (dv) this.desireLocal.setMode(dv.particles);
+        }
+        if (this.desirePulse) {
+          if (dv) this.desirePulse.setMode(dv.pulseBar);
+          this.desirePulse.resize();
         }
       }
       if (this.lastState && this.radar) {
@@ -1567,15 +1979,20 @@
         else heartBox.style.removeProperty("--heart-color");
       }
 
-      // 3. 「隐藏的欲」7 阶色温、颤动档位与卡内局部微粒
+      // 3. 「隐藏的欲」7 阶色温、颤动档位、满格/临界脉冲波与卡内局部微粒
       const desireCard = document.getElementById("desireCard");
       const dv = computeDesireVisual(d);
+      const pulseMode = this.level === "full" ? dv.pulseBar : "off";
       if (desireCard) {
         desireCard.dataset.desireTier = dv.tier;
         desireCard.dataset.desireTremor = dv.tremor;
+        desireCard.dataset.desirePulse = pulseMode;
       }
       if (this.desireLocal) {
         this.desireLocal.setMode(this.level === "full" ? dv.particles : "off");
+      }
+      if (this.desirePulse) {
+        this.desirePulse.setMode(pulseMode);
       }
 
       this._ensureLoop();
@@ -1666,6 +2083,7 @@
         if (this.level === "full") {
           if (this.ambient) this.ambient.step(dt, nowSec);
           if (this.desireLocal) this.desireLocal.step(dt, nowSec);
+          if (this.desirePulse) this.desirePulse.step(dt, nowSec);
         }
         if (this.radar) {
           this.radar.renderGeometry(dt, nowSec, this.level);

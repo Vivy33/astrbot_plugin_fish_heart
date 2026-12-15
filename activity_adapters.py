@@ -980,7 +980,7 @@ def select_entries(
                 continue
             if (now_ts - entry.ts) > fresh_sec:
                 continue
-            if slp_end > slp_start > 0.0 and slp_start <= entry.ts <= slp_end:
+            if slp_end > slp_start > 0.0 and slp_start <= entry.ts < slp_end:
                 # 她本应睡着的时段里后台跑出的活动，不拿来当“刚干的事”避免穿帮
                 continue
         prev = dedup.get(entry.activity_id)

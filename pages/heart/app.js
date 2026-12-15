@@ -13,6 +13,7 @@
   const API_TICK = "tick";
   const API_WALLPAPER = "wallpaper";
   const API_IDENTITY = "identity";
+  const API_UI_PREFS = "ui_prefs";
   const PERSONA_STORAGE_KEY = "fish_heart.selected_persona_id";
   const WP_MAX_BYTES = 4 * 1024 * 1024;
   const WP_MAX_EDGE = 1920;
@@ -676,6 +677,34 @@
     });
   }
 
+  function sleepScheduleChip(d) {
+    if (!d.sleep?.enabled) return ["作息", "关"];
+    // 只用面板收到的公开时间，避免浏览器时区和提前睡、熬夜等安排影响揭晓时刻。
+    const schedule = d.sleep.show_daily_schedule ? "当日作息" : "平时作息";
+    const hours = `${d.sleep.bedtime}–${d.sleep.wake}`;
+    let label = "作息";
+    let text;
+    if (d.sleep.catch_up_nap) {
+      text = `补睡中（${d.sleep.wake} 醒）`;
+    } else if (d.sleep.asleep) {
+      const detail = d.sleep.oversleep ? " · 顺延"
+        : d.sleep.early_sleep ? " · 早睡"
+        : d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "";
+      text = `睡着（${d.sleep.wake} 起${detail}）`;
+    } else if (d.sleep.chat_delayed) {
+      text = `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`;
+    } else if (d.sleep.all_nighter_debt) {
+      text = `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)} · 满 50 可催睡 / 95 自动补睡）`;
+    } else if (d.sleep.in_base_sleep && (d.sleep.stay_up || d.sleep.all_nighter || d.sleep.insomnia)) {
+      text = `${d.sleep.insomnia ? "失眠中" : "熬夜中"}（${schedule} ${hours}）`;
+    } else {
+      label = schedule;
+      text = hours + (d.sleep.groggy ? " · 没睡饱" : "");
+    }
+    if (d.sleep.utc_warning) text += " · 当前 UTC+0（可在配置改时区）";
+    return [label, text];
+  }
+
   function renderProactive(d) {
     const cfg = d.config || {};
     const cooldown = d.proactive_cooldown_sec != null
@@ -748,20 +777,7 @@
         ? `时段 ${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}`
         : (cfg.schedule_mode === "daily_guarantee" ? "睡前兜底" : "全天随机")],
       ["刚聊过不打扰", `${cfg.min_idle_minutes}min`],
-      ["作息", d.sleep?.enabled
-        ? ((d.sleep.catch_up_nap
-          ? `补睡中（${d.sleep.wake} 醒）`
-          : (d.sleep.asleep
-            ? `睡着（${d.sleep.wake} 起${d.sleep.oversleep ? " · 顺延" : (d.sleep.early_sleep ? " · 早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : ""))}）`
-            : (d.sleep.chat_delayed
-              ? `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`
-              : (d.sleep.all_nighter_debt
-                ? `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)}/95 补睡）`
-                : (d.sleep.in_base_sleep && (d.sleep.stay_up || d.sleep.all_nighter || d.sleep.insomnia)
-                  ? `${d.sleep.insomnia ? "失眠中" : "熬夜中"}（平时 ${d.sleep.bedtime}-${d.sleep.wake}）`
-                  : `${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.groggy ? " 没睡饱" : ""}`)))))
-          + (d.sleep.utc_warning ? " · 当前 UTC+0（可在配置改时区）" : ""))
-        : "关"],
+      sleepScheduleChip(d),
       ["群友模式", cfg.group_everyone
         ? `开 主×${cfg.group_owner_scale ?? 1} 群×${cfg.group_scale ?? 0.5} 负 群${cfg.group_negative_scale ?? 0.35}/主${cfg.group_owner_negative_scale ?? 0.5}`
         : "关"],
@@ -803,7 +819,9 @@
         : `${p}在回避：主动说话被冻结；私聊 ${d.silent_streak || 0}/${cap} 条（这一条回 ${pct}%）、群聊 ${d.silent_streak_group || 0}/${cap} 条不回。`;
     } else if (d.sleep?.asleep) {
       readiness = d.sleep.catch_up_nap
-        ? `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
+        ? (d.sleep.catch_up_nap_reason === "owner_urge"
+          ? `${p}听你的去补睡了（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
+          : `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`)
         : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.early_sleep ? "，今晚早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : ""))}），${d.sleep.wake} 之后才可能开口。`;
     } else if (d.sleep?.chat_delayed) {
       readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
@@ -887,6 +905,196 @@
     verbal: "语气",
     scene: "场景",
   };
+
+  // 同人格刷新仅保留各列表自己的位置。清空或切换时不复用旧线索和位置。
+  function renderActivePreferences(d, resetScroll = false) {
+    const data = d && d.active_preferences;
+    const stages = ["暂无线索", "初步察觉", "逐渐摸清", "完整揭晓"];
+    const SVG_NS = "http://www.w3.org/2000/svg";
+
+    function svgEl(tag, attrs) {
+      const el = document.createElementNS(SVG_NS, tag);
+      if (attrs) {
+        for (const k of Object.keys(attrs)) el.setAttribute(k, attrs[k]);
+      }
+      return el;
+    }
+
+    function makePrefIcon(kind, stage) {
+      const svg = svgEl("svg", {
+        viewBox: "0 0 16 16",
+        class: "pref-icon",
+        "aria-hidden": "true",
+      });
+      if (kind === "xp") {
+        // 高亲密「火漆秘印」：锁印 → 裂隙初开 → 秘纹绽露 → 启封心焰火漆
+        if (stage === 0) {
+          svg.append(
+            svgEl("path", { d: "M5.5 7V5.4a2.5 2.5 0 0 1 5 0V7", fill: "none", stroke: "currentColor", "stroke-width": "1.25", "stroke-linecap": "round" }),
+            svgEl("rect", { x: "3.6", y: "7", width: "8.8", height: "6.4", rx: "2.2", fill: "none", stroke: "currentColor", "stroke-width": "1.25" }),
+            svgEl("circle", { cx: "8", cy: "10.1", r: "1", fill: "currentColor" })
+          );
+        } else if (stage === 1) {
+          svg.append(
+            svgEl("circle", { cx: "8", cy: "8", r: "5.2", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-dasharray": "2.2 1.8" }),
+            svgEl("path", { d: "M8 10.6S5.5 8.9 5.5 7.2a1.45 1.45 0 0 1 2.5-.95 1.45 1.45 0 0 1 2.5.95C10.5 8.9 8 10.6 8 10.6Z", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round" })
+          );
+        } else if (stage === 2) {
+          svg.append(
+            svgEl("path", { d: "M8 2.1 13.6 8 8 13.9 2.4 8Z", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linejoin": "round", opacity: "0.75" }),
+            svgEl("path", { d: "M8 10.8S5.2 9 5.2 7.1a1.55 1.55 0 0 1 2.8-.92 1.55 1.55 0 0 1 2.8.92C10.8 9 8 10.8 8 10.8Z", fill: "currentColor", opacity: "0.85" })
+          );
+        } else {
+          svg.append(
+            svgEl("path", { d: "M8 13.6S3.1 10.5 3.1 6.7a2.65 2.65 0 0 1 4.9-1.45 2.65 2.65 0 0 1 4.9 1.45C12.9 10.5 8 13.6 8 13.6Z", fill: "currentColor" }),
+            svgEl("path", { d: "M8 1.1v1.4M13.8 4.2l-1.1.8M2.2 4.2l1.1.8", fill: "none", stroke: "currentColor", "stroke-width": "1.2", "stroke-linecap": "round" })
+          );
+        }
+        return svg;
+      }
+
+      // 日常「星尘水笺」：未启星印 → 初现星芽 → 弦光双星 → 满辉四芒星
+      if (stage === 0) {
+        svg.append(
+          svgEl("circle", { cx: "8", cy: "8", r: "5.2", fill: "none", stroke: "currentColor", "stroke-width": "1.15", "stroke-dasharray": "2.4 2" }),
+          svgEl("path", { d: "M8 5.2 8.7 7.3 10.8 8 8.7 8.7 8 10.8 7.3 8.7 5.2 8 7.3 7.3Z", fill: "none", stroke: "currentColor", "stroke-width": "1.1", "stroke-linejoin": "round" })
+        );
+      } else if (stage === 1) {
+        svg.append(
+          svgEl("path", { d: "M8 3.2 9.1 6.9 12.8 8 9.1 9.1 8 12.8 6.9 9.1 3.2 8 6.9 6.9Z", fill: "none", stroke: "currentColor", "stroke-width": "1.25", "stroke-linejoin": "round" }),
+          svgEl("circle", { cx: "12.4", cy: "4.2", r: "1", fill: "currentColor", opacity: "0.7" })
+        );
+      } else if (stage === 2) {
+        svg.append(
+          svgEl("path", { d: "M7.6 2.5 9 6.6 13.1 8 9 9.4 7.6 13.5 6.2 9.4 2.1 8 6.2 6.6Z", fill: "currentColor", opacity: "0.28" }),
+          svgEl("path", { d: "M7.6 2.5 9 6.6 13.1 8 9 9.4 7.6 13.5 6.2 9.4 2.1 8 6.2 6.6Z", fill: "none", stroke: "currentColor", "stroke-width": "1.25", "stroke-linejoin": "round" }),
+          svgEl("circle", { cx: "12.8", cy: "3.8", r: "1.15", fill: "currentColor" })
+        );
+      } else {
+        svg.append(
+          svgEl("path", { d: "M8 1.8 9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4Z", fill: "currentColor" }),
+          svgEl("circle", { cx: "12.8", cy: "3.4", r: "1.1", fill: "currentColor", opacity: "0.8" }),
+          svgEl("circle", { cx: "3.3", cy: "12.6", r: "0.85", fill: "currentColor", opacity: "0.65" })
+        );
+      }
+      return svg;
+    }
+
+    function makePrefCrest(kind) {
+      const wrap = document.createElement("span");
+      wrap.className = "pref-crest";
+      wrap.setAttribute("aria-hidden", "true");
+      const svg = svgEl("svg", { viewBox: "0 0 64 64" });
+      if (kind === "xp") {
+        svg.append(
+          svgEl("path", { d: "M32 8 56 32 32 56 8 32Z", fill: "none", stroke: "currentColor", "stroke-width": "1.3" }),
+          svgEl("path", { d: "M32 16 48 32 32 48 16 32Z", fill: "none", stroke: "currentColor", "stroke-width": "1.1", opacity: "0.7" }),
+          svgEl("path", { d: "M32 41.5S22 35.4 22 28.4a5.3 5.3 0 0 1 10-2.7 5.3 5.3 0 0 1 10 2.7c0 7-10 13.1-10 13.1Z", fill: "currentColor", opacity: "0.55" })
+        );
+      } else {
+        svg.append(
+          svgEl("circle", { cx: "32", cy: "32", r: "22", fill: "none", stroke: "currentColor", "stroke-width": "1.1", "stroke-dasharray": "4 4", opacity: "0.6" }),
+          svgEl("path", { d: "M32 10 36.2 27.8 54 32 36.2 36.2 32 54 27.8 36.2 10 32 27.8 27.8Z", fill: "currentColor", opacity: "0.5" }),
+          svgEl("circle", { cx: "48", cy: "16", r: "2.4", fill: "currentColor", opacity: "0.7" })
+        );
+      }
+      wrap.appendChild(svg);
+      return wrap;
+    }
+
+    function renderProgress(progEl, total, sensed, revealed, stageSum) {
+      if (!progEl) return;
+      progEl.replaceChildren();
+      progEl.hidden = total <= 0;
+      if (total <= 0) return;
+
+      const pct = Math.max(0, Math.min(100, Math.round((stageSum / (total * 3)) * 100)));
+      const track = document.createElement("span");
+      track.className = "pref-prog-track";
+      track.setAttribute("aria-hidden", "true");
+      const bar = document.createElement("i");
+      bar.style.width = `${pct}%`;
+      track.appendChild(bar);
+      progEl.appendChild(track);
+
+      const stat = document.createElement("span");
+      stat.className = sensed > 0 ? "pref-prog-pill active" : "pref-prog-pill";
+      if (sensed === 0) {
+        stat.textContent = `0/${total} 待发掘`;
+      } else if (revealed === total) {
+        stat.textContent = `${total}/${total} 全部揭晓`;
+      } else if (revealed > 0) {
+        stat.textContent = `${sensed}/${total} 已察觉 · ${revealed} 揭晓`;
+      } else {
+        stat.textContent = `${sensed}/${total} 已察觉`;
+      }
+      progEl.appendChild(stat);
+
+      if (total > 4) {
+        const grown = document.createElement("span");
+        grown.className = "pref-prog-pill grown";
+        grown.textContent = `+${total - 4} 新养成`;
+        progEl.appendChild(grown);
+      }
+    }
+
+    function renderList(box, list, items, progEl, kind) {
+      if (!box || !list) return;
+      const offset = resetScroll || box.hidden ? 0 : list.scrollTop;
+      const rows = document.createDocumentFragment();
+      let total = 0;
+      let sensed = 0;
+      let revealed = 0;
+      let stageSum = 0;
+      for (const item of Array.isArray(items) ? items : []) {
+        if (!item || !Number.isInteger(item.stage) || item.stage < 0 || item.stage > 3) continue;
+        const stage = item.stage;
+        if (stage && (typeof item.text !== "string" || !item.text.trim())) continue;
+        total += 1;
+        stageSum += stage;
+        if (stage >= 1) sensed += 1;
+        if (stage === 3) revealed += 1;
+
+        const row = document.createElement("li");
+        row.dataset.stage = String(stage);
+        row.dataset.kind = kind;
+
+        const top = document.createElement("div");
+        top.className = "pref-top";
+
+        const badge = document.createElement("span");
+        badge.className = "pref-badge";
+        badge.append(makePrefIcon(kind, stage), document.createTextNode(stages[stage]));
+        top.appendChild(badge);
+
+        if (stage > 0) {
+          const meter = document.createElement("span");
+          meter.className = "pref-meter";
+          meter.setAttribute("aria-hidden", "true");
+          meter.append(
+            document.createElement("i"),
+            document.createElement("i"),
+            document.createElement("i")
+          );
+          top.appendChild(meter);
+        }
+
+        const clue = document.createElement("p");
+        clue.textContent = stage === 0 ? "???" : item.text;
+        row.append(top, clue);
+        if (stage === 3) row.appendChild(makePrefCrest(kind));
+        rows.appendChild(row);
+      }
+      list.replaceChildren(rows);
+      box.hidden = !list.childElementCount;
+      renderProgress(progEl, box.hidden ? 0 : total, sensed, revealed, stageSum);
+      list.scrollTop = box.hidden ? 0 : offset;
+    }
+
+    $("preferenceTitle").textContent = d ? P() + "的日常主动偏好" : "日常主动偏好";
+    renderList($("activePreferences"), $("dailyPreferenceList"), data && data.daily, $("dailyPrefProgress"), "daily");
+    renderList($("desirePreferences"), $("xpPreferenceList"), data && d.desire_awakened && data.xp, $("xpPrefProgress"), "xp");
+  }
 
   function renderDesireTraits(d) {
     const box = $("desireTraits");
@@ -1287,23 +1495,40 @@
     $("recentEmpty").hidden = shown > 0;
   }
 
-  function renderInject(map) {
+  function renderInject(map, resetScroll = false) {
     const ul = $("injectList");
-    ul.replaceChildren();
-    const entries = Object.entries(map || {});
+    const offset = resetScroll || ul.hidden ? 0 : ul.scrollTop;
+    const counts = new Map();
+    const entries = [];
+    for (const [umo, info] of Object.entries(map || {})) {
+      if (!info || !Number.isFinite(info.ts) || info.ts <= 0) continue;
+      const [platform, channel, id] = umo.split(":");
+      let label = umo;
+      if (id && channel) {
+        const kind = channel === "GroupMessage" ? "群" : channel === "FriendMessage" ? "私聊" : "其他";
+        label = kind + " · " + id;
+        if (kind === "其他") label += " · " + channel;
+      }
+      counts.set(label, (counts.get(label) || 0) + 1);
+      entries.push({ label, platform, ts: info.ts });
+    }
+    const rows = document.createDocumentFragment();
+    entries.sort((a, b) => b.ts - a.ts);
+    for (const { label, platform, ts } of entries) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      const when = document.createElement("span");
+      name.className = "umo";
+      name.textContent = counts.get(label) > 1 ? label + " · " + platform : label;
+      when.className = "when";
+      when.textContent = fmtAgo(ts);
+      li.append(name, when);
+      rows.appendChild(li);
+    }
+    ul.replaceChildren(rows);
     ul.hidden = entries.length === 0;
     $("injectEmpty").hidden = entries.length > 0;
-    entries
-      .sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0))
-      .forEach(([umo, info]) => {
-        const parts = String(umo).split(":");
-        const label = parts.length >= 3 ? `${parts[1] === "GroupMessage" ? "群" : "私聊"} · ${parts[2]}` : umo;
-        const li = document.createElement("li");
-        li.innerHTML = `<span class="umo"></span><span class="when"></span>`;
-        li.querySelector(".umo").textContent = label;
-        li.querySelector(".when").textContent = fmtAgo(info.ts);
-        ul.appendChild(li);
-      });
+    ul.scrollTop = ul.hidden ? 0 : offset;
   }
 
   function topAngerTarget(list) {
@@ -1699,7 +1924,8 @@
     if (pStateEl) pStateEl.textContent = pState;
   }
 
-  function render(d) {
+  function render(d, opts) {
+    guard("面板偏好", () => syncUiPrefsFromServer(d.ui_prefs, opts && opts.uiPrefsSeqAtStart));
     applyIdentity(d.identity);
     guard("人格切换", () => renderPersonaSelector(d));
     guard("壁纸", () => syncWallpaperFromMeta(d.wallpaper));
@@ -1757,6 +1983,7 @@
     guard("图例", () => renderRadarLegend(d));
     guard("此刻", () => renderVitals(d, diffInfo));
     guard("隐藏的欲", () => renderDesire(d, diffInfo));
+    guard("主动偏好", () => renderActivePreferences(d, isPersonaSwitch));
     guard("念头", () => {
       renderThoughts(d.thoughts || [], d.recent_rewards || [],
         d.settle_cooldown_left, d.last_let_go);
@@ -1776,7 +2003,7 @@
       }
     });
     guard("最近的变化", () => renderEvents(d.recent_events || []));
-    guard("心境报到簿", () => renderInject(d.inject_state || {}));
+    guard("心境报到簿", () => renderInject(d.inject_state || {}, isPersonaSwitch));
 
     $("grid").hidden = false;
     $("errorCard").hidden = true;
@@ -1787,6 +2014,8 @@
   }
 
   function fail(msg) {
+    renderActivePreferences(null);
+    renderInject(null, true);
     $("errorText").textContent = msg;
     $("errorCard").hidden = false;
     $("grid").hidden = true;
@@ -1838,7 +2067,12 @@
 
   async function load(opts) {
     const seq = ++LOAD_SEQ;
+    const uiPrefsSeqAtStart = { ...UI_PREFS_KEY_SEQ };
     const switching = !!(opts && opts.switching);
+    if (switching) {
+      renderActivePreferences(null);
+      renderInject(null, true);
+    }
     const pickerWrap = $("personaSelectWrap");
     if (switching && pickerWrap) pickerWrap.setAttribute("aria-busy", "true");
     try {
@@ -1863,7 +2097,7 @@
       }
       const payload = data && data.data ? data.data : data;
       if (!payload || !payload.drives) throw new Error("返回数据里没有驱动数值");
-      render(payload);
+      render(payload, { uiPrefsSeqAtStart });
     } catch (e) {
       if (seq !== LOAD_SEQ) return;
       const msg = String(e && e.message ? e.message : e);
@@ -2975,36 +3209,474 @@
     }
   });
 
+  // 面板显示偏好（主题 / 卡片风格 / 动效）：后端 ui_prefs.json + localStorage 双写，
+  // 解决 AstrBot 受限 iframe 下 localStorage 无法持久化、刷新即重置的问题
+  const UI_PREFS_KEY_SEQ = { theme_pref: 0, card_style: 0, fx_level: 0 };
+  const UI_PREFS_SYNC_FAILED = { theme_pref: false, card_style: false, fx_level: false };
+  let UI_PREFS_PENDING = {};
+  let UI_PREFS_INFLIGHT_KEYS = {};
+  let UI_PREFS_SAVING = false;
+
+  function queueUiPrefsSave(patch) {
+    if (!patch || typeof patch !== "object") return;
+    let changed = false;
+    for (const [k, v] of Object.entries(patch)) {
+      if (!(k in UI_PREFS_KEY_SEQ)) continue;
+      UI_PREFS_KEY_SEQ[k] += 1;
+      UI_PREFS_PENDING[k] = v;
+      changed = true;
+    }
+    if (changed && !UI_PREFS_SAVING) flushUiPrefsSave();
+  }
+
+  async function flushUiPrefsSave() {
+    if (UI_PREFS_SAVING) return;
+    const keys = Object.keys(UI_PREFS_PENDING);
+    if (!keys.length) return;
+    const batch = UI_PREFS_PENDING;
+    UI_PREFS_PENDING = {};
+    UI_PREFS_INFLIGHT_KEYS = {};
+    keys.forEach((k) => { UI_PREFS_INFLIGHT_KEYS[k] = true; });
+    UI_PREFS_SAVING = true;
+    try {
+      if (!VIEW) VIEW = await waitForBridge();
+      if (!VIEW || typeof VIEW.apiPost !== "function") {
+        keys.forEach((k) => { UI_PREFS_SYNC_FAILED[k] = true; });
+        return;
+      }
+      const res = await VIEW.apiPost(API_UI_PREFS, { action: "set", ...batch });
+      const failed = !!(res && res.ok === false);
+      keys.forEach((k) => { UI_PREFS_SYNC_FAILED[k] = failed; });
+    } catch (_) {
+      keys.forEach((k) => { UI_PREFS_SYNC_FAILED[k] = true; });
+    } finally {
+      UI_PREFS_SAVING = false;
+      UI_PREFS_INFLIGHT_KEYS = {};
+      if (Object.keys(UI_PREFS_PENDING).length) {
+        flushUiPrefsSave();
+      }
+    }
+  }
+
+  function canSyncUiPrefKey(key, seqSnap) {
+    if (!(key in UI_PREFS_KEY_SEQ)) return false;
+    if (UI_PREFS_SYNC_FAILED[key]) return false;
+    if (UI_PREFS_INFLIGHT_KEYS[key] || Object.prototype.hasOwnProperty.call(UI_PREFS_PENDING, key)) {
+      return false;
+    }
+    if (seqSnap && seqSnap[key] !== UI_PREFS_KEY_SEQ[key]) return false;
+    return true;
+  }
+
+  function syncUiPrefsFromServer(prefs, seqSnap) {
+    if (!prefs || typeof prefs !== "object") return;
+    if (
+      canSyncUiPrefKey("card_style", seqSnap)
+      && typeof prefs.card_style === "string"
+      && CARD_STYLES.includes(prefs.card_style)
+      && prefs.card_style !== CARD_STYLE
+    ) {
+      applyCardStyle(prefs.card_style, true, false);
+    }
+    if (
+      canSyncUiPrefKey("theme_pref", seqSnap)
+      && typeof prefs.theme_pref === "string"
+      && THEME_PREFS.includes(prefs.theme_pref)
+      && prefs.theme_pref !== THEME_PREF
+    ) {
+      applyThemePref(prefs.theme_pref, true, false);
+    }
+    if (
+      FX
+      && canSyncUiPrefKey("fx_level", seqSnap)
+      && typeof prefs.fx_level === "string"
+      && prefs.fx_level
+      && prefs.fx_level !== FX.getLevel()
+    ) {
+      FX.setLevel(prefs.fx_level, true);
+    }
+  }
+
+  const THEME_STORAGE_KEY = "fish_heart.theme_pref";
+  const THEME_PREFS = ["auto", "light", "dark"];
+  const THEME_LABEL = { auto: "跟随", light: "亮色", dark: "暗色" };
+  let HOST_IS_DARK = null;
+  let INITIAL_DOM_THEME = document.documentElement.getAttribute("data-theme") || "";
+  let THEME_PREF = (() => {
+    try {
+      const saved = String(window.localStorage.getItem(THEME_STORAGE_KEY) || "").trim();
+      if (THEME_PREFS.includes(saved)) return saved;
+    } catch (_) {
+      // 忽略受限 iframe 下的 localStorage 访问异常
+    }
+    return "auto";
+  })();
+
+  function resolveThemeName(pref) {
+    if (pref === "light" || pref === "dark") return pref;
+    if (typeof HOST_IS_DARK === "boolean") return HOST_IS_DARK ? "dark" : "light";
+    if (INITIAL_DOM_THEME === "light" || INITIAL_DOM_THEME === "dark") return INITIAL_DOM_THEME;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  function nextThemePref(curPref) {
+    const autoEff = resolveThemeName("auto");
+    const opposite = autoEff === "light" ? "dark" : "light";
+    if (curPref === "auto") return opposite;
+    if (curPref === opposite) return autoEff;
+    return "auto";
+  }
+
+  function themeTitleFor(pref) {
+    const nxt = nextThemePref(pref);
+    const curDesc = pref === "auto"
+      ? "跟随面板明暗"
+      : (pref === "light" ? "固定亮色" : "固定暗色");
+    const nxtDesc = nxt === "auto"
+      ? "恢复跟随面板"
+      : (nxt === "light" ? "切换为亮色" : "切换为暗色");
+    return `主题：${curDesc}（点击${nxtDesc}）`;
+  }
+
+  function applyThemePref(pref, persist = false, persistServer = false) {
+    const nextPref = THEME_PREFS.includes(pref) ? pref : "auto";
+    THEME_PREF = nextPref;
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, nextPref);
+      } catch (_) {
+        // 忽略受限环境写入失败
+      }
+    }
+    if (persistServer) {
+      queueUiPrefsSave({ theme_pref: nextPref });
+    }
+    const effective = resolveThemeName(nextPref);
+    const prevEffective = document.documentElement.getAttribute("data-theme") || "";
+    document.documentElement.setAttribute("data-theme", effective);
+
+    const btn = $("btnTheme");
+    const lbl = $("themeBtnLabel");
+    if (btn) {
+      btn.dataset.themePref = nextPref;
+      btn.title = themeTitleFor(nextPref);
+    }
+    if (lbl) lbl.textContent = `主题·${THEME_LABEL[nextPref] || "跟随"}`;
+
+    if (prevEffective !== effective) {
+      if (FX) FX.onThemeChange();
+      if (LAST_RENDER_DATA) {
+        const drives = {
+          ...LAST_RENDER_DATA.drives,
+          _cn: LAST_RENDER_DATA.drives_cn || {},
+          _max: LAST_RENDER_DATA.display_max || {},
+        };
+        guard("主题同步", () => {
+          drawRadar(drives, LAST_RENDER_DATA, false);
+          renderRadarLegend(LAST_RENDER_DATA);
+          renderVitals(LAST_RENDER_DATA, { samePersona: false, prevValues: {}, deltas: {} });
+        });
+      }
+    }
+    return effective;
+  }
+
   let themed = false;
   function syncTheme(view) {
     if (themed || !view || typeof view.onContext !== "function") return;
     themed = true;
     view.onContext((ctx) => {
       if (ctx && typeof ctx.isDark === "boolean") {
-        document.documentElement.setAttribute("data-theme", ctx.isDark ? "dark" : "light");
-        if (FX) FX.onThemeChange();
-        if (LAST_RENDER_DATA) {
-          const drives = {
-            ...LAST_RENDER_DATA.drives,
-            _cn: LAST_RENDER_DATA.drives_cn || {},
-            _max: LAST_RENDER_DATA.display_max || {},
-          };
-          guard("主题同步", () => {
-            drawRadar(drives, LAST_RENDER_DATA, false);
-            renderRadarLegend(LAST_RENDER_DATA);
-            renderVitals(LAST_RENDER_DATA, { samePersona: false, prevValues: {}, deltas: {} });
-          });
-        }
+        HOST_IS_DARK = ctx.isDark;
+        applyThemePref(THEME_PREF, false);
       }
     });
   }
 
-  // 独立打开时的兜底主题（在面板里会被 onContext 覆盖）
-  if (!document.documentElement.getAttribute("data-theme")) {
-    document.documentElement.setAttribute(
-      "data-theme",
-      window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark",
-    );
+  // 初始化主题按钮与兜底主题（在面板里会被 onContext 同步，手动锁定亮/暗时不被覆盖）
+  applyThemePref(THEME_PREF, false);
+  const btnTheme = $("btnTheme");
+  if (btnTheme) {
+    btnTheme.addEventListener("click", () => {
+      const next = nextThemePref(THEME_PREF);
+      const eff = applyThemePref(next, true, true);
+      const desc = next === "auto"
+        ? `已恢复跟随面板（当前为${eff === "light" ? "亮色" : "暗色"}）`
+        : (next === "light" ? "已切换为亮色主题" : "已切换为暗色主题");
+      toast(`主题·${THEME_LABEL[next]}：${desc}`);
+    });
+  }
+  try {
+    const mqLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+    if (mqLight && typeof mqLight.addEventListener === "function") {
+      mqLight.addEventListener("change", () => {
+        INITIAL_DOM_THEME = "";
+        if (HOST_IS_DARK === null) applyThemePref(THEME_PREF, false);
+      });
+    }
+  } catch (_) {
+    // 忽略旧环境媒体查询监听异常
+  }
+
+  // 卡片风格切换：典藏鎏金（默认） / 简约玻璃（原版原味），纯前端 localStorage 记忆
+  const CARD_STYLE_STORAGE_KEY = "fish_heart.card_style";
+  const CARD_STYLES = ["gilt", "clean"];
+  const CARD_STYLE_LABEL = { gilt: "典藏", clean: "简约" };
+  let CARD_STYLE = (() => {
+    try {
+      const saved = String(window.localStorage.getItem(CARD_STYLE_STORAGE_KEY) || "").trim();
+      if (CARD_STYLES.includes(saved)) return saved;
+    } catch (_) {
+      // 忽略受限 iframe 下的 localStorage 访问异常
+    }
+    return "gilt";
+  })();
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    if (attrs) {
+      Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    }
+    return el;
+  }
+
+  function makeCornerSvg(isHero) {
+    const svg = svgEl("svg", { viewBox: "0 0 28 28", "aria-hidden": "true" });
+    svg.appendChild(svgEl("path", {
+      d: isHero
+        ? "M 2.5 20 L 2.5 9.5 Q 2.5 2.5 9.5 2.5 L 20 2.5"
+        : "M 2.5 22.5 L 2.5 9.5 Q 2.5 2.5 9.5 2.5 L 22.5 2.5",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": isHero ? "1" : "1.12",
+      "stroke-linecap": "round",
+    }));
+    svg.appendChild(svgEl("path", {
+      d: "M 6.4 15.2 L 6.4 10.4 Q 6.4 6.4 10.4 6.4 L 15.2 6.4",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "0.75",
+      "stroke-linecap": "round",
+      opacity: isHero ? "0.48" : "0.62",
+    }));
+    svg.appendChild(svgEl("path", {
+      d: "M 7.5 4.7 L 8.25 6.75 L 10.3 7.5 L 8.25 8.25 L 7.5 10.3 L 6.75 8.25 L 4.7 7.5 L 6.75 6.75 Z",
+      fill: "currentColor",
+      opacity: isHero ? "0.78" : "0.9",
+    }));
+    if (!isHero) {
+      svg.appendChild(svgEl("circle", { cx: "18.8", cy: "2.5", r: "0.9", fill: "currentColor", opacity: "0.72" }));
+      svg.appendChild(svgEl("circle", { cx: "2.5", cy: "18.8", r: "0.9", fill: "currentColor", opacity: "0.72" }));
+    }
+    return svg;
+  }
+
+  function makeWatermarkSvg(kind) {
+    const isShort = kind === "last";
+    const vb = kind === "preferences"
+      ? "0 0 180 96"
+      : (kind === "desire" || kind === "desire-sage"
+        ? "0 0 140 120"
+        : (isShort ? "0 0 120 72" : "0 0 120 120"));
+    const svg = svgEl("svg", {
+      class: `deco-wm${kind === "desire" ? " deco-wm-rose" : ""}${kind === "desire-sage" ? " deco-wm-sage" : ""}`,
+      viewBox: vb,
+      "aria-hidden": "true",
+    });
+    const addPath = (d, extra) => svg.appendChild(svgEl("path", {
+      d, fill: "none", stroke: "currentColor", "stroke-width": "1.05",
+      "stroke-linecap": "round", "stroke-linejoin": "round", ...(extra || {}),
+    }));
+    const addCircle = (cx, cy, r, extra) => svg.appendChild(svgEl("circle", {
+      cx, cy, r, fill: "none", stroke: "currentColor", "stroke-width": "0.95", ...(extra || {}),
+    }));
+    const addStar = (cx, cy, s, op = "0.78") => svg.appendChild(svgEl("path", {
+      d: `M ${cx} ${cy - s} L ${cx + s * 0.28} ${cy - s * 0.28} L ${cx + s} ${cy} L ${cx + s * 0.28} ${cy + s * 0.28} L ${cx} ${cy + s} L ${cx - s * 0.28} ${cy + s * 0.28} L ${cx - s} ${cy} L ${cx - s * 0.28} ${cy - s * 0.28} Z`,
+      fill: "currentColor",
+      opacity: op,
+    }));
+
+    if (kind === "radar") {
+      addCircle(68, 68, 42, { opacity: "0.8" });
+      addCircle(68, 68, 31, { "stroke-dasharray": "3 4", opacity: "0.72" });
+      addCircle(68, 68, 17, { opacity: "0.68" });
+      addPath("M 68 18 V 114 M 18 68 H 114", { "stroke-width": "0.8", opacity: "0.52" });
+      addPath("M 36 36 L 100 100 M 100 36 L 36 100", { "stroke-width": "0.7", opacity: "0.35" });
+      addPath("M 28 84 A 46 28 -24 0 1 108 52", { "stroke-width": "0.85", opacity: "0.65" });
+      addStar(68, 68, 5.5, "0.85");
+      addStar(96, 36, 3.2, "0.72");
+    } else if (kind === "vitals") {
+      addPath("M 26 98 A 56 56 0 0 1 112 36", { "stroke-width": "0.85", opacity: "0.55" });
+      addPath("M 42 108 A 42 42 0 0 1 112 56", { "stroke-width": "0.75", "stroke-dasharray": "3 4", opacity: "0.5" });
+      addPath("M 16 74 H 38 L 46 60 L 54 88 L 63 44 L 72 78 L 79 68 H 108", { "stroke-width": "1.2", opacity: "0.9" });
+      addPath("M 84 44 C 84 39 78 37 75 41 C 72 37 66 39 66 44 C 66 50 75 55 75 55 C 75 55 84 50 84 44 Z", { "stroke-width": "0.95", opacity: "0.72" });
+      addStar(94, 34, 3.4, "0.75");
+    } else if (kind === "thoughts") {
+      addPath("M 34 96 C 46 72 64 46 96 22 C 92 42 82 64 62 80 C 52 88 42 93 34 96 Z", { "stroke-width": "1.05", opacity: "0.85" });
+      addPath("M 26 104 C 44 82 64 56 96 22", { "stroke-width": "1.1", opacity: "0.9" });
+      addPath("M 56 64 L 68 62 M 66 52 L 78 50 M 46 76 L 58 74", { "stroke-width": "0.75", opacity: "0.58" });
+      addPath("M 46 38 A 11 11 0 1 0 58 50 A 8.5 8.5 0 1 1 46 38 Z", { "stroke-width": "0.9", opacity: "0.68" });
+      addStar(36, 46, 3.8, "0.76");
+      addStar(86, 84, 3, "0.64");
+    } else if (kind === "proactive") {
+      const g = svgEl("g", { transform: "rotate(-9 64 68)" });
+      g.appendChild(svgEl("rect", {
+        x: "28", y: "44", width: "70", height: "48", rx: "6",
+        fill: "none", stroke: "currentColor", "stroke-width": "1.05", opacity: "0.84",
+      }));
+      g.appendChild(svgEl("path", {
+        d: "M 30 47 L 63 72 L 96 47 M 30 90 L 53 71 M 96 90 L 73 71",
+        fill: "none", stroke: "currentColor", "stroke-width": "0.9", "stroke-linecap": "round", opacity: "0.72",
+      }));
+      g.appendChild(svgEl("circle", {
+        cx: "63", cy: "71", r: "7.5",
+        fill: "none", stroke: "currentColor", "stroke-width": "1", opacity: "0.9",
+      }));
+      svg.appendChild(g);
+      addPath("M 24 38 A 26 26 0 0 1 46 24", { "stroke-width": "0.85", opacity: "0.56" });
+      addPath("M 18 31 A 36 36 0 0 1 50 15", { "stroke-width": "0.75", "stroke-dasharray": "3 4", opacity: "0.46" });
+      addStar(63, 70, 3.2, "0.85");
+      addStar(96, 30, 3.6, "0.72");
+    } else if (kind === "recent") {
+      addPath("M 96 106 C 84 82 78 62 56 44 C 44 34 34 26 24 22", { "stroke-width": "1.05", opacity: "0.82" });
+      addPath("M 82 82 C 92 76 98 68 100 60 C 90 62 82 70 82 82 Z", { "stroke-width": "0.9", opacity: "0.68" });
+      addPath("M 74 68 C 62 70 52 76 46 84 C 58 84 68 78 74 68 Z", { "stroke-width": "0.9", opacity: "0.64" });
+      addPath("M 60 50 C 70 44 76 36 78 28 C 68 30 60 38 60 50 Z", { "stroke-width": "0.9", opacity: "0.64" });
+      addPath("M 48 40 C 36 42 28 48 24 56 C 34 55 44 48 48 40 Z", { "stroke-width": "0.9", opacity: "0.6" });
+      addPath("M 42 94 A 18 14 0 1 1 70 98 L 76 106 L 64 102", { "stroke-width": "0.85", "stroke-dasharray": "3 3", opacity: "0.52" });
+      addStar(32, 30, 3.2, "0.75");
+      addStar(98, 44, 2.8, "0.65");
+    } else if (kind === "inject") {
+      addPath("M 42 26 H 90 M 42 102 H 90", { "stroke-width": "1.2", opacity: "0.85" });
+      addPath("M 48 26 C 48 46 66 56 66 64 C 66 72 48 82 48 102", { "stroke-width": "1.05", opacity: "0.85" });
+      addPath("M 84 26 C 84 46 66 56 66 64 C 66 72 84 82 84 102", { "stroke-width": "1.05", opacity: "0.85" });
+      addPath("M 54 96 Q 66 84 78 96", { "stroke-width": "0.9", opacity: "0.62" });
+      addPath("M 24 66 A 44 44 0 0 1 66 20", { "stroke-width": "0.8", "stroke-dasharray": "3 4", opacity: "0.52" });
+      addPath("M 108 62 A 44 44 0 0 1 70 108", { "stroke-width": "0.8", opacity: "0.48" });
+      addStar(66, 64, 2.8, "0.85");
+      addStar(28, 42, 3.2, "0.68");
+      addStar(102, 86, 2.8, "0.65");
+    } else if (kind === "preferences") {
+      addPath("M 18 76 Q 78 24 166 42", { "stroke-width": "1", opacity: "0.72" });
+      addPath("M 42 86 Q 102 44 170 60", { "stroke-width": "0.8", "stroke-dasharray": "3 4", opacity: "0.54" });
+      addStar(124, 38, 6.2, "0.86");
+      addStar(86, 54, 4, "0.72");
+      addStar(150, 66, 3.4, "0.68");
+      addStar(58, 68, 2.6, "0.56");
+    } else if (kind === "desire") {
+      // 玫瑰花蕾与荆棘纤蔓（常态与升温/高潮档）
+      addPath("M 92 48 C 98 42 104 48 98 56 C 90 64 76 58 78 46 C 80 34 98 30 108 40 C 118 52 110 70 94 74 C 76 78 64 62 68 44", { "stroke-width": "1.1", opacity: "0.88" });
+      addPath("M 86 74 C 78 90 62 102 36 110", { "stroke-width": "1.1", opacity: "0.84" });
+      addPath("M 74 88 C 62 84 52 86 46 92 C 56 96 66 94 74 88 Z", { "stroke-width": "0.9", opacity: "0.72" });
+      addPath("M 80 82 C 92 84 102 90 106 98 C 94 98 84 92 80 82 Z", { "stroke-width": "0.9", opacity: "0.68" });
+      addPath("M 64 96 L 60 91 M 52 103 L 55 108", { "stroke-width": "0.9", opacity: "0.68" });
+      addPath("M 26 94 Q 50 76 62 62", { "stroke-width": "0.8", "stroke-dasharray": "3 4", opacity: "0.48" });
+      addStar(44, 58, 3.6, "0.72");
+      addStar(118, 28, 3.2, "0.68");
+    } else if (kind === "desire-sage") {
+      // 冷却期清冷星月水纹（自动替代玫瑰蔓，零粉红残留）
+      addPath("M 92 28 A 20 20 0 1 0 112 52 A 15 15 0 1 1 92 28 Z", { "stroke-width": "1.05", opacity: "0.86" });
+      addPath("M 34 86 Q 64 78 94 86 T 128 84", { "stroke-width": "0.95", opacity: "0.72" });
+      addPath("M 48 98 Q 76 92 106 98", { "stroke-width": "0.8", "stroke-dasharray": "4 4", opacity: "0.56" });
+      addStar(62, 42, 4.2, "0.76");
+      addStar(44, 60, 2.8, "0.62");
+    } else if (kind === "last") {
+      addPath("M 18 54 Q 62 18 110 34", { "stroke-width": "0.95", opacity: "0.72" });
+      addStar(84, 30, 5.2, "0.84");
+      addStar(56, 44, 3.2, "0.66");
+    }
+    return svg;
+  }
+
+  let CARD_ORNAMENTS_MOUNTED = false;
+  function mountCardOrnaments() {
+    if (CARD_ORNAMENTS_MOUNTED) return;
+    CARD_ORNAMENTS_MOUNTED = true;
+    const targets = [
+      { sel: ".hero", kind: "hero" },
+      { sel: ".card-last", kind: "last" },
+      { sel: ".card-radar", kind: "radar" },
+      { sel: ".card-vitals", kind: "vitals" },
+      { sel: ".card-thoughts", kind: "thoughts" },
+      { sel: ".card-proactive", kind: "proactive" },
+      { sel: ".card-recent", kind: "recent" },
+      { sel: ".card-inject", kind: "inject" },
+      { sel: ".card-preferences", kind: "preferences" },
+      { sel: ".card-desire", kind: "desire" },
+    ];
+    for (const item of targets) {
+      const host = document.querySelector(item.sel);
+      if (!host) continue;
+      const isHero = item.kind === "hero";
+      const wrap = document.createElement("div");
+      wrap.className = isHero ? "card-deco hero-deco" : "card-deco";
+      wrap.setAttribute("aria-hidden", "true");
+
+      const inner = document.createElement("span");
+      inner.className = "deco-inner";
+      wrap.appendChild(inner);
+
+      const topGlow = document.createElement("span");
+      topGlow.className = "deco-top-glow";
+      wrap.appendChild(topGlow);
+
+      for (const pos of ["tl", "tr", "bl", "br"]) {
+        const c = document.createElement("span");
+        c.className = `deco-corner ${pos}`;
+        c.appendChild(makeCornerSvg(isHero));
+        wrap.appendChild(c);
+      }
+
+      if (!isHero) {
+        wrap.appendChild(makeWatermarkSvg(item.kind));
+        if (item.kind === "desire") {
+          wrap.appendChild(makeWatermarkSvg("desire-sage"));
+        }
+      }
+      host.insertBefore(wrap, host.firstChild);
+    }
+  }
+
+  function applyCardStyle(style, persist = false, persistServer = false) {
+    const next = CARD_STYLES.includes(style) ? style : "gilt";
+    CARD_STYLE = next;
+    if (persist) {
+      try {
+        window.localStorage.setItem(CARD_STYLE_STORAGE_KEY, next);
+      } catch (_) {
+        // 忽略受限环境写入失败
+      }
+    }
+    if (persistServer) {
+      queueUiPrefsSave({ card_style: next });
+    }
+    document.documentElement.setAttribute("data-card-style", next);
+    const btn = $("btnCardStyle");
+    const lbl = $("cardStyleBtnLabel");
+    if (btn) {
+      btn.dataset.cardStyle = next;
+      btn.setAttribute("aria-pressed", next === "gilt" ? "true" : "false");
+      btn.title = next === "gilt"
+        ? "卡片风格：典藏鎏金（点击切回简约玻璃）"
+        : "卡片风格：简约玻璃（点击切至典藏鎏金）";
+    }
+    if (lbl) lbl.textContent = `风格·${CARD_STYLE_LABEL[next] || "典藏"}`;
+    return next;
+  }
+
+  mountCardOrnaments();
+  applyCardStyle(CARD_STYLE, false);
+  const btnCardStyle = $("btnCardStyle");
+  if (btnCardStyle) {
+    btnCardStyle.addEventListener("click", () => {
+      const next = CARD_STYLE === "gilt" ? "clean" : "gilt";
+      applyCardStyle(next, true, true);
+      toast(
+        next === "gilt"
+          ? "风格·典藏：已启用星辰琉璃与鎏金角饰"
+          : "风格·简约：已切回纯净原版玻璃卡片"
+      );
+    });
   }
 
   if (FX) {
@@ -3013,6 +3685,7 @@
       FX.radar.onHoverChange((dimKey) => syncLegendHover(dimKey));
     }
     FX.onLevelChange((lvl, label) => {
+      queueUiPrefsSave({ fx_level: lvl });
       const hint = lvl === "full"
         ? "已开启全部粒子、颤动与活体动效"
         : (lvl === "soft"

@@ -18,6 +18,30 @@
       </svg>
       <span id="fxBtnLabel">动效·完整</span>
     </button>
+    <button class="hero-theme-btn" id="btnTheme" type="button" data-theme-pref="auto" title="切换面板主题（跟随面板 / 亮色 / 暗色）">
+      <svg class="icon-theme-auto" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.3" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M8 2.7a5.3 5.3 0 0 1 0 10.6Z" fill="currentColor"/>
+      </svg>
+      <svg class="icon-theme-light" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="2.9" fill="none" stroke="currentColor" stroke-width="1.35"/>
+        <path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.15 1.15M11.35 11.35l1.15 1.15M12.5 3.5l-1.15 1.15M4.65 11.35l-1.15 1.15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+      </svg>
+      <svg class="icon-theme-dark" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M12.6 9.9A5.1 5.1 0 0 1 6.1 3.4a5.2 5.2 0 1 0 6.5 6.5Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+      </svg>
+      <span id="themeBtnLabel">主题·跟随</span>
+    </button>
+    <button class="hero-style-btn" id="btnCardStyle" type="button" data-card-style="gilt" aria-pressed="true" title="切换卡片风格（典藏鎏金 / 简约玻璃）">
+      <svg class="icon-style-gilt" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <path d="M8 4.4 9 7 11.6 8 9 9 8 11.6 7 9 4.4 8 7 7Z" fill="currentColor"/>
+      </svg>
+      <svg class="icon-style-clean" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="11" height="11" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.35"/>
+      </svg>
+      <span id="cardStyleBtnLabel">风格·典藏</span>
+    </button>
     <button class="hero-wp-btn" id="btnWallpaper" type="button" title="自定义壁纸" aria-haspopup="dialog" aria-controls="wpModal">
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/>
@@ -87,12 +111,14 @@
 
   <section class="card card-vitals">
     <div class="card-head"><h2>此刻</h2><span class="hint" id="tickHint">心跳 —</span></div>
-    <div class="rings" id="rings"></div>
-    <div class="meters" id="meters"></div>
-    <div class="tendency" id="tendency" hidden>
-      <span class="tendency-row" id="tendencyRow"><b>倾向</b><span id="tendencyText"></span></span>
-      <span class="tendency-row" id="blameLine" hidden><b>责怪</b><span id="blameText"></span></span>
-      <span class="tendency-row" id="doubtLine" hidden><b>怀疑</b><span id="doubtText"></span></span>
+    <div class="vitals-scroll">
+      <div class="rings" id="rings"></div>
+      <div class="meters" id="meters"></div>
+      <div class="tendency" id="tendency" hidden>
+        <span class="tendency-row" id="tendencyRow"><b>倾向</b><span id="tendencyText"></span></span>
+        <span class="tendency-row" id="blameLine" hidden><b>责怪</b><span id="blameText"></span></span>
+        <span class="tendency-row" id="doubtLine" hidden><b>怀疑</b><span id="doubtText"></span></span>
+      </div>
     </div>
   </section>
 
@@ -154,6 +180,19 @@
     <p class="empty" id="injectEmpty">还没有会话报到过 —— 去私聊跟她说一句话，她注入心境后这里就会记下是哪个会话、什么时候。</p>
   </section>
 
+  <section class="card card-preferences" id="activePreferences" aria-labelledby="preferenceTitle" hidden>
+    <div class="card-head pref-head">
+      <div class="pref-title-group">
+        <h2 id="preferenceTitle">日常主动偏好</h2>
+        <div class="pref-progress" id="dailyPrefProgress" hidden></div>
+      </div>
+      <span class="hint">起初按人设生成四项，相处中慢慢发现 · 互动可培养更多新偏好</span>
+    </div>
+    <div class="preference-groups daily-preferences">
+      <ul id="dailyPreferenceList" aria-labelledby="preferenceTitle"></ul>
+    </div>
+  </section>
+
   <section class="card card-desire" id="desireCard" hidden>
     <canvas class="fx-desire-canvas" id="fxDesireCanvas" aria-hidden="true"></canvas>
     <div class="card-head"><h2>隐藏的欲</h2><span class="hint" id="desireHint">关系满格后解锁</span></div>
@@ -163,7 +202,7 @@
           <div class="desire-score"><b id="desireValue">0</b><span>/100</span></div>
           <div class="desire-stage" id="desireStage">—</div>
         </div>
-        <div class="desire-bar"><i id="desireFill"></i></div>
+        <div class="desire-bar" id="desireBar"><i id="desireFill"></i><canvas class="desire-pulse-canvas" id="desirePulseCanvas" aria-hidden="true"></canvas></div>
         <p class="desire-status" id="desireStatus"></p>
         <div class="desire-climax" id="desireClimax" hidden></div>
         <div class="desire-traits" id="desireTraits" hidden>
@@ -173,6 +212,16 @@
           </div>
           <div class="desire-traits-list" id="desireTraitsList"></div>
         </div>
+      </div>
+      <div class="preference-groups desire-preferences" id="desirePreferences" hidden>
+        <div class="preference-subhead">
+          <div class="pref-title-group">
+            <h3 id="desirePreferenceTitle">高亲密阶段主动偏好</h3>
+            <div class="pref-progress" id="xpPrefProgress" hidden></div>
+          </div>
+          <span class="hint">起初按人设生成四项，亲密互动中慢慢发现 · 可培养更多新偏好</span>
+        </div>
+        <ul id="xpPreferenceList" aria-labelledby="desirePreferenceTitle"></ul>
       </div>
       <div class="desire-right">
         <p class="desire-log-head">最近涨落</p>

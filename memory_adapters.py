@@ -390,7 +390,8 @@ async def _resolve_access(plugin: Any, ctx: Any, umo: str, owner_id: str = ""):
     platform = _platform_of(ctx, umo)
     group_id = umo.rsplit(":", 1)[-1] if _is_group(umo) else None
     if not _is_group(umo):
-        sender = owner_id or umo.rsplit(":", 1)[-1]
+        # 代拟私聊事件时只认本次目标。名单中的首个账号可能对应另一位鱼主。
+        sender = umo.rsplit(":", 1)[-1]
     else:
         if not owner_id:
             # 群里主动开口的"说话人"必须是鱼主；没配 owner 时硬造一个空身份，

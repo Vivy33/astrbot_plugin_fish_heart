@@ -489,14 +489,9 @@ def note_attempt(
     放弃时返回 {kind, mood, ts}，给面板的「最近放下」用；普通尝试返回 None。
     """
     now = time.time() if now is None else now
-    ex = set(exclude_kinds or ())
-    for t in thoughts or []:
-        if not t.get("pending", True):
-            continue
-        if float(t.get("expires", 0)) <= now:
-            continue
-        if ex and str(t.get("kind") or "") in ex:
-            continue
+    live = _live_pending(thoughts, now, exclude_kinds)
+    if live:
+        t = max(live, key=lambda row: float(row.get("weight", 0)))
         t["attempts"] = int(t.get("attempts", 0)) + 1
         if int(t["attempts"]) >= 3:
             # 喊了三次没人应，就不再惦记了
@@ -508,7 +503,6 @@ def note_attempt(
                 "mood": "算了，先不想了",
                 "ts": now,
             }
-        return None
     return None
 
 

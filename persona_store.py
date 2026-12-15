@@ -438,6 +438,13 @@ def wake_from_dormant(state: dict[str, Any], now_ts: float | None = None) -> boo
 
     state.pop(_DORMANT_STATE_KEY, None)
     state["last_tick"] = now
+    # 休眠期间开关可能已改过。保留成长、边界、已行动的日常奖励，不追发旧心愿。
+    for person in state.get("preferences", {}).get("people", {}).values():
+        if not person.get("wish", {}).get("paid"):
+            person.pop("wish", None)
+        for key in ("pref_question", "pref_once", "asked_until", "xp_inquiries"):
+            person.pop(key, None)
+        person["revision"] = person.get("revision", 0) + 1
 
     if state.get("awaiting_reply"):
         try:
@@ -486,6 +493,57 @@ def _atomic_write_json(path: str, data: dict[str, Any]) -> None:
         except OSError:
             pass
         raise
+
+
+def state_backup_for_read(path: str) -> str:
+    """主档原子替换移走 .tmp 后，同批 .bak.pending 才是已提交的备份。"""
+    backup = path + ".bak"
+    pending = backup + ".pending"
+    if os.path.isfile(pending) and not os.path.exists(path + ".tmp"):
+        return pending
+    return backup
+
+
+def save_with_preferences(path: str, state: dict) -> None:
+    """保留上一份心境快照，删除、边界和互动进度与主档同一次提交。"""
+    tmp = path + ".tmp"
+    backup = path + ".bak"
+    pending = backup + ".pending"
+    # 上一次可能在两个 replace 之间中断。先处理其结果，再复用临时路径。
+    if os.path.exists(pending):
+        if os.path.exists(tmp):
+            os.remove(pending)
+        else:
+            os.replace(pending, backup)
+    try:
+        previous = _read_json_dict(path)
+    except (FileNotFoundError, ValueError, UnicodeError):
+        previous = dict(state)
+    if "preferences" in state:
+        previous["preferences"] = state["preferences"]
+    else:
+        # 首次建立偏好时若发生中断，重启后仍可能只有旧版心境。
+        previous.pop("preferences", None)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(pending, previous)
+        os.replace(tmp, path)
+    except Exception:
+        # 顺序很重要。若暂存备份无法清除，必须同时保留 .tmp 表明尚未提交。
+        try:
+            if os.path.exists(pending):
+                os.remove(pending)
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        os.replace(pending, backup)
+    except OSError as exc:
+        # 主档已经生效。读取时优先使用同批备用副本，不能告知用户本次变更失败。
+        logger.warning("[鱼的心] 主档已保存，使用待归位备份，下次保存时重试: %s", _fmt_exc(exc))
 
 
 def _atomic_copy_file(src_path: str, dst_path: str) -> bool:
@@ -834,7 +892,7 @@ class PersonaStore:
                 return (loaded, True)
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             # 纯读不留档不改磁盘，仅尝试只读 .bak
-            bak_path = self.bak_path_for(pid)
+            bak_path = state_backup_for_read(path)
             if os.path.isfile(bak_path):
                 try:
                     bak_raw = _read_json_dict(bak_path)
@@ -884,7 +942,7 @@ class PersonaStore:
         self._skip_next_bak.discard(pid)
 
         path = self.state_path_for(pid)
-        bak_path = self.bak_path_for(pid)
+        bak_path = state_backup_for_read(path)
 
         if not os.path.exists(path):
             st = self._new_state_fn()
@@ -1009,19 +1067,22 @@ class PersonaStore:
         path = self.state_path_for(pid)
         bak_path = self.bak_path_for(pid)
         tmp_path = path + ".tmp"
+        paired = "preferences" in state or os.path.exists(bak_path + ".pending")
         try:
             os.makedirs(self.personas_dir, exist_ok=True)
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-            if pid in self._skip_next_bak:
-                self._skip_next_bak.discard(pid)
-            elif os.path.exists(path):
-                _atomic_copy_file(path, bak_path)
-            os.replace(tmp_path, path)
+            if paired:
+                save_with_preferences(path, state)
+            else:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(state, f, ensure_ascii=False, indent=2)
+                if pid not in self._skip_next_bak and os.path.exists(path):
+                    _atomic_copy_file(path, bak_path)
+                os.replace(tmp_path, path)
+            self._skip_next_bak.discard(pid)
         except Exception as e:
             logger.warning("[鱼的心] 保存人格 %s 状态失败: %s", pid, _fmt_exc(e))
             try:
-                if os.path.exists(tmp_path):
+                if not paired and os.path.exists(tmp_path):
                     os.remove(tmp_path)
             except OSError:
                 pass

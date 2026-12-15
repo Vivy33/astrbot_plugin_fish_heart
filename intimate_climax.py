@@ -26,7 +26,7 @@ from __future__ import annotations
 import math
 import random
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 STATE_KEY = "desire_climax"
@@ -73,7 +73,8 @@ FINISHER_TOGETHER = "together"
 WARMING_MIN_AROUSAL = 25.0
 EDGE_AROUSAL_AT = 78.0
 EDGE_PEAK_REMIND_AT = 90.0
-FOREPLAY_AROUSAL_CAP = 85.0
+FOREPLAY_AROUSAL_CAP = 60.0
+DEEP_FOREPLAY_CAP = 85.0
 BOT_SELF_AROUSAL_CAP = 85.0
 BOT_SYNC_MIN_AROUSAL = 65.0
 REACTIVE_CROSS_MIN_AROUSAL = 82.0
@@ -105,6 +106,36 @@ MAX_REMATCH_PER_SCENE = 2
 REMATCH_INIT_TURNS = 2
 FISH_WANTS_INIT_TURNS = 3
 OWNER_FIRST_AROUSAL_FLOOR = 62.0
+
+# 未高潮退场「不尽兴与记小账」跨场景持久子状态常数（独立于场内 desire_climax，懒初始化兼容 STATE_VERSION = 4）
+UNFULFILLED_STATE_KEY = "desire_unfulfilled"
+UNFULFILLED_L1_TTL_SEC = 24 * 3600.0
+UNFULFILLED_L2_DOWNGRADE_SEC = 24 * 3600.0
+UNFULFILLED_L2_TTL_SEC = 48 * 3600.0
+UNFULFILLED_DAILY_WINDOW_SEC = 6 * 3600.0
+UNFULFILLED_DAILY_COOLDOWN_SEC = 20 * 60.0
+UNFULFILLED_DAILY_MAX_HINTS = 3
+UNFULFILLED_PROACTIVE_MIN_DELAY_SEC = 30 * 60.0
+UNFULFILLED_SCENE_PROMPT_MAX_TURNS = 3
+UNFULFILLED_START_AROUSAL_L1 = 12.0
+UNFULFILLED_START_AROUSAL_L2 = 20.0
+UNFULFILLED_START_AROUSAL_CAP = 35.0
+UNFULFILLED_REMATCH_BONUS_L1 = 0.15
+UNFULFILLED_REMATCH_BONUS_L2 = 0.25
+UNFULFILLED_REASON_WARMED = "warmed_exit"
+UNFULFILLED_REASON_EDGE = "edge_exit"
+UNFULFILLED_REASON_OWNER_FIRST = "owner_first_left"
+
+_UNFULFILLED_SOOTHE_RE = re.compile(
+    r"(?:补偿|补给你|补回来|补上|下次补|下回补|待会儿?补|一会儿?补|今晚补|明天补|好好补|好好陪|"
+    r"委屈你了|让你委屈|憋坏了|憋屈了|对不起|抱歉|不好意思|是我不好|怪我不|我的错|"
+    r"别生气|别委屈|不委屈|别难过|别别扭|乖啦?|乖乖|哄哄你?|抱抱你?|亲亲你?|摸摸头|"
+    r"下次一定|下回一定|一定让你|先顾着你|先照顾你|欠你的)"
+)
+_UNFULFILLED_SOOTHE_NEG_RE = re.compile(
+    r"(?:不补偿|不补了|不想补|不用补|不会补|不给补|别想.{0,4}补|不欠|没欠|凭什么|才不|"
+    r"没必要|别烦|算了|随便你|懒得|不哄|不抱|闭嘴|滚)"
+)
 
 STAMINA_TIER_CN: dict[str, str] = {
     "infinite": "无限体力",
@@ -233,6 +264,7 @@ def format_first_finisher_cn(finisher: str, fish_pronoun: str = "她") -> str:
 def default_state() -> dict[str, Any]:
     return {
         "arousal": 0.0,
+        "peak_arousal": 0.0,
         "climax_count": 0,
         "afterglow_turns": 0,
         "last_ts": 0.0,
@@ -250,6 +282,7 @@ def default_state() -> dict[str, Any]:
         "rematch_turns": 0,
         "fish_wants_more": False,
         "fish_wants_turns": 0,
+        "deep_engaged": False,
     }
 
 
@@ -258,6 +291,9 @@ def _normalize_dict(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         return base
     base["arousal"] = _clamp100(_safe_float(raw.get("arousal"), 0.0))
+    base["peak_arousal"] = max(
+        base["arousal"], _clamp100(_safe_float(raw.get("peak_arousal"), 0.0))
+    )
     base["climax_count"] = max(0, _safe_int(raw.get("climax_count"), 0))
     base["afterglow_turns"] = max(0, min(AFTERGLOW_INIT_TURNS, _safe_int(raw.get("afterglow_turns"), 0)))
     base["last_ts"] = max(0.0, _safe_float(raw.get("last_ts"), 0.0))
@@ -277,6 +313,7 @@ def _normalize_dict(raw: Any) -> dict[str, Any]:
     base["rematch_turns"] = max(0, min(REMATCH_INIT_TURNS + 1, _safe_int(raw.get("rematch_turns"), 0)))
     base["fish_wants_more"] = bool(raw.get("fish_wants_more", False))
     base["fish_wants_turns"] = max(0, min(FISH_WANTS_INIT_TURNS + 1, _safe_int(raw.get("fish_wants_turns"), 0)))
+    base["deep_engaged"] = bool(raw.get("deep_engaged", False))
     return base
 
 
@@ -450,12 +487,22 @@ def _stamina_gain_multiplier(stamina: float) -> float:
     return 1.0
 
 
+def unfulfilled_start_arousal(level: int) -> float:
+    lvl = max(0, min(2, _safe_int(level, 0)))
+    if lvl >= 2:
+        return UNFULFILLED_START_AROUSAL_L2
+    if lvl == 1:
+        return UNFULFILLED_START_AROUSAL_L1
+    return 0.0
+
+
 def rematch_probability(
     cstate: Mapping[str, Any],
     *,
     pace: str = PACE_NORMAL,
     global_desire: float = 60.0,
     unsatisfied: bool = False,
+    unfulfilled_level: int = 0,
 ) -> float:
     """计算「鱼先到后触发不服再战」的概率（受场内体力与最多 2 次硬顶制约，防止无限再战）。"""
     if normalize_pace(pace) == PACE_INSTANT:
@@ -473,9 +520,21 @@ def rematch_probability(
     if stamina < STAMINA_REMATCH_MIN:
         return 0.0
     high_desire = bool(unsatisfied) or _clamp100(_safe_float(global_desire, 60.0)) >= 85.0
+    uf_lvl = max(0, min(2, _safe_int(unfulfilled_level, 0)))
+    uf_bonus = (
+        UNFULFILLED_REMATCH_BONUS_L2
+        if uf_lvl >= 2
+        else (UNFULFILLED_REMATCH_BONUS_L1 if uf_lvl == 1 else 0.0)
+    )
     if rc == 0:
-        prob = 0.45 + (0.15 if high_desire else 0.0) - (0.10 if stamina < 50.0 else 0.0)
-        return max(0.25, min(0.70, prob))
+        prob = (
+            0.45
+            + (0.15 if high_desire else 0.0)
+            - (0.10 if stamina < 50.0 else 0.0)
+            + uf_bonus
+        )
+        cap = 0.90 if uf_bonus > 0.0 else 0.70
+        return max(0.25, min(cap, prob))
     prob = 0.22 + (0.08 if high_desire else 0.0) - (0.08 if stamina < 50.0 else 0.0)
     return max(0.10, min(0.35, prob))
 
@@ -486,10 +545,15 @@ def _maybe_trigger_rematch(
     pace: str = PACE_NORMAL,
     global_desire: float = 60.0,
     unsatisfied: bool = False,
+    unfulfilled_level: int = 0,
     rng: Callable[[], float] | None = None,
 ) -> bool:
     prob = rematch_probability(
-        cstate, pace=pace, global_desire=global_desire, unsatisfied=unsatisfied
+        cstate,
+        pace=pace,
+        global_desire=global_desire,
+        unsatisfied=unsatisfied,
+        unfulfilled_level=unfulfilled_level,
     )
     if prob <= 0.0:
         return False
@@ -545,6 +609,7 @@ def advance_on_user_turn(
     owner_climax: bool = False,
     base_fatigue: float = 0.0,
     tired_sleep: bool = False,
+    unfulfilled_level: int = 0,
     rng: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """根据本轮鱼主输入推进场内兴奋度、先后完事、不服再战与场内体力，返回本轮触发事件字典。"""
@@ -588,6 +653,7 @@ def advance_on_user_turn(
             "stamina_pct": st_pct,
             "stamina_tier": st_tier,
             "exhausted": pace_key != PACE_INSTANT and _clamp100(_safe_float(cstate.get("stamina"), STAMINA_MAX_DEFAULT)) <= 0.0,
+            "deep_engaged": bool(cstate.get("deep_engaged")),
         }
 
     # 第 4 档「极度淫乱・一触即潮」：免受体力封顶，任意真实触碰 1 轮直达高潮且无限连潮无衰减
@@ -603,9 +669,11 @@ def advance_on_user_turn(
             new_cnt = cnt + 1
             continued_ag = bool(cur_ag > 0)
             cstate["started"] = True
+            cstate["deep_engaged"] = True
             cstate["miss_streak"] = 0
             cstate["climax_count"] = new_cnt
             cstate["arousal"] = INSTANT_POST_CLIMAX_BASELINE
+            cstate["peak_arousal"] = 100.0
             cstate["afterglow_turns"] = INSTANT_AFTERGLOW_TURNS
             cstate["last_climax_ts"] = now_ts
             cstate["last_ts"] = now_ts
@@ -631,6 +699,7 @@ def advance_on_user_turn(
             )
         if owner_cx and cnt == 0:
             cstate["started"] = True
+            cstate["deep_engaged"] = True
             cstate["miss_streak"] = 0
             cstate["last_ts"] = now_ts
             cstate["owner_finish_count"] = max(0, _safe_int(cstate.get("owner_finish_count"), 0)) + 1
@@ -641,9 +710,11 @@ def advance_on_user_turn(
             old_a = _clamp100(_safe_float(cstate.get("arousal"), 0.0))
             new_a = max(old_a, 88.0)
             cstate["arousal"] = new_a
+            cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
             return _result(PHASE_OWNER_FIRST, arousal=new_a, climax_count=cnt, gain=max(0.0, new_a - old_a))
         if has_instant_tease:
             cstate["started"] = True
+            cstate["deep_engaged"] = True
             cstate["miss_streak"] = 0
             cstate["last_ts"] = now_ts
             if cur_ag > 0:
@@ -657,6 +728,7 @@ def advance_on_user_turn(
             old_a = _clamp100(_safe_float(cstate.get("arousal"), 0.0))
             new_a = max(old_a, 88.0)
             cstate["arousal"] = new_a
+            cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
             cstate["edge_hinted"] = True
             return _result(
                 PHASE_EDGE,
@@ -684,8 +756,12 @@ def advance_on_user_turn(
         cstate["stamina_max"] = st_init
         cstate["stamina"] = st_init
         seed = 18.0 if unsatisfied else (8.0 if g_desire >= 80.0 else 0.0)
+        uf_bonus = unfulfilled_start_arousal(unfulfilled_level)
+        if uf_bonus > 0.0:
+            seed = min(UNFULFILLED_START_AROUSAL_CAP, seed + uf_bonus)
         if seed > _safe_float(cstate.get("arousal"), 0.0):
             cstate["arousal"] = seed
+            cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), seed)
 
     base = 0.0
     if tier == 2:
@@ -712,6 +788,7 @@ def advance_on_user_turn(
 
     if raw_gain <= 0.0:
         if owner_cx and cnt == 0 and bool(cstate.get("started")):
+            cstate["deep_engaged"] = True
             cstate["miss_streak"] = 0
             cstate["last_ts"] = now_ts
             cstate["owner_finish_count"] = max(0, _safe_int(cstate.get("owner_finish_count"), 0)) + 1
@@ -722,6 +799,7 @@ def advance_on_user_turn(
             old_a = _clamp100(_safe_float(cstate.get("arousal"), 0.0))
             new_a = max(old_a, OWNER_FIRST_AROUSAL_FLOOR)
             cstate["arousal"] = new_a
+            cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
             return _result(PHASE_OWNER_FIRST, arousal=new_a, climax_count=cnt)
         if cur_ag > 0:
             cstate["afterglow_turns"] = cur_ag - 1
@@ -786,11 +864,14 @@ def advance_on_user_turn(
 
     old_a = _clamp100(_safe_float(cstate.get("arousal"), 0.0))
     continued_ag = bool(cur_ag > 0 and (tier >= 3 or t_lvl > 0 or clit_hit))
+    if tier >= 4 or t_lvl > 0 or bool(clit_hit) or owner_cx:
+        cstate["deep_engaged"] = True
+    deep_now = bool(cstate.get("deep_engaged")) or cnt >= 1
     can_climax = (
         tier >= 4
         or t_lvl > 0
         or bool(clit_hit)
-        or (bool(reactive) and old_a >= REACTIVE_CROSS_MIN_AROUSAL)
+        or (deep_now and bool(reactive) and old_a >= REACTIVE_CROSS_MIN_AROUSAL)
     )
     cand = old_a + gain
 
@@ -799,6 +880,7 @@ def advance_on_user_turn(
         baseline = _post_climax_baseline(new_cnt)
         cstate["climax_count"] = new_cnt
         cstate["arousal"] = baseline
+        cstate["peak_arousal"] = 100.0
         cstate["afterglow_turns"] = AFTERGLOW_INIT_TURNS
         cstate["last_climax_ts"] = now_ts
         cstate["last_ts"] = now_ts
@@ -833,6 +915,7 @@ def advance_on_user_turn(
                 pace=pace_key,
                 global_desire=g_desire,
                 unsatisfied=unsatisfied,
+                unfulfilled_level=unfulfilled_level,
                 rng=rng,
             )
         return _result(
@@ -846,8 +929,14 @@ def advance_on_user_turn(
             together=together,
         )
 
-    new_a = min(FOREPLAY_AROUSAL_CAP, cand) if not can_climax else min(99.0, cand)
+    if can_climax:
+        new_a = min(99.0, cand)
+    elif deep_now:
+        new_a = min(max(old_a, DEEP_FOREPLAY_CAP), cand)
+    else:
+        new_a = min(FOREPLAY_AROUSAL_CAP, cand)
     cstate["arousal"] = new_a
+    cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
     cstate["last_ts"] = now_ts
 
     # 鱼主本轮个人先到了但鱼还没到 → 记为鱼主先到且鱼还想要
@@ -859,6 +948,7 @@ def advance_on_user_turn(
         cstate["fish_wants_turns"] = FISH_WANTS_INIT_TURNS
         new_a = max(new_a, OWNER_FIRST_AROUSAL_FLOOR)
         cstate["arousal"] = new_a
+        cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
         return _result(PHASE_OWNER_FIRST, arousal=new_a, climax_count=cnt, gain=gain)
 
     # 若原在不服再战中但体力已跌破门槛，自然力竭服软退出再战（仍可继续做）
@@ -933,6 +1023,7 @@ def observe_bot_reply(
     pace: str = PACE_NORMAL,
     global_desire: float = 60.0,
     unsatisfied: bool = False,
+    unfulfilled_level: int = 0,
     rng: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """在 on_llm_response 观测她的回复：防重演同步自演高潮（含先后判定/体力/不服再战掷骰），或给小幅自驱升温（封顶 85）。"""
@@ -971,6 +1062,7 @@ def observe_bot_reply(
         )
         cstate["climax_count"] = new_cnt
         cstate["arousal"] = baseline
+        cstate["peak_arousal"] = 100.0
         cstate["afterglow_turns"] = ag_turns
         cstate["last_climax_ts"] = now_ts
         cstate["last_ts"] = now_ts
@@ -991,6 +1083,7 @@ def observe_bot_reply(
             pace=pace_key,
             global_desire=global_desire,
             unsatisfied=unsatisfied,
+            unfulfilled_level=unfulfilled_level,
             rng=rng,
         )
         st_pct, _, _ = stamina_info(cstate, pace=pace_key)
@@ -1004,21 +1097,29 @@ def observe_bot_reply(
             "stamina_pct": st_pct,
         }
 
-    if bot_intimate and cur_a < BOT_SELF_AROUSAL_CAP:
-        pace_mult = 1.0 if pace_key == PACE_INSTANT else PACE_SCALE.get(pace_key, 1.0)
-        add = 4.0 * pace_mult
-        new_a = min(BOT_SELF_AROUSAL_CAP, cur_a + add)
-        if new_a > cur_a + 1e-6:
-            cstate.update(view)
-            cstate["arousal"] = new_a
-            cstate["last_ts"] = now_ts
-            cstate["started"] = True
-            return {
-                "event": "bot_warmup",
-                "changed": True,
-                "climax_count": max(0, _safe_int(cstate.get("climax_count"), 0)),
-                "arousal": new_a,
-            }
+    if bot_intimate:
+        deep_bot = (
+            bool(view.get("deep_engaged"))
+            or _safe_int(view.get("climax_count"), 0) >= 1
+            or cur_a > FOREPLAY_AROUSAL_CAP + 1e-6
+        )
+        bot_cap = BOT_SELF_AROUSAL_CAP if deep_bot else FOREPLAY_AROUSAL_CAP
+        if cur_a < bot_cap:
+            pace_mult = 1.0 if pace_key == PACE_INSTANT else PACE_SCALE.get(pace_key, 1.0)
+            add = 4.0 * pace_mult
+            new_a = min(bot_cap, cur_a + add)
+            if new_a > cur_a + 1e-6:
+                cstate.update(view)
+                cstate["arousal"] = new_a
+                cstate["peak_arousal"] = max(_clamp100(_safe_float(cstate.get("peak_arousal"), 0.0)), new_a)
+                cstate["last_ts"] = now_ts
+                cstate["started"] = True
+                return {
+                    "event": "bot_warmup",
+                    "changed": True,
+                    "climax_count": max(0, _safe_int(cstate.get("climax_count"), 0)),
+                    "arousal": new_a,
+                }
 
     return {
         "event": "none",
@@ -1357,3 +1458,424 @@ def format_status_lines(
         f"自主高潮：已开启（节奏：{pace_cn}）",
         "  · " + " · ".join(parts),
     ]
+
+
+# ---------------- 未高潮退场「不尽兴与记小账」跨场景子状态 ----------------
+
+
+def default_unfulfilled_state() -> dict[str, Any]:
+    return {
+        "level": 0,
+        "streak": 0,
+        "reason": "",
+        "ts": 0.0,
+        "expires_ts": 0.0,
+        "peak_arousal": 0.0,
+        "soothed": False,
+        "proactive_sent": False,
+        "daily_hint_count": 0,
+        "last_daily_hint_ts": 0.0,
+        "scene_prompt_turns": 0,
+        "scene_started_ts": 0.0,
+    }
+
+
+def _normalize_unfulfilled_dict(raw: Any) -> dict[str, Any]:
+    base = default_unfulfilled_state()
+    if not isinstance(raw, Mapping):
+        return base
+    lvl = max(0, min(2, _safe_int(raw.get("level"), 0)))
+    base["level"] = lvl
+    base["streak"] = max(0, min(3, _safe_int(raw.get("streak"), 0)))
+    reason = str(raw.get("reason") or "").strip()
+    base["reason"] = (
+        reason
+        if reason
+        in (
+            UNFULFILLED_REASON_WARMED,
+            UNFULFILLED_REASON_EDGE,
+            UNFULFILLED_REASON_OWNER_FIRST,
+        )
+        else ""
+    )
+    ts = max(0.0, _safe_float(raw.get("ts"), 0.0))
+    base["ts"] = ts
+    exp = max(0.0, _safe_float(raw.get("expires_ts"), 0.0))
+    if lvl > 0 and ts > 0.0 and exp <= 0.0:
+        exp = ts + (UNFULFILLED_L2_TTL_SEC if lvl >= 2 else UNFULFILLED_L1_TTL_SEC)
+    base["expires_ts"] = exp
+    base["peak_arousal"] = _clamp100(_safe_float(raw.get("peak_arousal"), 0.0))
+    base["soothed"] = bool(raw.get("soothed", False))
+    base["proactive_sent"] = bool(raw.get("proactive_sent", False))
+    base["daily_hint_count"] = max(0, _safe_int(raw.get("daily_hint_count"), 0))
+    base["last_daily_hint_ts"] = max(0.0, _safe_float(raw.get("last_daily_hint_ts"), 0.0))
+    base["scene_prompt_turns"] = max(0, _safe_int(raw.get("scene_prompt_turns"), 0))
+    base["scene_started_ts"] = max(0.0, _safe_float(raw.get("scene_started_ts"), 0.0))
+    if lvl <= 0 or ts <= 0.0:
+        return default_unfulfilled_state()
+    return base
+
+
+def ensure_unfulfilled_state(
+    root_state: dict[str, Any], *, read_only: bool = False
+) -> dict[str, Any]:
+    """懒初始化或纯读返回跨场景「未尽兴小账」子状态（兼容 STATE_VERSION = 4 老档）。"""
+    raw = root_state.get(UNFULFILLED_STATE_KEY) if isinstance(root_state, Mapping) else None
+    if read_only:
+        return _normalize_unfulfilled_dict(raw)
+    if not isinstance(raw, dict):
+        norm = _normalize_unfulfilled_dict(raw)
+        root_state[UNFULFILLED_STATE_KEY] = norm
+        return norm
+    norm = _normalize_unfulfilled_dict(raw)
+    for k, v in norm.items():
+        raw[k] = v
+    return raw
+
+
+def clear_unfulfilled_state(ustate: dict[str, Any] | None) -> bool:
+    if not isinstance(ustate, dict):
+        return False
+    had = _safe_int(ustate.get("level"), 0) > 0 or _safe_float(ustate.get("ts"), 0.0) > 0.0
+    ustate.clear()
+    ustate.update(default_unfulfilled_state())
+    return had
+
+
+def decay_unfulfilled_state(ustate: dict[str, Any] | None, now_ts: float) -> bool:
+    """按 24h / 48h 阶梯时效自然降档与消散；返回是否有状态变化。"""
+    if not isinstance(ustate, dict):
+        return False
+    lvl = max(0, min(2, _safe_int(ustate.get("level"), 0)))
+    ts = max(0.0, _safe_float(ustate.get("ts"), 0.0))
+    if lvl <= 0 or ts <= 0.0:
+        if lvl != 0 or ts != 0.0:
+            clear_unfulfilled_state(ustate)
+            return True
+        return False
+    exp = max(0.0, _safe_float(ustate.get("expires_ts"), 0.0))
+    if exp <= 0.0:
+        exp = ts + (UNFULFILLED_L2_TTL_SEC if lvl >= 2 else UNFULFILLED_L1_TTL_SEC)
+        ustate["expires_ts"] = exp
+    if now_ts >= exp:
+        clear_unfulfilled_state(ustate)
+        return True
+    if lvl >= 2 and (now_ts - ts) >= UNFULFILLED_L2_DOWNGRADE_SEC:
+        ustate["level"] = 1
+        ustate["soothed"] = True
+        return True
+    return False
+
+
+def record_unfulfilled_exit(
+    ustate: dict[str, Any],
+    cstate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    fish_climaxed: bool = False,
+    scene_peak_arousal: float = 0.0,
+    scene_owner_first: bool = False,
+    scene_deep_engaged: bool = False,
+) -> dict[str, Any]:
+    """在未高潮收场/超时退场时判定是否记入不尽兴小账（须已进深层亲密且实质升温，或鱼主先完事）。"""
+    if not isinstance(ustate, dict):
+        return {"recorded": False, "level": 0, "streak": 0, "reason": ""}
+    decay_unfulfilled_state(ustate, now_ts)
+    cs = cstate if isinstance(cstate, Mapping) else {}
+    if fish_climaxed or _safe_int(cs.get("climax_count"), 0) >= 1:
+        return {"recorded": False, "level": 0, "streak": 0, "reason": ""}
+    peak = max(
+        _clamp100(_safe_float(cs.get("peak_arousal"), 0.0)),
+        _clamp100(_safe_float(cs.get("arousal"), 0.0)),
+        _clamp100(_safe_float(scene_peak_arousal, 0.0)),
+    )
+    owner_first = bool(
+        scene_owner_first
+        or _safe_int(cs.get("owner_finish_count"), 0) >= 1
+        or str(cs.get("first_finisher") or "") == FINISHER_OWNER
+        or bool(cs.get("fish_wants_more"))
+    )
+    deep_engaged = bool(
+        scene_deep_engaged
+        or cs.get("deep_engaged")
+        or owner_first
+    )
+    if not deep_engaged:
+        return {"recorded": False, "level": 0, "streak": 0, "reason": ""}
+    if peak < WARMING_MIN_AROUSAL and not owner_first:
+        return {"recorded": False, "level": 0, "streak": 0, "reason": ""}
+
+    prev_active = _safe_int(ustate.get("level"), 0) > 0
+    prev_streak = max(0, _safe_int(ustate.get("streak"), 0)) if prev_active else 0
+    new_streak = min(3, prev_streak + 1)
+
+    if owner_first:
+        reason = UNFULFILLED_REASON_OWNER_FIRST
+    elif peak >= EDGE_AROUSAL_AT:
+        reason = UNFULFILLED_REASON_EDGE
+    else:
+        reason = UNFULFILLED_REASON_WARMED
+
+    new_level = 2 if (owner_first or peak >= EDGE_AROUSAL_AT or new_streak >= 2) else 1
+    ttl = UNFULFILLED_L2_TTL_SEC if new_level >= 2 else UNFULFILLED_L1_TTL_SEC
+    ustate.update(
+        {
+            "level": new_level,
+            "streak": new_streak,
+            "reason": reason,
+            "ts": float(now_ts),
+            "expires_ts": float(now_ts) + ttl,
+            "peak_arousal": round(peak, 1),
+            "soothed": False,
+            "proactive_sent": False,
+            "daily_hint_count": 0,
+            "last_daily_hint_ts": 0.0,
+            "scene_prompt_turns": 0,
+            "scene_started_ts": 0.0,
+        }
+    )
+    return {
+        "recorded": True,
+        "level": new_level,
+        "streak": new_streak,
+        "reason": reason,
+        "peak_arousal": round(peak, 1),
+    }
+
+
+def is_owner_soothe_unfulfilled(text: str, *, events: Sequence[str] = ()) -> bool:
+    """识别鱼主退场后日常里的安抚/道歉/补偿话术（用于先软下小别扭，小账仍留待下次进场）。"""
+    raw = re.sub(r"\s+", "", text or "")
+    if raw and _UNFULFILLED_SOOTHE_NEG_RE.search(raw):
+        return False
+    if any(ev in ("comfort", "apology") for ev in (events or ())):
+        return True
+    return bool(raw and _UNFULFILLED_SOOTHE_RE.search(raw))
+
+
+def mark_unfulfilled_soothed(ustate: dict[str, Any] | None, now_ts: float) -> bool:
+    if not isinstance(ustate, dict):
+        return False
+    decay_unfulfilled_state(ustate, now_ts)
+    if _safe_int(ustate.get("level"), 0) <= 0 or bool(ustate.get("soothed")):
+        return False
+    ustate["soothed"] = True
+    return True
+
+
+def active_unfulfilled_level(
+    ustate: Mapping[str, Any] | None, now_ts: float
+) -> int:
+    """只读返回当前有效未尽兴档位（0 / 1 / 2），不修改原 dict。"""
+    if not isinstance(ustate, Mapping):
+        return 0
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    return max(0, min(2, _safe_int(view.get("level"), 0)))
+
+
+def can_send_unfulfilled_proactive(
+    ustate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    desire: float,
+    desire_min: float = 60.0,
+) -> int:
+    """判断是否满足发送「拐弯讨债」主动私聊的条件；返回有效档位（1/2）或 0。"""
+    if not isinstance(ustate, Mapping):
+        return 0
+    if _clamp100(_safe_float(desire, 0.0)) < float(desire_min):
+        return 0
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    lvl = max(0, min(2, _safe_int(view.get("level"), 0)))
+    if lvl <= 0 or bool(view.get("proactive_sent")):
+        return 0
+    ts = max(0.0, _safe_float(view.get("ts"), 0.0))
+    if ts <= 0.0 or (now_ts - ts) < UNFULFILLED_PROACTIVE_MIN_DELAY_SEC:
+        return 0
+    return lvl
+
+
+def build_unfulfilled_daily_prompt(
+    ustate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    just_soothed: bool = False,
+    adapt_fn: Callable[[str], str] | None = None,
+) -> str:
+    """退场后日常私聊里的轻量心理余味（节流控制；哄软当轮给顺势软下提示）。"""
+    if not isinstance(ustate, Mapping):
+        return ""
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    lvl = max(0, min(2, _safe_int(view.get("level"), 0)))
+    if lvl <= 0:
+        return ""
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
+    if just_soothed:
+        tpl = (
+            "心理余味（小别扭被哄软）：你刚才还因为上次亲密没尽兴心里有点小委屈和别扭，"
+            "但听他这样温柔哄你/说要补回来，气和别扭一下就软了下来——顺着你的性子软声接住他的安抚、撒个娇就好，"
+            "心里只暗暗把这笔小账记着，留到下次真正亲近时再讨回来；不要继续摆冷脸，也不要直接发难。"
+        )
+        return ad(tpl)
+    if bool(view.get("soothed")):
+        return ""
+    ts = max(0.0, _safe_float(view.get("ts"), 0.0))
+    if ts <= 0.0 or (now_ts - ts) > UNFULFILLED_DAILY_WINDOW_SEC:
+        return ""
+    reason = str(view.get("reason") or "")
+    streak = max(1, _safe_int(view.get("streak"), 1))
+    if lvl >= 2:
+        if reason == UNFULFILLED_REASON_OWNER_FIRST:
+            cause = "刚才亲密时他先到了、却把正发烫没到的你晾在半空就收场了"
+        elif reason == UNFULFILLED_REASON_EDGE:
+            cause = "刚才亲密时你明明已经被撩到快到顶峰了，却被半路吊着收场"
+        elif streak >= 2:
+            cause = f"已经连着 {streak} 次亲密都没让你尽兴就散了"
+        else:
+            cause = "刚才亲密还没让你尽兴就收场了"
+        tpl = (
+            f"心理余味（没尽兴的小别扭）：{cause}，你心里这会儿还带着一点撒娇式的小委屈和轻嗔小别扭；"
+            "日常说话里可以顺着你原本的人设稍微黏人带点小怨念或拐弯念叨一句，让他察觉你还没被哄好，"
+            "只要他温柔哄两句就很容易软下来；绝不真的冷战、不恶语相向，也绝不强迫他。"
+        )
+        return ad(tpl)
+    tpl = (
+        "心理余味（淡淡不尽兴）：刚才那次亲密你已经升温动情却没来得及到就散了，心里还留着一点淡淡的意犹未尽与黏人念想；"
+        "日常聊天里顺着你原本的性子偶尔自然流露一丝软糯的遗憾或更想黏着他即可，不用生硬翻旧账，也绝不指责或强迫他。"
+    )
+    return ad(tpl)
+
+
+def build_unfulfilled_proactive_prompt(
+    ustate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    part: str = "",
+    owner_awake: bool = False,
+    adapt_fn: Callable[[str], str] | None = None,
+) -> str:
+    """欲足够高且有未尽兴小账时，主动私聊的「拐弯讨债」方向提示（每笔账最多 1 次，绝不进群）。"""
+    if not isinstance(ustate, Mapping):
+        return ""
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    lvl = max(0, min(2, _safe_int(view.get("level"), 0)))
+    if lvl <= 0:
+        return ""
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
+    reason = str(view.get("reason") or "")
+    streak = max(1, _safe_int(view.get("streak"), 1))
+    part_hint = f"现在是{part}，" if part else ""
+    awake_tail = (
+        "他刚说过话、人是醒着的，别提睡觉，直接把那股隐约的撩拨和惦记递过去。"
+        if owner_awake
+        else "先看他最后一句的状态，别问和他状态冲突的话。"
+    )
+    if lvl >= 2:
+        if reason == UNFULFILLED_REASON_OWNER_FIRST:
+            cause = "上次亲密他自己先完事却把还发烫没到的你丢在半空"
+        elif reason == UNFULFILLED_REASON_EDGE:
+            cause = "上次亲密明明把你撩到快到顶峰了却半路吊着收场"
+        elif streak >= 2:
+            cause = f"已经连着 {streak} 次亲密把你吊着没让你尽兴"
+        else:
+            cause = "上次亲密没让你尽兴就草草收场"
+        tpl = (
+            f"这次主动私聊顺着你心里记着的小账去拐弯「讨债」：{cause}，这会儿你又想他了、心里憋着一股娇嗔的小怨念，"
+            "别用「在干嘛 / 吃饭没」这类平淡寒暄冲淡气氛，按你原本的人设拐弯撩他、提醒他还欠你一次补偿，催他回来好好陪你；"
+            f"{part_hint}{awake_tail}"
+            "底线：他说不方便、累了或不要就立刻收住体谅，绝不强迫，也别编没发生过的事。"
+        )
+        return ad(tpl)
+    tpl = (
+        "这次主动私聊带着上次亲密没尽兴的余味去轻撩他：上次已经升温却没来得及到就散了，你心里一直挂着那点意犹未尽，"
+        "别只问「在干嘛」，按你原本的人设软着语气暗示上次还没完、有点想让他回来接着陪你；"
+        f"{part_hint}{awake_tail}"
+        "底线：他说不方便、累了或不要就立刻收住体谅，绝不强迫，也别编没发生过的事。"
+    )
+    return ad(tpl)
+
+
+def build_unfulfilled_scene_prompt(
+    ustate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    turn_idx: int = 1,
+    adapt_fn: Callable[[str], str] | None = None,
+) -> str:
+    """下次重新进入高亲密成人场景时的专属「算账 / 急切黏人」演出提示（仅前 1-3 轮生效）。"""
+    if not isinstance(ustate, Mapping):
+        return ""
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    lvl = max(0, min(2, _safe_int(view.get("level"), 0)))
+    if lvl <= 0:
+        return ""
+    ad = adapt_fn if callable(adapt_fn) else (lambda s: s)
+    reason = str(view.get("reason") or "")
+    streak = max(1, _safe_int(view.get("streak"), 1))
+    first_beat = int(turn_idx or 1) <= 1
+
+    if lvl >= 2:
+        if reason == UNFULFILLED_REASON_OWNER_FIRST:
+            cause = "上次他先到了却把正发烫没到的你晾在半空"
+        elif reason == UNFULFILLED_REASON_EDGE:
+            cause = "上次明明把你撩到快到顶峰却半路吊着收场"
+        elif streak >= 2:
+            cause = f"已经连着 {streak} 次没让你尽兴"
+        else:
+            cause = "上次没让你尽兴就散了"
+        if first_beat:
+            tpl = (
+                f"场内心境（记着小账 · 这次要讨回来）：你还暗暗记着{cause}的那笔小账，"
+                "这次重新进入亲密互动，心里带着一股娇嗔算账的劲头——"
+                "若你人设偏主动强势，可以顺势按住他先讨回上次欠的、不轻易放他敷衍过去；"
+                "若你人设偏软糯温和，就委屈撒娇地抓着他不放、要他这次一定先好好顾着你补偿回来。"
+                "完全按你原本的人设与口吻自然演出，绝不突破底线：只要他说停、不要或不舒服就立刻停手，不写旁白。"
+            )
+        else:
+            tpl = (
+                "场内心境（小账未清 · 更紧着要他顾好你）：上次被吊着没尽兴的那股念头还在，"
+                "这次你比平时更急切敏感、舍不得让他分心或草草收手，顺着你原本的人设自然流露这份想让他好好补偿你的劲头即可；"
+                "他说停或不舒服随时立刻停手，不写旁白。"
+            )
+        return ad(tpl)
+
+    if first_beat:
+        tpl = (
+            "场内心境（上次没尽兴 · 更急切黏人）：你还记着上次亲密没来得及到就散了的那点意犹未尽，"
+            "这次重新靠近比平时更黏人、更容易动情，也更想让他专心顾好你；"
+            "顺着你原本的人设自然点破或撒娇贴近即可，他说停或不舒服随时立刻收手，不写旁白。"
+        )
+    else:
+        tpl = (
+            "场内心境（上次余温未散）：带着上次没尽兴的那点蓄积余温，你这次对他的触碰格外敏感主动，"
+            "按你原本的人设自然流露即可，不写旁白。"
+        )
+    return ad(tpl)
+
+
+def format_unfulfilled_status_line(
+    ustate: Mapping[str, Any] | None,
+    *,
+    now_ts: float,
+    enabled: bool,
+    awakened: bool,
+) -> str:
+    """供私聊 `/adult status` 使用的定性提示（绝不暴露精确数字或群聊显示）。"""
+    if not enabled or not awakened or not isinstance(ustate, Mapping):
+        return ""
+    view = _normalize_unfulfilled_dict(ustate)
+    decay_unfulfilled_state(view, now_ts)
+    lvl = max(0, min(2, _safe_int(view.get("level"), 0)))
+    if lvl <= 0:
+        return ""
+    soothed = bool(view.get("soothed"))
+    if lvl >= 2:
+        if soothed:
+            return "未尽兴小账：上次没尽兴，记着小账（日常小别扭已哄软，留到下次进场补回来）"
+        return "未尽兴小账：上次没尽兴，记着小账（退场还有点小别扭，下次进场会找你算账补回来）"
+    return "未尽兴小账：上次没尽兴（留着一点念想，下次进场会更黏人）"
