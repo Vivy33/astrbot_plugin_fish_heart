@@ -406,6 +406,24 @@ class PreferenceRuntime:
                 continue
             person.pop("minor", None)
             person.pop("minor_persona", None)
+            # 0.5.9 补丁迁移：旧版临时暂停（kind == "pause"）无到期时间（until == 0），
+            # 误判一旦落盘就会永久卡死；读档时自动清理此类旧条目，保留长期拒绝、反感、
+            # 先问再做、仅限场合以及带有效到期时间的限制。
+            limits = person.get("limits")
+            if isinstance(limits, list):
+                cleaned = []
+                for rule in limits:
+                    if not isinstance(rule, dict):
+                        continue
+                    try:
+                        until_val = float(rule.get("until") or 0)
+                    except (TypeError, ValueError):
+                        until_val = 0.0
+                    if rule.get("kind") == "pause" and until_val <= 0:
+                        continue
+                    cleaned.append(rule)
+                if len(cleaned) != len(limits):
+                    person["limits"] = cleaned
             # 重启不再分析旧片段。只续接有确切归属的日常行动。
             if person.get("consent") or person.get("scene_until"):
                 pref["scoped_consent"] = True
@@ -1257,11 +1275,17 @@ class PreferenceRuntime:
             person["sent_at"] = now
         if _STOP.fullmatch(text.strip()) and not (
                 token.get("stop") or token.get("closed") or token.get("result")):
-            # 本轮已由本人侧记过拒绝或已收尾时，她附和的「停下吧」不再二次升级为 2 小时暂停锁。
+            # 本轮已由本人侧记过拒绝或已收尾时，她附和的「停下吧」不再二次升级为 2 小时暂停锁；
+            # 普通日常聊天下（仅开着 /adult on 但未实际进入亲密场景），她婉拒奶茶/点心等说「不要了啦/停一下」不误锁成人层。
             self._pref_cancel(pref, person)
             person.pop("pending", None)
             person.pop("wish", None)
-            if token.get("xp_before") or self._pref_xp(pref, person, umo, now):
+            in_intimate = (
+                self._pref_in_scene(person, now)
+                or bool(self.state.get("adult_scene_intimate"))
+                or "adult" in token["contexts"]
+            )
+            if in_intimate and (token.get("xp_before") or self._pref_xp(pref, person, umo, now)):
                 self._pause_adult("她提出停止")
             return
         if token.get("stop") or token.get("closed") or token.get("result"):
@@ -1708,13 +1732,15 @@ class PreferenceRuntime:
         if draft != person and args:
             pref = self._pref_sync()
             person = pref["people"].setdefault(key, {})
-            before = dict(person)
+            before = copy.deepcopy(person)
             person["prefs"] = draft.get("prefs", {})
             person["pref_quiet"] = draft.get("pref_quiet", {})
+            if "limits" in draft or "limits" in person:
+                person["limits"] = draft.get("limits", [])
             person["pending"] = copy.deepcopy(person.get("pending", {}))
             edits = self._pref_edits(before, person)
             pg.invalidate_memory(person["pending"], edits)
-            if args.startswith("删除"):
+            if args.startswith("删除") or "限制" in args:
                 self._pref_clear_xp_actions(person["pending"])
                 edits = None
             pm.clear_pending(person)

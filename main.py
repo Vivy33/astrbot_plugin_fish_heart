@@ -2402,12 +2402,15 @@ _STOP_HEAD_NEG_RE = re.compile(
 _STOP_ROLEPLAY_PREFIX_RE = re.compile(
     r"(?:嘴上|口上|口头|表面|故意|假装|笑着|红着脸|小声|轻轻|口是心非|嘴硬)[^，,。！？!?；;\s]{0,6}(?:说|喊|叫|念|道)?"
 )
-# 日常非亲密主语/宾语（“雨停下来了 / 车快停了 / 地铁停一下 / 服务停止运行 / 心跳停止跳动”）
+# 日常非亲密主语/宾语（“雨停下来了 / 这个方案不要继续了 / 不要继续熬夜了 / 先暂停这个任务”）
 _STOP_NON_INTIMATE_HEAD_RE = re.compile(
-    r"(?:雨|雪|风|车|地铁|公交|火车|电梯|机器|程序|脚本|服务|系统|网络|更新|下载|播放|音乐|歌|视频|直播|游戏|时间|心跳|呼吸|工作|项目|活动|比赛)[^，,。！？!?；;\s]{0,3}$"
+    r"(?:雨|雪|风|车|地铁|公交|火车|电梯|机器|程序|脚本|服务|系统|网络|更新|下载|播放|音乐|歌|视频|直播|游戏|时间|心跳|呼吸|工作|项目|活动|比赛|"
+    r"方案|任务|计划|话题|讨论|实验|测试|代码|动漫|番|电影|剧|作业|论文|报告|文档|文件|bug)[^，,。！？!?；;\s]{0,3}$",
+    re.I,
 )
 _STOP_NON_INTIMATE_TAIL_RE = re.compile(
-    r"^(?:工作|运行|更新|下载|播放|服务|营业|思考|跳动|呼吸|说话|聊天|吵架)"
+    r"^(?:了|一下|这个|那个|这|那)?(?:熬夜|加班|工作|运行|更新|下载|播放|服务|营业|思考|跳动|呼吸|说话|聊天|吵架|"
+    r"喝|吃|买|做|写|看|玩|刷|打游戏|淋雨|任务|方案|项目|计划|话题|视频|动漫|电影|音乐|直播|游戏|学习|上班|上课|开会)"
 )
 # 括号/引号/星号包裹的旁白或动作描写（如 *不要了*、（不要了）、“不要了”）
 _STOP_WRAPPED_RE = re.compile(r"^[\*（(\[「『“\"'].*[\*）)\]」』”\"']$")
@@ -4379,20 +4382,6 @@ pref_runtime.owner_mood = _owner_sad_clause_status
 
 @register(PLUGIN_NAME, "LLL", "让角色拥有会慢慢变化的心境：九维驱动、委屈/生气/害怕/回避、主动说话与语音", VERSION)
 class EmotionCore(pref_runtime.PreferenceRuntime, Star):
-    @staticmethod
-    def _pref_stop_reply(response):
-        # 同时覆盖 AstrBot 文本和组件出口，避免不符合当前限制的动作继续发出。
-        line = "好，我会尊重你的意思。"
-        chain = getattr(response, "result_chain", None)
-        if isinstance(getattr(chain, "chain", None), list):
-            chain.chain[:] = [Plain(line)]
-        for attr in ("completion_text", "_completion_text"):
-            if hasattr(response, attr):
-                try:
-                    setattr(response, attr, line)
-                except (AttributeError, TypeError):
-                    pass
-
     def _hide_preference_dialogue(self, umo: str = "", *, source_umo: str = "") -> bool:
         """只有来源与目标是同一群的原话才按开关取用，私人草稿和外部返回仍严格过滤。"""
         return bool(self._cfg("preferences.hide_dialogue", False)) or (
@@ -9352,6 +9341,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 cs, ce = self._clause_bounds(probe, idx)
                 clause = probe[cs:ce]
                 head = probe[cs:idx]
+                tail = probe[idx + len(p):ce]
                 if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
                     continue
                 if (p == "不要继续" and head.endswith("要")) or (
@@ -9365,6 +9355,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 if _STOP_HEAD_NEG_RE.search(head):
                     continue
                 if _STOP_NON_INTIMATE_HEAD_RE.search(head):
+                    continue
+                if _STOP_NON_INTIMATE_TAIL_RE.match(tail):
                     continue
                 return True
         return False
@@ -29750,11 +29742,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             _, _, ev_recent_text = self._event_recent_text(event)
             tkey = self._llm_turn_key(umo, resp_sid)
             # 在写入本轮回复或接受动作前验证归属。
+            # 迟到或跨人格回复只做内部状态隔离（不认领本轮、不入库、不记偏好），绝不篡改或覆写模型正文。
             status = self._pref_reply_status(event, tkey, resp_mid, umo)
             if status not in ("current", "reload"):
-                if (text and not self._is_non_reply_llm_response(response, text)
-                        and (status == "foreign" or self._pref_late_conflict(tkey, umo, text))):
-                    self._pref_stop_reply(response)
                 return
             stale_ev = self._is_event_stale_or_aborted(event, check_stopped=False)
             if stale_ev or self._is_non_reply_llm_response(response, text):
@@ -29771,9 +29761,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return
             if not text:
                 return
+            pref_blocked = False
             if status == "reload":
                 if self._pref_reload_conflict(umo, event, text):
-                    self._pref_stop_reply(response)
                     return
                 prev_turn = None
                 pref_turn = None
@@ -29791,20 +29781,19 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     if pref_turn and prev_turn.get("responded"):
                         return
                     if pref_turn and not self._pref_valid(pref_turn):
-                        if pref_turn.get("private") or pg.describes_action(text) or pm.private(text):
-                            self._pref_stop_reply(response)
                         return
                     prev_turn["aborted_ts"] = 0.0
                     prev_turn["responded"] = True
                     if pref_turn and not self._pref_valid(pref_turn, text):
-                        self._pref_stop_reply(response)
-                        return
+                        # 回复触碰限制或未确认探索动作时，不覆写模型回复文本，
+                        # 仅跳过偏好入账、心愿结算与高亲密推进，并把该条历史标成私密。
+                        pref_blocked = True
+                        pref_turn = None
                 elif prev_turn and prev_turn.get("preference"):
                     # 老框架可以单独上报无消息编号的回复。只让原来的梦境等机制处理，
-                    # 不把它当成当前行动；跨轮回复仍受更新后的本人边界约束。
+                    # 不把它当成当前行动；跨轮冲突回复只做状态隔离，不覆写模型正文。
                     latest = prev_turn["preference"]
                     if not self._pref_valid(latest, text):
-                        self._pref_stop_reply(response)
                         return
                     if resp_mid:
                         return
@@ -29814,7 +29803,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             ask_before = float(self.state.get("adult_ask_until", 0.0) or 0.0)
             owner_for_adult = (not self._is_group(umo)) or self._is_bound_owner(event, umo)
             scene_closed_this_turn = self._consume_adult_scene_closed(umo)
-            if scene_closed_this_turn:
+            if scene_closed_this_turn or pref_blocked:
                 bot_intimate_changed = False
                 bot_climax_changed = False
             else:
@@ -29849,7 +29838,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     self._save_state()
                 return
             self._pref_delivered(pref_turn, text, time.time())
-            self._push_recent("bot", text, umo=umo, private=self._pref_private_reply(pref_turn, text))
+            self._push_recent("bot", text, umo=umo, private=pref_blocked or self._pref_private_reply(pref_turn, text))
             if dreams_mod is not None and dreams_mod.mentions_dream(text):
                 self._mark_dream_shared("chat")
             # 她的普通回复也算"说过话"，用于主动说话时算时间差
@@ -29878,7 +29867,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 bot_ts=bot_ts,
             )
             self._save_state()
-            if not scene_closed_this_turn:
+            if not scene_closed_this_turn and not pref_blocked:
                 self._schedule_intimate_choices_delivery(umo, msg_id=resp_mid)
         except Exception as e:
             logger.warning("[鱼的心] on_llm_response 异常: %s", _fmt_exc(e))
