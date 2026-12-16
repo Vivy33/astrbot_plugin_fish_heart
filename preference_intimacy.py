@@ -1,6 +1,6 @@
 """高亲密私聊中可以后天形成的兴趣。词面命中不等于发生、同意或喜欢。
 
-仅提供受控名称、线索、动作词和限制范围。是否允许取证由运行层决定，
+仅提供受控名称、线索、动作词和归类关系。是否允许取证由运行层决定，
 事件归因、模型复核和计分由 preference_growth 统一处理。
 """
 from __future__ import annotations
@@ -243,21 +243,8 @@ def parents(key):
     return _PARENTS.get(key, ())
 
 
-def limit_label(key):
-    if not isinstance(key, str):
-        return ''
-    entry = ENTRIES.get(key) or variant_entry(key)
-    if entry:
-        return entry[0]
-    if key.startswith('x_tool_') and key[7:] in _TOOLS:
-        return '使用' + key[7:]
-    if key.startswith('x_at_') and key[5:] in _SETTINGS:
-        return '在' + key[5:] + '亲密互动'
-    return ''
-
-
 def replace_terms(text, keys):
-    """沿用原有明确、长期恢复句式，保留其前提、否定和时间检查。"""
+    """替换已命中的具体高亲密词元，避免与通用动作词重复提取。"""
     for key in keys:
         place, action = setting_parts(key)
         if place:
@@ -277,12 +264,6 @@ def replace_terms(text, keys):
             if key in rules:
                 text = rules[key].sub('动作', text)
     return text
-
-
-def private(text):
-    sensitive = re.search(r'喜欢|偏爱|习惯|拒绝|不准|同意|想让|亲密|床上|私下|希望|不想|不要|想要|之前', text)
-    return any((key not in _ORDINARY or sensitive) and not key.startswith('x_tool_')
-               for key in terms(text, boundaries=bool(sensitive)))
 
 
 def explicit(text):

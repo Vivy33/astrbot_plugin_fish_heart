@@ -460,7 +460,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.5.9"
+VERSION = "0.6.0"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -2378,9 +2378,10 @@ ADULT_WEAK_YES = (
 #    彻底不再把“不要 / 不可以 / 不行 / 不想 / 退出”做裸子串匹配。
 ADULT_STOP_EXEMPT = ("不要紧", "不要客气", "不客气", "不用", "没事")
 ADULT_STOP_HARD = (
-    "不要继续", "不能继续", "别继续", "到此为止",
+    "不要继续", "不能继续", "别继续", "不想继续", "到此为止", "撤回同意",
     "快停", "赶紧停", "马上停", "立刻停", "快点停",
     "先停一下", "先暂停", "暂停一下",
+    "别碰我", "离我远点",
     "暂停成人", "退出成人", "关掉成人", "关闭成人",
 )
 ADULT_STOP_MID = ("停下来", "停下", "停一下", "停止")
@@ -2388,7 +2389,8 @@ ADULT_STOP_SOFT_PAUSE_PHRASES = (
     "先停一下", "停一下", "暂停一下", "先暂停", "停下来", "停下",
 )
 ADULT_STOP_EXACT = (
-    "停", "暂停", "不要了", "不想了", "退出", "等等", "结束",
+    "停", "暂停", "住手", "打住", "不要了", "不想了", "退出", "等等", "结束",
+    "我不愿意", "不愿意", "别这样", "不要这样", "现在不方便", "我现在不方便",
     "今天不要", "今天不要了", "今天不想了",
     "真的不要", "真的不要了", "真的不想了", "真不想了",
 )
@@ -3001,9 +3003,6 @@ _SCENE_PAUSE_STAY_NEG_HEAD_RE = re.compile(
     r"(?:不要|别|不想|不愿|不愿意|不能|不可以|不用|不必|不再|没想|没要|不打算|不)(?:再|继续|一直|老|总)?(?:让我?|给我?|叫我?)?$"
 )
 _SCENE_PAUSE_BARE_REFUSE_CLAUSES = frozenset(("不要", "不行", "不可以", "别", "不"))
-_SCENE_PAUSE_PREF_CMD_RE = re.compile(
-    r"喜好|偏好|删掉|删除|忘掉|忘记|清除|先问|先征求|先确认"
-)
 # 软收尾排除：整句出现明确的继续/别停/邀约催促时不按收尾处理（如「别停，我都动不了了」「没力气了，你来动」「我困了，但还想要你」）；
 # 若前部继续/邀约后紧跟明确转折/放弃并转入软收尾（如「我还想要你，不过先睡吧」「本来还想要你，算了先歇会儿」），以后置软收尾为准。
 _SOFT_EXIT_KEEP_GOING = (
@@ -4292,7 +4291,6 @@ def new_state() -> dict:
                 "sleep_catch_dm_last_text": "",
                 "sleep_catch_dm_text": "",
                 "sleep_catch_dm_owner": "",
-                "sleep_catch_dm_private": False,
                 "sleep_catch_dm_style": "",
                 "cooldowns": {},
             }
@@ -4372,29 +4370,20 @@ def _preference_module(name, **bindings):
 
 
 _pref_intimacy = _preference_module("preference_intimacy")
-pm = _preference_module("preference_memory", ix=_pref_intimacy)
 pg = _preference_module("preference_growth", ix=_pref_intimacy)
-pg.pm = pm
 pref_runtime = _preference_module("preference_runtime")
-pref_runtime.pm, pref_runtime.pg = pm, pg
+pref_runtime.pg = pg
 pref_runtime.owner_mood = _owner_sad_clause_status
 
 
 @register(PLUGIN_NAME, "LLL", "让角色拥有会慢慢变化的心境：九维驱动、委屈/生气/害怕/回避、主动说话与语音", VERSION)
 class EmotionCore(pref_runtime.PreferenceRuntime, Star):
-    def _hide_preference_dialogue(self, umo: str = "", *, source_umo: str = "") -> bool:
-        """只有来源与目标是同一群的原话才按开关取用，私人草稿和外部返回仍严格过滤。"""
-        return bool(self._cfg("preferences.hide_dialogue", False)) or (
-            self._is_group(umo) and source_umo != umo
-        )
-
     def _pref_switches(self):
         daily = bool(self._cfg("preferences.active", True))
-        memory = bool(self._cfg("preferences.memory", False))
         # 旧配置缺少独立项时沿用原选择，显式设置后两项互不影响。
         xp = bool(self._cfg("desire.active_preferences", daily)
                   and self._cfg("desire.enabled", True) and self._adult_enabled())
-        return daily, memory, xp
+        return daily, xp
 
     def _pref_explicit(self, text):
         return self._has_affirmative_adult_phrase(
@@ -4493,6 +4482,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 lambda: {**new_state(), schedule_mod.STATE_KEY: {}},
                 self._normalize_loaded_state,
                 corrupt_keep=STATE_CORRUPT_KEEP,
+                has_legacy_residue_fn=pref_runtime.has_legacy_pref_residue,
             )
             if persona_store_mod is not None
             else None
@@ -4517,6 +4507,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._migrate_sage_gain_scale_056()
             self._migrate_identity_overrides_057()
             self._cleanup_legacy_advanced_cfg()
+            self._cleanup_legacy_preferences_cfg()
             # 成人向总开关关闭时，不保留任何旧的“同意”状态；重新打开也不会
             # 恢复上一次的授权。欲本身可以继续隐藏积累，但身体层永远进不去。
             # 多人格模式下绝不在 __init__ 改写原单心备份 state.json，改在 initialize() 中按人格清理 personas/*.json。
@@ -6221,6 +6212,26 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self.cfg["advanced"] = old_adv
             logger.warning("[鱼的心] 清理残留 advanced 配置写盘失败: %s", _fmt_exc(e))
 
+    def _cleanup_legacy_preferences_cfg(self) -> None:
+        """若配置里残留 0.5.9 已下线的 `preferences.memory` / `preferences.hide_dialogue`，主动清理。"""
+        if not isinstance(self.cfg, dict):
+            return
+        prefs_cfg = self.cfg.get("preferences")
+        if not isinstance(prefs_cfg, dict):
+            return
+        stale = [k for k in ("memory", "hide_dialogue") if k in prefs_cfg]
+        if not stale:
+            return
+        save = getattr(self.cfg, "save_config", None)
+        if not callable(save):
+            return
+        removed = {k: prefs_cfg.pop(k) for k in stale}
+        try:
+            save()
+        except Exception as e:
+            prefs_cfg.update(removed)
+            logger.warning("[鱼的心] 清理残留 preferences 旧键写盘失败: %s", _fmt_exc(e))
+
     @staticmethod
     def _clamp_scale(raw: Any, lo: float, hi: float, default: float = 1.0) -> float:
         try:
@@ -7338,11 +7349,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if len(self._owner_ids()) > 1:
             pref = self.state.get("preferences")
             if isinstance(pref, dict) and pref.get("scoped_consent"):
-                person = (pref.get("people") or {}).get(self._pref_identity(umo))
+                session = self._pref_session(umo)
                 now_ts = time.time()
-                own_scene = isinstance(person, dict) and (
-                    float(person.get("scene_until", 0.0) or 0.0) > now_ts
-                    or self._pref_in_scene(person, now_ts)
+                own_scene = isinstance(session, dict) and (
+                    float(session.get("scene_until", 0.0) or 0.0) > now_ts
+                    or self._pref_in_scene(session, now_ts)
                 )
                 if not own_scene:
                     return False
@@ -7415,40 +7426,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         except Exception:
             pass
 
-        # 读取当前用户的明确拒绝/限制规则（给模型提示 + 本地硬过滤兜底）
-        blocked_labels: list[str] = []
-        conflict_fn = None
-        try:
-            pref = st.get("preferences")
-            person = (
-                (pref.get("people") or {}).get(self._pref_identity(umo))
-                if isinstance(pref, dict)
-                else None
-            )
-            if isinstance(person, dict):
-                for rule in (person.get("limits") or []):
-                    if not isinstance(rule, dict):
-                        continue
-                    until = float(rule.get("until", 0.0) or 0.0)
-                    if until > 0.0 and until <= now_ts:
-                        continue
-                    act = str(rule.get("action") or "").strip()
-                    if not act or act == "*":
-                        continue
-                    lbl = (
-                        (pm.LABELS.get(act) if hasattr(pm, "LABELS") else "")
-                        or (pm._boundary_label(act) if hasattr(pm, "_boundary_label") else "")
-                        or act
-                    )
-                    if lbl and lbl not in blocked_labels:
-                        blocked_labels.append(lbl)
-                if person.get("limits") or person.get("pref_quiet"):
-                    conflict_fn = lambda cand, _p=person, _now=now_ts: bool(
-                        pm.conflicts(_p, cand, ["adult"], _now)
-                    )
-        except Exception:
-            pass
-
         return {
             "recent_dialogue": recent_dialogue,
             "script": script,
@@ -7459,8 +7436,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             "fish_climaxed": fish_climaxed,
             "discovered_traits": discovered_traits,
             "discovered_xp": discovered_xp,
-            "blocked_labels": blocked_labels,
-            "conflict_fn": conflict_fn,
+            "blocked_labels": [],
+            "conflict_fn": None,
             "fish_label": fish_label,
         }
 
@@ -7487,7 +7464,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not allow_llm:
             return fallback, script_title
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
             if provider is None:
                 return fallback, script_title
             sys_p, usr_p = intimate_scripts_mod.build_choices_llm_prompt(
@@ -7698,14 +7675,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if len(self._owner_ids()) > 1:
             pref = st.get("preferences")
             if isinstance(pref, dict) and pref.get("scoped_consent"):
-                person = (pref.get("people") or {}).get(self._pref_identity(umo))
-                if not isinstance(person, dict):
+                session = self._pref_session(umo)
+                if not isinstance(session, dict):
                     return False
-                consent = person.get("consent", 0)
-                p_scene = float(person.get("scene_until", 0.0) or 0.0)
+                consent = session.get("consent", 0)
+                p_scene = float(session.get("scene_until", 0.0) or 0.0)
                 own_consent = (consent == -1 or consent > now_ts) and self._adult_consent_active()
                 own_scene = p_scene > 0 and now_ts <= p_scene + ADULT_SCENE_GRACE_MIN * 60.0
-                if not own_consent and not own_scene and not self._pref_in_scene(person, now_ts):
+                if not own_consent and not own_scene and not self._pref_in_scene(session, now_ts):
                     return False
         scene_until = float(st.get("adult_scene_consent_until", 0.0) or 0.0)
         in_grace = scene_until > 0 and now_ts <= scene_until + ADULT_SCENE_GRACE_MIN * 60.0
@@ -9090,7 +9067,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         ):
             return False
         raw = re.sub(r"\s+", "", text or "")
-        if not raw or _SCENE_PAUSE_PREF_CMD_RE.search(raw):
+        if not raw:
             return False
         probe = raw
         for p in sorted(ADULT_STRONG_YES + ADULT_SOFT_INVITE, key=len, reverse=True):
@@ -9346,6 +9323,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     continue
                 if (p == "不要继续" and head.endswith("要")) or (
                     p == "不能继续" and head.endswith("能")
+                ):
+                    continue
+                if p == "别碰我" and tail and not re.fullmatch(
+                    r"(?:的(?:手|背|头|肩|腰|脸|唇|身体|身上))?[了啦呀啊吧哦嘛！!。…\s]*",
+                    tail,
                 ):
                     continue
                 if re.search(r"[~～]", clause):
@@ -12052,12 +12034,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return []
         clean = doubt_mod.prune_doubt_log(self.state.get("doubt_log"), now_ts=now_ts)
         self.state["doubt_log"] = clean
-        # 旧起因没有会话标识，多账号或群聊不能据此转述某个人的偏好。
-        shared = not panel and (not personal or len(self._owner_ids()) > 1)
-        return [
-            row if self._pref_public(row["why"], shared=shared) else dict(row, why="之前的一次私下互动")
-            for row in clean
-        ]
+        return clean
 
     def _doubt_level(self, now_ts: float | None = None) -> int:
         if doubt_mod is None:
@@ -12368,7 +12345,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 dm_m["sleep_catch_dm_catch_ts"] = now_ts
                 dm_m["sleep_catch_dm_text"] = t[:80]
                 dm_m["sleep_catch_dm_owner"] = dialogue_owner
-                dm_m["sleep_catch_dm_private"] = self._private_preference_text(t)
                 dm_m["sleep_catch_dm_style"] = gn_style
                 self.state["doubt_meta"] = dm_m
             # 2) 晾私聊聊群：主动私聊等回话 ≥30 分钟未回，却在群里连聊 ≥2 句
@@ -12967,16 +12943,44 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     if persona_store_mod is not None else self._state_bak_path())
         try:
             raw = self._read_state_json_dict(self.state_path)
+            raw_dirty = pref_runtime.has_legacy_pref_residue(raw)
             loaded = self._normalize_loaded_state(raw)
-            if not os.path.exists(bak_path):
-                self._backup_state_file()
+            if not bool(self._cfg("identity.multi_persona", False)):
+                pending_bak = self._state_bak_path() + ".pending"
+                bak_dirty = False
+                if os.path.isfile(self._state_bak_path()):
+                    try:
+                        bak_dirty = pref_runtime.has_legacy_pref_residue(
+                            self._read_state_json_dict(self._state_bak_path())
+                        )
+                    except Exception:
+                        bak_dirty = False
+                if (
+                    raw_dirty
+                    or bak_dirty
+                    or os.path.exists(pending_bak)
+                ):
+                    if persona_store_mod is not None:
+                        persona_store_mod.persist_cleaned_state_files(self.state_path, loaded)
+                elif not os.path.exists(bak_path):
+                    self._backup_state_file()
             return loaded
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
             corrupt_name = self._quarantine_corrupt_state()
             if os.path.exists(bak_path):
                 try:
                     bak_raw = self._read_state_json_dict(bak_path)
+                    bak_dirty = pref_runtime.has_legacy_pref_residue(bak_raw)
                     restored = self._normalize_loaded_state(bak_raw)
+                    if (
+                        not bool(self._cfg("identity.multi_persona", False))
+                        and (
+                            bak_dirty
+                            or os.path.exists(self._state_bak_path() + ".pending")
+                        )
+                        and persona_store_mod is not None
+                    ):
+                        persona_store_mod.persist_cleaned_state_files(self.state_path, restored)
                     logger.warning(
                         "[鱼的心] state.json 解析失败（已留档 %s），已从备份 state.json.bak 恢复: %s",
                         corrupt_name or "留档失败",
@@ -13042,22 +13046,20 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 logger.warning("[鱼的心] state.json 处于读错误保护状态，已跳过覆盖写盘")
             return False
         tmp = self.state_path + ".tmp"
-        paired = "preferences" in self._legacy_state or os.path.exists(self._state_bak_path() + ".pending")
         try:
-            if paired:
-                persona_store_mod.save_with_preferences(self.state_path, self._legacy_state)
-            else:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(self._legacy_state, f, ensure_ascii=False, indent=2)
-                if not getattr(self, "_skip_next_bak", False) and os.path.exists(self.state_path):
-                    self._backup_state_file()
-                os.replace(tmp, self.state_path)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._legacy_state, f, ensure_ascii=False, indent=2)
+            if not getattr(self, "_skip_next_bak", False) and os.path.exists(self.state_path):
+                self._backup_state_file()
+            os.replace(tmp, self.state_path)
+            if persona_store_mod is not None:
+                persona_store_mod.cleanup_legacy_pending_backup(self.state_path)
             self._skip_next_bak = False
             return True
         except Exception as e:
             logger.warning("[鱼的心] 保存状态失败: %s", _fmt_exc(e))
             try:
-                if not paired and os.path.exists(tmp):
+                if os.path.exists(tmp):
                     os.remove(tmp)
             except OSError:
                 pass
@@ -13070,6 +13072,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         self._register_web_apis()
         if self._multi_persona_enabled():
             await self._ensure_multi_persona_migrated()
+            if self._persona_store is not None:
+                self._persona_store.cleanup_legacy_saved_files()
             self._cleanup_multi_persona_desire_on_start()
         if not self._cfg("enabled", True):
             logger.info("[鱼的心] 总开关关闭，不启动心跳")
@@ -13969,7 +13973,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if any(e in NEGATIVE_EVENTS for e in ev_list):
             skip_kinds.extend(("praise", "hug", "miss"))
         if text and (_comfort_not_for_her(text, self._fish_pronoun())
-                     or pm.private(text) or pg.requests(text)):
+                     or (pg and (pg.requests(text) or pg.detect_refusal(text)[0]))
+                     or bool(re.search(
+                         r"(?:喜欢|偏爱|习惯)[^，,。！!；;\n]{0,4}(?:你[^，,。！!；;\n]{0,4}|被|让)(?:拥?抱|搂)(?!你)",
+                         text,
+                     ))):
             skip_kinds.append("hug")
         settle_text = _clean_comfort_text(_fish_pronoun_to_you(text, self._fish_pronoun()))
         payload = engine.settle(
@@ -14068,11 +14076,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             st["desire_drift_last_ts"] = time.time()
         ev_cn = EVENT_CN.get(name, name)
         snippet = re.sub(r"\s+", " ", str(text or "")).strip()
-        private = self._private_preference_text(snippet)
         if len(snippet) > 18:
             snippet = snippet[:18] + "…"
         why = f"{ev_cn}「{snippet}」" if snippet else ev_cn
-        self._note_desire(actual, why, private=private)
+        self._note_desire(actual, why)
         if abs(actual) >= 0.05:
             self._note_event(name, {"desire": actual}, 1.0)
         self._dbg(
@@ -14081,7 +14088,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             old,
             float(st["desire"]),
             actual,
-            f"：{snippet}" if snippet and not private else "",
+            f"：{snippet}" if snippet else "",
         )
         self._mark_desire_peak(old, float(st["desire"]))
         if name in ("blame_mid", "blame_hard"):
@@ -14521,7 +14528,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return ""
         provider = None
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
         except Exception:
             provider = None
         if provider is None:
@@ -14595,7 +14602,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return rule_event
         provider = None
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
         except Exception:
             provider = None
         if provider is None:
@@ -14885,6 +14892,106 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return cls._is_framework_abort_or_err_text(text)
 
     @staticmethod
+    def _is_agent_wakeup_event(event: Any) -> bool:
+        """识别 AstrBot 4.30+ 定时任务 / 后台任务 / 插件程序化唤醒事件（AgentWakeupEvent）。
+
+        这类事件复用目标会话的 UMO 与发送者，并非真人发送的消息，应直接放行：
+        避免误判吵醒睡觉、被躲人模式 stop_event() 掐断后台任务或污染情绪与对话历史。
+        """
+        if event is None:
+            return False
+        kind = getattr(event, "event_kind", "")
+        if isinstance(kind, str) and kind.strip().lower() == "agent_wakeup":
+            return True
+        cls = type(event)
+        if cls.__name__ == "AgentWakeupEvent":
+            return True
+        return any(base.__name__ == "AgentWakeupEvent" for base in cls.__mro__[1:])
+
+    @staticmethod
+    def _is_none_persona_sentinel(raw: Any) -> bool:
+        """兼容识别 `[%NONE]` 与 AstrBot 4.30+ 混合大小写 `[%None]` 无设定哨兵。"""
+        if raw is None or isinstance(raw, bool):
+            return False
+        return str(raw).strip().upper() == "[%NONE]"
+
+    def _get_conversation_manager(self) -> Any:
+        """兼容读取 AstrBot 对话管理器：4.30+ 优先 `context.conversations`，旧版回退 `conversation_manager`。"""
+        ctx = getattr(self, "context", None)
+        if ctx is None:
+            return None
+        for attr in ("conversations", "conversation_manager"):
+            cm = getattr(ctx, attr, None)
+            if cm is not None and (
+                callable(getattr(cm, "get_curr_conversation_id", None))
+                or callable(getattr(cm, "get_conversation", None))
+                or callable(getattr(cm, "create_event_writer", None))
+            ):
+                return cm
+        return getattr(ctx, "conversation_manager", None) or getattr(
+            ctx, "conversations", None
+        )
+
+    async def _get_using_provider_compat(self, umo: str | None = None) -> Any:
+        """双版本获取当前对话 LLM Provider：4.30+ 优先 `get_using_provider_async`，旧版回退 `get_using_provider`。"""
+        ctx = getattr(self, "context", None)
+        if ctx is None:
+            return None
+        async_getter = getattr(ctx, "get_using_provider_async", None)
+        if callable(async_getter):
+            try:
+                res = async_getter(umo)
+                return await res if inspect.isawaitable(res) else res
+            except NotImplementedError:
+                pass
+        sync_getter = getattr(ctx, "get_using_provider", None)
+        if callable(sync_getter):
+            res = sync_getter(umo)
+            return await res if inspect.isawaitable(res) else res
+        return None
+
+    @staticmethod
+    def _resolver_accepts_conv_pid(resolver: Any) -> bool:
+        """判断 `resolve_selected_persona` 是否接受 `conversation_persona_id`（4.24–4.29 为 True，4.30+ 为 False）。"""
+        if not callable(resolver):
+            return False
+        try:
+            params = inspect.signature(resolver).parameters
+            return "conversation_persona_id" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            return True
+
+    @classmethod
+    async def _call_resolve_selected_persona(
+        cls,
+        resolver: Any,
+        *,
+        umo: str,
+        conversation_persona_id: Any = None,
+        platform_name: str = "",
+    ) -> Any:
+        """双版本调用 `persona_manager.resolve_selected_persona`（兼容 4.24–4.29 与 4.30+ 签名）。"""
+        if cls._resolver_accepts_conv_pid(resolver):
+            try:
+                res = resolver(
+                    umo=umo,
+                    conversation_persona_id=conversation_persona_id,
+                    platform_name=platform_name,
+                )
+                return await res if inspect.isawaitable(res) else res
+            except TypeError as exc:
+                err_s = str(exc)
+                if (
+                    "conversation_persona_id" not in err_s
+                    and "unexpected keyword" not in err_s
+                ):
+                    raise
+        res = resolver(umo=umo, platform_name=platform_name)
+        return await res if inspect.isawaitable(res) else res
+
+    @staticmethod
     def _is_event_stale_or_aborted(
         event: Any, *, check_stopped: bool = True
     ) -> bool:
@@ -14904,6 +15011,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if callable(get_extra):
             for key in (
                 "agent_stop_requested",
+                "agent_user_aborted",
                 "sugar_debounce.stale",
                 "message_merger.stale",
                 "continuous_message.stale",
@@ -14919,7 +15027,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if isinstance(bag, dict):
                 for k, v in bag.items():
                     if v and (
-                        k == "agent_stop_requested"
+                        k in ("agent_stop_requested", "agent_user_aborted")
                         or k == "stale"
                         or str(k).endswith(".stale")
                     ):
@@ -15329,6 +15437,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """高优先级预展开：在记忆插件与主模型看到本轮输入前，将鱼主私聊回复的 1/2/3 展开为真实台词。"""
         if not self._cfg("enabled", True) or intimate_scripts_mod is None:
             return
+        if self._is_agent_wakeup_event(event):
+            return
         has_pending = bool(getattr(self, "_intimate_pending_choices", None))
         has_turn_cache = bool(getattr(self, "_llm_turn_cache", None))
         if not has_pending and not has_turn_cache:
@@ -15371,6 +15481,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     async def on_llm_request(self, event: AstrMessageEvent, request) -> None:
         if not self._cfg("enabled", True):
             return
+        if self._is_agent_wakeup_event(event):
+            return
         if self._multi_persona_enabled():
             try:
                 umo = self._umo_of(event)
@@ -15398,6 +15510,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
     async def _on_llm_request_inner(self, event: AstrMessageEvent, request) -> None:
         if not self._cfg("enabled", True):
+            return
+        if self._is_agent_wakeup_event(event):
             return
         try:
             umo = self._umo_of(event)
@@ -15688,8 +15802,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 await self._pref_initialize(pref_turn["pref"], umo)
                 if not self._pref_valid(pref_turn):
                     return
-                if "feedback_info" in pref_turn:
-                    self._pref_feedback(pref_turn, pref_turn.pop("feedback_info"), time.time())
+                if pref_turn.pop("feedback_pending", False):
+                    self._pref_feedback(pref_turn, time.time())
 
             # 先同步最新作息状态（如补睡刚醒恢复疲惫、新周期掷骰、昨夜反复吵醒次日结算），
             # 放在 turn_mode_before 之前，确保鱼主反复吵醒 ≥5 次进入委屈档后，今早第一句哄就能正确识别为委屈档。
@@ -15777,14 +15891,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             )
             if pref_turn and not self._pref_valid(pref_turn):
                 return
-            pref_block = bool(pref_turn and pref_turn.get("stop"))
+            pref_full_halt = bool(pref_turn and pref_turn.get("full_halt"))
             previous_until = self.state.get("adult_scene_consent_until", 0)
             adult_scene_closed = self._update_adult_consent(
                 event,
                 text,
                 umo,
                 speaker_guarded=member_guarded_before,
-                block_new_consent=has_blame_turn or pref_block,
+                block_new_consent=has_blame_turn or pref_full_halt,
                 choice_expanded=bool(expanded_owner_text),
                 defer_intimate_sleep_handoff=True,
                 pref_turn=pref_turn,
@@ -15795,9 +15909,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 and not self.state.get("adult_paused")
             )
             self._pref_after_consent(pref_turn, adult_scene_closed, previous_until)
-            if pref_block and not self.state.get("adult_paused"):
+            if pref_full_halt and not self.state.get("adult_paused"):
                 adult_scene_closed = True
                 adult_short_pause_turn = False
+                if not is_group:
+                    self.state["adult_scene_intimate"] = False
+                    self.state["adult_scene_consent_until"] = 0.0
             self._mark_adult_scene_closed(umo, adult_scene_closed)
             trait_block = ""
             climax_block = ""
@@ -16115,9 +16232,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self.state["mode"] = mode_of(float(self.state.get("blame_pressure", 0.0)))
             if not is_group:
                 # 最近对话只记私聊：主动说话是发给私聊的，别把群聊混进去
-                self._push_recent("user", recent_text, umo=umo, private=bool(pref_turn and (
-                    pref_turn.get("feedback") or pref_turn.get("result") or pref_turn.get("stop")
-                )))
+                self._push_recent("user", recent_text, umo=umo)
             else:
                 if any(ev in NEGATIVE_EVENTS for ev in events):
                     # 群里被凶：先快照"前因"（此刻 tail 里还没有这一句），
@@ -17504,7 +17619,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         rows = [
             r for r in (self.state.get("blame_log") or []) if isinstance(r, dict)
         ]
-        private = self._private_preference_text(body, umo)
         rows.append(
             {
                 "t": body[:120],
@@ -17519,8 +17633,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         )
         if author:
             rows[-1]["author"] = author
-        if private:
-            rows[-1]["private"] = True
         self.state["blame_log"] = rows[-5:]
 
     def _blame_cause(
@@ -17552,15 +17664,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if r.get("g"):
             if not self._group_line_visible(r, umo):
                 return ""
-        elif (self._is_group(umo) or (umo and r.get("umo") and r["umo"] != umo)
-              or not self._pref_public(body, umo, marked=r.get("private"),
-                                       shared=not umo or (not r.get("umo") and len(self._owner_ids()) > 1))):
+        elif self._is_group(umo) or (umo and r.get("umo") and r["umo"] != umo):
             return ""
-        # 即使 recent 里已经没有这条原话，通过责怪起因引用过它的私稿也不能转群。
-        ctx = self._delivery_ctx.get()
-        if (ctx and ctx["umo"] == umo and not self._is_group(umo)
-                and (r.get("g") or r.get("private") or self._private_preference_text(body, umo))):
-            ctx["plan"]["private"] = True
         if len(body) > 60:
             body = body[:60] + "…"
         try:
@@ -17663,10 +17768,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if (text or "").strip():
             rows = list(st.get(rows_key) or [])
             source = self._umo_of(event)
-            private = self._private_preference_text(text, source)
             rows.append({"t": text.strip()[:200], "ts": now, "umo": source})
-            if private:
-                rows[-1]["private"] = True
             # 保留全部 7 条：她要能一次看全、归纳之后再回
             st[rows_key] = rows[-SHUT_HISTORY_CAP:]
 
@@ -17703,8 +17805,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         rows = [
             r for r in pending
             if (not umo or r.get("umo", umo) == umo)
-            and self._pref_public(str(r.get("t") or ""), umo, marked=r.get("private"),
-                                  source_umo=r.get("umo"), shared=not for_owner or not umo or not r.get("umo"))
         ]
         st[rows_key] = [r for r in pending if umo and r.get("umo") and r["umo"] != umo]
         if not rows:
@@ -17749,8 +17849,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             r for r in (self.state.get("group_tail") or []) if isinstance(r, dict)
         ]
         row = {"r": role, "t": body[:120], "ts": time.time(), "umo": umo}
-        if self._private_preference_text(body, umo):
-            row["private"] = True
         if author:
             row["author"] = author
         if who:
@@ -17791,23 +17889,30 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             for r in (self.state.get("group_tail") or [])
             if isinstance(r, dict) and r.get("umo", "") == umo
         ][-GROUP_BLAME_CTX:]
-        rows.append({"t": body[:200], "ts": time.time(), "ctx": ctx, "umo": umo,
-                     "author": author, "private": self._private_preference_text(body, umo)})
+        rows.append({"t": body[:200], "ts": time.time(), "ctx": ctx, "umo": umo, "author": author})
         self.state["group_blames"] = rows[-GROUP_BLAME_CAP:]
 
     def _group_line_visible(self, row: dict, umo: str) -> bool:
-        """同群可引用本群消息。群里说的偏好只供同平台、同一位发言者的私聊使用。"""
+        """同群可引用本群消息；跨群或跨鱼主私聊不混用。"""
         source = str(row.get("umo") or "")
         author = str(row.get("author") or "")
         if self._is_group(umo):
             if source and source != umo:
                 return False
-        elif author and (not self._is_group(source) or author != self._pref_identity(umo)):
+            return True
+        if not umo:
+            return True
+        if not author:
+            if row.get("r") in ("her", "other"):
+                return True
+            if row.get("g") and not source:
+                return True
+            if len(self._owner_ids()) <= 1:
+                if not source:
+                    return True
+                return self._is_group(source) and source.split(":", 1)[0] == umo.split(":", 1)[0]
             return False
-        return self._pref_public(
-            str(row.get("t") or ""), umo, marked=row.get("private"), source_umo=source,
-            shared=not self._is_group(umo) and not author,
-        )
+        return self._is_group(source) and author == self._pref_identity(umo)
 
     def _drain_group_blames(self, umo: str = "") -> str:
         """把 12 小时内的群聊"凶句 + 前因"拼成注入块（只进私聊，不清理）。
@@ -18377,7 +18482,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             ):
                                 if (
                                     mem_used
-                                    or plan.get("private") or plan.get("prompt") or plan.get("sensitive")
+                                    or plan.get("private") or plan.get("prompt")
                                     or self._doubt_level() > 0
                                     or (
                                         re_wish_sleep.get("in_base_sleep")
@@ -18455,7 +18560,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             st_post["drives"]["attachment"] = clamp(st_post["drives"]["attachment"] + 3.0)
                             st_post["drives"]["joy"] = clamp(st_post["drives"]["joy"] + 2.0)
                             if not self._is_group(wish_umo):
-                                self._push_recent("bot", text, umo=wish_umo, private=plan["sensitive"])
+                                self._push_recent("bot", text, umo=wish_umo)
                                 if rest_info and rest_info.get("kind") == "nap" and rest_info.get("phase") == "check":
                                     or_post = self._owner_rest_state()
                                     or_post["kind"] = "nap"
@@ -18751,7 +18856,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                                 st_post,
                                 "last_proactive",
                                 umo,
-                                {"reference": placeholder[:120], "sensitive": False},
+                                {"reference": placeholder[:120]},
                             )
                             st_post["last_assistant_msg"] = max(
                                 float(st_post.get("last_assistant_msg", 0.0) or 0.0),
@@ -18776,7 +18881,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             st_post["doubt_meta"] = dm_meta
                             st_post["drives"]["attachment"] = clamp(st_post["drives"]["attachment"] + 3.0)
                             if not self._is_group(umo):
-                                self._push_recent("bot", placeholder, umo=umo, private=False)
+                                self._push_recent("bot", placeholder, umo=umo)
                             else:
                                 self._note_group_tail("her", placeholder, umo=umo)
                             self._save_state()
@@ -18844,7 +18949,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 ):
                     if (
                         mem_used
-                        or plan.get("private") or plan.get("prompt") or plan.get("sensitive")
+                        or plan.get("private") or plan.get("prompt")
                         or lane == LANE_DREAM
                         or lane == LANE_MORNING
                         or lane == LANE_ACTIVITY
@@ -18965,7 +19070,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 st_post = self.state
                 st_post["last_proactive"] = time.time()
                 self._store_delivery_reference(st_post, "last_proactive", umo, plan)
-                self._note_proactive_topic(lane, text, private=plan["sensitive"])
+                self._note_proactive_topic(lane, text)
                 if used_ext_ids:
                     self._mark_external_activities_seen(used_ext_ids)
                 if unfulfilled_debt_turn and not self._is_group(umo):
@@ -19025,7 +19130,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         exclude_kinds=self._thought_exclude_kinds(umo, for_owner=True)
                     )
                 if not self._is_group(umo):
-                    self._push_recent("bot", text, umo=umo, private=plan["sensitive"])
+                    self._push_recent("bot", text, umo=umo)
                 else:
                     self._note_group_tail("her", text, umo=umo)
                 self._save_state()
@@ -19605,11 +19710,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         drives = st.get("drives") or {}
         now = time.time() if now_ts is None else float(now_ts)
 
-        # 本次询问本身不触发追问。若另一半话题或情绪另有需要，仍按原规则关心。
-        if pm.is_question(bot_t):
-            bot_t = ""
-            if not _CHAT_CHECKIN_OWNER_HOOK_RE.search(owner_t):
-                owner_t = ""
         bot_no_url = _CHAT_CHECKIN_URL_RE.sub("", bot_t).strip()
         bot_clean_q = _CHAT_CHECKIN_BOT_RHETORICAL_Q_RE.sub("", bot_no_url).strip()
         tail_45 = bot_clean_q[-45:] if bot_clean_q else ""
@@ -19959,7 +20059,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return _clean_llm_reply(raw)
 
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
             if provider is None:
                 raise RuntimeError("no provider")
             resp = await self._call_proactive_llm(
@@ -20210,14 +20310,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                                 cc_post,
                                 "last",
                                 umo,
-                                {"reference": placeholder[:120], "sensitive": False},
+                                {"reference": placeholder[:120]},
                             )
                             cc_post["count"] = int(cc_post.get("count", 0) or 0) + 1
                             st_post["last_assistant_msg"] = max(
                                 float(st_post.get("last_assistant_msg", 0.0) or 0.0),
                                 send_start_ts,
                             )
-                            self._push_recent("bot", placeholder, umo=umo, private=False)
+                            self._push_recent("bot", placeholder, umo=umo)
                             self._save_state()
                             await self._append_history(umo, placeholder)
                             logger.info("[鱼的心] 私聊停聊表情包试探已发送：%s", placeholder)
@@ -20260,7 +20360,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     float(st_post.get("last_assistant_msg", 0.0) or 0.0),
                     send_start_ts,
                 )
-                self._push_recent("bot", text, umo=umo, private=plan["sensitive"])
+                self._push_recent("bot", text, umo=umo)
                 self._save_state()
                 await self._append_history(umo, text)
                 await self._remember_delivery(umo, plan)
@@ -20692,7 +20792,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return _clean_llm_reply(raw)
 
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
             if provider is None:
                 raise RuntimeError("no provider")
             resp = await self._call_proactive_llm(
@@ -20934,7 +21034,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 ):
                     self._clear_chat_hold()
                 if not self._is_group(target_umo):
-                    self._push_recent("bot", text, umo=target_umo, private=plan["sensitive"])
+                    self._push_recent("bot", text, umo=target_umo)
                 else:
                     self._note_group_tail("her", text, umo=target_umo)
                 self._save_state()
@@ -20968,7 +21068,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         meta["sleep_catch_dm_catch_ts"] = 0.0
         meta["sleep_catch_dm_text"] = ""
         meta["sleep_catch_dm_owner"] = ""
-        meta["sleep_catch_dm_private"] = False
         meta["sleep_catch_dm_style"] = ""
         self.state["doubt_meta"] = meta
         return had
@@ -21081,7 +21180,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return self._draft_conflict(cand, timeline_rows, last_ref, allow_sleep_catch=True)
 
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
             if provider is None:
                 raise RuntimeError("no provider")
             resp = await self._call_proactive_llm(
@@ -21164,8 +21263,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._clear_pending_sleep_catch_dm()
             self._save_state()
             return False
-        if not self._pref_public(snippet, dm_umo, marked=meta.get("sleep_catch_dm_private"), shared=not author):
-            snippet = ""
 
         cur_pid = self._current_persona_id()
         if dm_umo and not await self._persona_owns_umo(cur_pid, dm_umo):
@@ -21239,7 +21336,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 meta_post = self._doubt_meta()
                 sent_ts = time.time()
                 meta_post["sleep_catch_dm_last_ts"] = sent_ts
-                meta_post["sleep_catch_dm_last_text"] = "" if plan["sensitive"] else plan["reference"]
+                meta_post["sleep_catch_dm_last_text"] = plan["reference"]
                 self._store_delivery_reference(st_post, "sleep_catch_dm_last", dm_umo, plan)
                 st_post["doubt_meta"] = meta_post
                 st_post["last_assistant_msg"] = max(
@@ -21247,7 +21344,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     send_start_ts,
                 )
                 self._clear_pending_chat_checkin(max_bot_ts=send_start_ts)
-                self._push_recent("bot", text, umo=dm_umo, private=plan["sensitive"])
+                self._push_recent("bot", text, umo=dm_umo)
                 self._save_state()
                 await self._append_history(dm_umo, text)
                 await self._remember_delivery(dm_umo, plan)
@@ -21303,7 +21400,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         mode = mode_of(blame)
         doubt_val = self._doubt_value()
         dream_umo = self._dream_dm_umo()
-        shared = not dream_umo or len(self._owner_ids()) > 1
         doubt_reasons = (
             doubt_mod.format_reasons(self._doubt_log(personal=bool(dream_umo)), is_group=False, limit=2)
             if doubt_mod is not None and doubt_val >= 25.0
@@ -21321,11 +21417,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 if row.get("g") and row.get("o") is not True and row.get("owner") is not True:
                     continue
                 body = str(row.get("t") or "").strip()
-                if row.get("g"):
-                    if not self._group_line_visible(row, dream_umo):
-                        continue
-                elif not self._pref_public(body, dream_umo, marked=row.get("private"),
-                                           shared=shared and not row.get("umo")):
+                if row.get("g") and not self._group_line_visible(row, dream_umo):
                     continue
                 if body:
                     blame_reason = body[:50]
@@ -21340,7 +21432,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if str(t.get("kind") or "") == "intimate":
                 continue
             txt = str(t.get("text") or "").strip()
-            if txt and txt not in thoughts and self._pref_public(txt, dream_umo, shared=shared):
+            if txt and txt not in thoughts:
                 thoughts.append(txt[:40])
             if len(thoughts) >= 2:
                 break
@@ -21349,7 +21441,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if promises_mod is not None and self._cfg("promises.enabled", True):
             for p in self._prune_promises(now_ts)[:2]:
                 txt = str((p or {}).get("text") or "").strip()
-                if txt and self._pref_public(txt, dream_umo, shared=shared):
+                if txt:
                     promises.append(txt[:45])
         # 临近或当日特别的日子（统一转成鱼第一人称视角：owner_birthday 用「他的生日」交由织梦时单次适配）
         special = ""
@@ -21424,7 +21516,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             "special_kind": special_kind,
             "recent": recent_lines,
             "source_umo": dream_umo,
-            "hide_dialogue": self._hide_preference_dialogue(),
             "nap": bool(is_nap),
         }
 
@@ -21487,9 +21578,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return None
 
     def _dream_snapshot_matches(self, snapshot: dict) -> bool:
-        # 旧快照生成时始终过滤。更换账号或切换可见性后，醒来重新取材。
-        return (snapshot.get("source_umo") == self._dream_dm_umo()
-                and snapshot.get("hide_dialogue", True) == self._hide_preference_dialogue())
+        return snapshot.get("source_umo") == self._dream_dm_umo()
 
     async def _dream_memory_fragments(self, snapshot: dict) -> list[str]:
         """可选：从已安装的兼容记忆插件借用 1–2 条远期记忆碎片揉进梦里（严格私聊作用域）。"""
@@ -21504,8 +21593,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         # 拼简短查询词：优先睡前私聊片段，其次当前近期私聊，再退到小约定/特别日
         q_parts: list[str] = []
         for line in (snapshot.get("recent") or [])[-5:]:
-            if not self._pref_public(str(line or ""), dm_umo):
-                continue
             cleaned = self._query_clean(str(line or "")).strip()
             if cleaned:
                 q_parts.append(cleaned)
@@ -21516,10 +21603,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             fallback_bits = list(snapshot.get("promises") or [])
             if snapshot.get("special"):
                 fallback_bits.append(str(snapshot["special"]))
-            query = " ".join(
-                str(x).strip() for x in fallback_bits
-                if str(x).strip() and self._pref_public(str(x), dm_umo)
-            )
+            query = " ".join(str(x).strip() for x in fallback_bits if str(x).strip())
         if len(query) < 4:
             return []
         query = query[:320]
@@ -21529,8 +21613,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         max_chars = 540
         raw_block = ""
         for adapter, plugin in targets:
-            if "hide_dialogue" in snapshot and not self._dream_snapshot_matches(snapshot):
-                return []
             if adapter is not None:
                 res = await self._call_memory_adapter(
                     adapter, "recall", plugin, dm_umo, query, 6, owner,
@@ -21551,8 +21633,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         for line in safe.splitlines():
             t = line.strip()
             if not t or t.startswith(("＃", "#")):
-                continue
-            if self._hide_preference_dialogue(dm_umo) and self._private_history_content(dm_umo, t):
                 continue
             if "[已移除的结构标记]" in t or "远期背景" in t or "不要当成刚刚发生" in t:
                 continue
@@ -21587,9 +21667,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             adapt_fn=self._adapt_prompt,
         )
         try:
-            provider = self.context.get_using_provider(umo) if umo else None
+            provider = await self._get_using_provider_compat(umo) if umo else None
             if provider is None:
-                provider = self.context.get_using_provider("")
+                provider = await self._get_using_provider_compat("")
             if provider is None:
                 raise RuntimeError("no provider")
             persona_sp = await self._persona_system_prompt(umo) if umo else ""
@@ -22506,7 +22586,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             pool = [x for x in LANES if not (awaiting_dm and x == LANE_TEASE)] or list(LANES)
         return random.choice(pool)
 
-    def _note_proactive_topic(self, lane: str, text: str, *, private: bool = False) -> None:
+    def _note_proactive_topic(self, lane: str, text: str) -> None:
         """记下这条开口的话题线；正文实际是「想你」时按想你记（分享梦境 / 自然早安 / 外部近况线不占想你配额）。"""
         if not lane:
             return
@@ -22517,8 +22597,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         )
         rows = self._topic_rows()
         rows.append(
-            # 按实际送达内容计算次数，共享话题表不另存私人原文。
-            {"lane": actual, "ts": time.time(), "text": "" if private else (text or "")[:60]}
+            {"lane": actual, "ts": time.time(), "text": (text or "")[:60]}
         )
         self.state["proactive_topics"] = rows[-TOPIC_KEEP:]
 
@@ -22553,7 +22632,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
     async def _history_of(self, umo: str) -> tuple[Any, list]:
         """返回 (conversation_id, 历史消息列表)；拿不到就 (None, [])。"""
-        cm = getattr(self.context, "conversation_manager", None)
+        cm = self._get_conversation_manager()
         if cm is None or not umo:
             return None, []
         cid = await cm.get_curr_conversation_id(umo)
@@ -22568,80 +22647,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             history = []
         return cid, history if isinstance(history, list) else []
 
-    def _private_preference_text(self, text: str, umo: str = "") -> bool:
-        """判定整篇内容是否转述私下约定。只提普通动作或只因偏好触发不拦截。"""
-        if pm.private(text):
-            return True
-        body = re.sub(r"\s+", "", text or "")
-        keys = pm.actions(body)
-        if not keys:
-            return False
-        if re.search(
-            r"(?:只|更|才|最|都不|不太)(?:能?接受|愿意|肯|允许|让|准|同意|习惯|爱|乐意|想要|能适应)"
-            r"|(?:照|按照|按|依|遵守|尊重)(?:你|咱们|我们)(?:以前|之前|上次|原来)?(?:说的|提的|的?要求|的?约定|的?意思|的?规矩)"
-            r"|你(?:以前|之前|上次|曾经|那天|平时)(?:提过|说|告诉|要求|希望|习惯|只)"
-            r"|(?:先|得|要)(?:征得|征求|得到|经过)你(?:的)?(?:许可|同意)"
-            r"|(?:你|对你).{0,12}(?:只在|只有|只能|仅限|才可以|才会让|才舒服|才安心|要先问)",
-            body,
-        ):
-            return True
-        if not umo or self._is_group(umo) or not self._pref_switches()[1]:
-            return False
-        # 不含“喜欢”等字眼的省略句，也可能复述本人明确讲过的适用范围。
-        person = self.state.get("preferences", {}).get("people", {}).get(self._pref_identity(umo), {})
-        prefs = person.get("prefs", {})
-        if not prefs or not re.search(r"只(?!是)|仅|才|偏向|适合你|你更|照旧|老规矩|按约定", body):
-            return False
-        contexts = set(pm.scenes(body)) - {"daily"}
-        return any(contexts.intersection(prefs.get(key, {}).get("known", ())) for key in keys)
-
-    @staticmethod
-    def _private_history_digest(umo: str, role: str, text: str) -> str:
-        """每个账号独立比对。忽略 AstrBot 多段合并时插入的空白。"""
-        body = re.sub(r"\s+", "", text)
-        return hashlib.sha256(f"{umo}\0{role}\0{body}".encode()).hexdigest()[:32]
-
     def _history_content(self, umo: str, record: dict, *, panel: bool = False) -> str:
-        """AstrBot 不保留 private 标记。先比对同会话原文，再进行截断和防抖折叠。"""
+        """提取 AstrBot 历史记录文本内容。"""
         content = record.get("content")
         if isinstance(content, list):
             content = " ".join(
                 str(p.get("text") or "") if isinstance(p, dict) else str(p) for p in content
             )
-        content = str(content or "")
-        # 记录来自 _history_of(umo)，群聊只读这个群自身的对话。
-        hidden = self._hide_preference_dialogue(umo, source_umo=umo)
-        ctx = None if panel else self._delivery_ctx.get()
-        drafting = ctx and ctx["umo"] == umo and not self._is_group(umo)
-        if content and (hidden or drafting):
-            role = "user" if record.get("role") == "user" else "bot"
-            if self._private_history_content(umo, content, role):
-                if hidden:
-                    return ""
-                # 私聊可以参考，但发送失败后不能拿这份草稿直接转到群里。
-                ctx["plan"]["private"] = True
-        return content
-
-    def _private_history_content(self, umo: str, content: str, role: str = "") -> bool:
-        """历史记录有说话人，外部召回可能只剩文本。两者都只比对本会话的标记。"""
-        if self._private_preference_text(content, umo):
-            return True
-        raw = re.sub(r"\s+", "", content)
-        person = self.state.get("preferences", {}).get("people", {}).get(self._pref_identity(umo), {})
-        protected = person.get("private_history") or ()
-        roles = (role,) if role else ("user", "bot")
-        if protected and any(self._private_history_digest(umo, r, content) in protected for r in roles):
-            return True
-        for row in self.state.get("recent") or []:
-            if (not isinstance(row, dict) or not row.get("private") or row.get("r") not in roles
-                    or (row.get("umo") and row["umo"] != umo)):
-                continue
-            # recent 只存前 200 字。外部召回只匹配完整原话，不用零碎短语反查。
-            marked = re.sub(r"\s+", "", str(row.get("t") or ""))
-            if marked and (raw == marked or (len(marked) >= 4 and marked in raw)
-                           or (role and len(raw) >= 4 and raw in marked)):
-                return True
-        return False
+        return str(content or "")
 
     async def _real_transcript(
         self, umo: str, limit: int = 24, *, now: datetime | None = None
@@ -22805,12 +22818,42 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             event_id = f"fish_heart_proactive_{uuid.uuid4().hex}"
             fallback_legacy = False
             conflicts = 0
+            accepts_link_display = False
+            try:
+                sig_w = inspect.signature(create_writer)
+                accepts_link_display = "link_display" in sig_w.parameters
+            except (TypeError, ValueError):
+                accepts_link_display = False
+            link_display_val = (
+                str(umo).split(":", 1)[0].strip().lower() == "webchat"
+            )
             while True:
                 try:
                     try:
-                        writer_or_coro = create_writer(
-                            conversation_id=cid, unified_msg_origin=umo
-                        )
+                        if accepts_link_display:
+                            try:
+                                writer_or_coro = create_writer(
+                                    conversation_id=cid,
+                                    unified_msg_origin=umo,
+                                    link_display=link_display_val,
+                                )
+                            except TypeError as te_w:
+                                err_w = str(te_w)
+                                if (
+                                    "link_display" in err_w
+                                    or "unexpected keyword" in err_w
+                                ):
+                                    accepts_link_display = False
+                                    writer_or_coro = create_writer(
+                                        conversation_id=cid,
+                                        unified_msg_origin=umo,
+                                    )
+                                else:
+                                    raise
+                        else:
+                            writer_or_coro = create_writer(
+                                conversation_id=cid, unified_msg_origin=umo
+                            )
                     except TypeError:
                         fallback_legacy = True
                         break
@@ -23053,7 +23096,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         body = (text or "").strip()
         if not body:
             return False
-        cm = getattr(self.context, "conversation_manager", None)
+        cm = self._get_conversation_manager()
         if cm is None or not umo:
             return False
 
@@ -24171,7 +24214,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if max_entries <= 0:
             self._dbg("proactive.memory_max_entries=0，本次跳过记忆召回（仅写回）")
             return ""
-        hidden = self._hide_preference_dialogue()
         query = self._memory_bridge_query(umo)
         if not query:
             return ""
@@ -24179,8 +24221,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         min_score = self._memory_min_score()
         max_chars = self._memory_max_chars()
         for adapter, plugin in targets:
-            if not hidden and self._hide_preference_dialogue():
-                return ""
             if adapter is not None:
                 result = await self._call_memory_adapter(
                     adapter, "recall", plugin, umo, query, candidates, owner,
@@ -24193,8 +24233,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     plugin, "fish_heart_recall", umo, query, candidates
                 )
             if not isinstance(result, str) or not result.strip():
-                continue
-            if self._hide_preference_dialogue(umo) and self._private_history_content(umo, result):
                 continue
             if adapter is not None and getattr(adapter, "returns_formatted", False):
                 # 适配层已经拼好整块（含头尾、内部按预算按行截断），直接用；
@@ -24216,9 +24254,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return ""
 
     async def _remember_delivery(self, umo: str, plan: dict) -> None:
-        # 分段发送只写回实际送达的部分，开启隐藏时仍按完整草稿的标记判断。
-        if plan["sensitive"] and self._hide_preference_dialogue(umo):
-            return
+        # 分段发送只写回实际送达的部分。
         await self._remember_proactive(umo, plan["sent"])
 
     async def _remember_proactive(self, umo: str, text: str) -> None:
@@ -24226,8 +24262,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not text or not self._memory_remember_enabled():
             return
         for adapter, plugin in self._memory_bridge_targets():
-            if not self._pref_public(text, umo):
-                return
             if adapter is not None:
                 ok = await self._call_memory_adapter(
                     adapter, "remember", plugin, umo, text, time.time(),
@@ -25045,7 +25079,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return clean_reply(getattr(resp, "completion_text", "") or "")
 
         try:
-            provider = self.context.get_using_provider(umo)
+            provider = await self._get_using_provider_compat(umo)
             if provider is None:
                 raise RuntimeError("no provider")
             text = await ask_llm(prompt)
@@ -25230,12 +25264,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         没用，还会引入"缓存过期、不含新改的人设"这类坑。所以缓存只当最后兜底。
 
         解析优先级与 AstrBot 正常回复对齐：
-        1. `persona_manager.resolve_selected_persona(umo, conversation_persona_id, platform_name)`
-           （会话级覆盖 `session_service_config.persona_id` → 会话绑定
-           `conversations.persona_id` → 全局 `agent_runner` → 系统默认）
-        2. 兼容老版本 AstrBot（无 `resolve_selected_persona`）：若当前会话绑定了
-           `conversation.persona_id` 则优先按 ID 取人设，否则回退 `get_default_persona_v3(umo)`
-        3. 最后兜底 `_persona_cache.get(umo, "")`（显式 `[%NONE]` 无默认人格时不再回退全局）
+        1. `persona_manager.resolve_selected_persona(...)`（自动适配 4.30+ 会话覆盖签名
+           `(*, umo, platform_name)` 与 4.24–4.29 签名；4.30+ 热路径不触发冗余会话历史查库）
+        2. 补查提示词 / 老版本兼容：若 1 返回有效 `resolved_id` 但缺提示词则按该 ID 查表；
+           若无 `resolve_selected_persona` 或调用失败则惰性读取 `conversation.persona_id`
+           （支持 `get_persona_v3_by_id` / `get_persona_v3` / `get_persona`），否则回退 `get_default_persona_v3(umo)`
+        3. 最后兜底 `_persona_cache.get(umo, "")`（显式 `[%NONE]` / `[%None]` 无默认人格时不再回退全局）
         """
         persona_prompt = ""
         resolved_id: Any = None
@@ -25243,70 +25277,101 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         try:
             pm = getattr(self.context, "persona_manager", None)
             if pm is not None:
-                # 单独取当前会话绑定的 persona_id，读取失败也不应阻断会话级覆盖解析
-                conv_persona_id = None
-                try:
-                    cm = getattr(self.context, "conversation_manager", None)
-                    if cm is not None and umo:
-                        cid = cm.get_curr_conversation_id(umo)
-                        if inspect.isawaitable(cid):
-                            cid = await cid
-                        if cid:
-                            conv = cm.get_conversation(umo, cid)
-                            if inspect.isawaitable(conv):
-                                conv = await conv
-                            conv_persona_id = (
-                                conv.get("persona_id")
-                                if isinstance(conv, dict)
-                                else getattr(conv, "persona_id", None)
-                            )
-                except Exception as e:
-                    self._dbg("取会话绑定 persona_id 失败（继续走默认解析）: %s", _fmt_exc(e))
+                conv_loaded = False
+                conv_persona_id: Any = None
+
+                async def _load_conv_persona_id() -> Any:
+                    nonlocal conv_loaded, conv_persona_id
+                    if conv_loaded:
+                        return conv_persona_id
+                    conv_loaded = True
+                    try:
+                        cm = self._get_conversation_manager()
+                        if cm is not None and umo:
+                            cid = cm.get_curr_conversation_id(umo)
+                            if inspect.isawaitable(cid):
+                                cid = await cid
+                            if cid:
+                                conv = cm.get_conversation(umo, cid)
+                                if inspect.isawaitable(conv):
+                                    conv = await conv
+                                conv_persona_id = (
+                                    conv.get("persona_id")
+                                    if isinstance(conv, dict)
+                                    else getattr(conv, "persona_id", None)
+                                )
+                    except Exception as e:
+                        self._dbg("取会话绑定 persona_id 失败（继续走默认解析）: %s", _fmt_exc(e))
+                    return conv_persona_id
+
+                async def _lookup_prompt_by_id(target_id: Any) -> str:
+                    for attr in ("get_persona_v3_by_id", "get_persona_v3", "get_persona"):
+                        getter = getattr(pm, attr, None)
+                        if not callable(getter):
+                            continue
+                        try:
+                            got = getter(target_id)
+                            if inspect.isawaitable(got):
+                                got = await got
+                            got_prompt = self._extract_persona_prompt(got)
+                            if got_prompt:
+                                return got_prompt
+                        except Exception as e:
+                            self._dbg("按 persona_id (%s) 取人设失败: %s", attr, _fmt_exc(e))
+                    return ""
 
                 platform_name = str(umo).split(":", 1)[0] if ":" in str(umo or "") else ""
+                resolver = getattr(pm, "resolve_selected_persona", None)
+                resolver_ok = False
 
-                # 1) 优先走 AstrBot 正常回复同款的会话级解析
-                if hasattr(pm, "resolve_selected_persona"):
+                # 1) 优先走 AstrBot 正常回复同款的会话级解析（4.30+ 跳过冗余查库，4.24–4.29 惰性读 conv_persona_id）
+                if callable(resolver):
                     try:
-                        res = pm.resolve_selected_persona(
+                        c_pid = (
+                            await _load_conv_persona_id()
+                            if self._resolver_accepts_conv_pid(resolver)
+                            else None
+                        )
+                        res = await self._call_resolve_selected_persona(
+                            resolver,
                             umo=umo,
-                            conversation_persona_id=conv_persona_id,
+                            conversation_persona_id=c_pid,
                             platform_name=platform_name,
                         )
-                        if inspect.isawaitable(res):
-                            res = await res
                         if isinstance(res, tuple) and len(res) >= 2:
                             resolved_id, persona = res[0], res[1]
                         else:
                             persona = res
                             resolved_id = self._extract_persona_id(persona)
                         persona_prompt = self._extract_persona_prompt(persona)
-                        if str(resolved_id or "") == "[%NONE]" and not persona_prompt:
+                        if self._is_none_persona_sentinel(resolved_id) and not persona_prompt:
                             explicit_none = True
+                        resolver_ok = True
                     except Exception as e:
                         self._dbg("resolve_selected_persona 失败（回退兼容路径）: %s", _fmt_exc(e))
 
-                # 2) 老版本兼容：无 resolve_selected_persona 或未取到提示词时，优先按会话绑定 ID 取
-                if (
-                    not persona_prompt
-                    and not explicit_none
-                    and conv_persona_id
-                    and str(conv_persona_id) != "[%NONE]"
-                ):
-                    getter = getattr(pm, "get_persona_v3", None) or getattr(
-                        pm, "get_persona", None
-                    )
-                    if callable(getter):
-                        try:
-                            got = getter(conv_persona_id)
-                            if inspect.isawaitable(got):
-                                got = await got
-                            got_prompt = self._extract_persona_prompt(got)
+                # 2) 补查提示词 / 老版本兼容：
+                #    - 1 成功但缺提示词时优先按 resolved_id 查表（不回退陈旧 conv_persona_id）；
+                #    - 1 不可用或失败时再惰性读取 conv_persona_id，显式 [%None]/[%NONE] 同样阻断默认兜底。
+                if not persona_prompt and not explicit_none:
+                    if resolver_ok:
+                        if (
+                            resolved_id
+                            and not self._is_none_persona_sentinel(resolved_id)
+                            and str(resolved_id) != "_chatui_default_"
+                        ):
+                            got_prompt = await _lookup_prompt_by_id(resolved_id)
                             if got_prompt:
                                 persona_prompt = got_prompt
-                                resolved_id = conv_persona_id
-                        except Exception as e:
-                            self._dbg("按会话 persona_id 取人设失败: %s", _fmt_exc(e))
+                    else:
+                        c_pid = await _load_conv_persona_id()
+                        if self._is_none_persona_sentinel(c_pid):
+                            explicit_none = True
+                        elif c_pid:
+                            got_prompt = await _lookup_prompt_by_id(c_pid)
+                            if got_prompt:
+                                persona_prompt = got_prompt
+                                resolved_id = c_pid
 
                 # 3) 兜底：AstrBot 旧接口 get_default_persona_v3(umo)
                 if (
@@ -25345,11 +25410,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     ) -> str:
         """插件自己的私聊时间线：每条都带 ts，按发生顺序排列。"""
         rows = self._clean_recent_rows(self._scope_recent(umo))[-limit:] if not self._is_group(umo) else []
-        ctx = self._delivery_ctx.get()
-        if ctx and ctx["umo"] == umo and not self._hide_preference_dialogue(umo):
-            # 只检查真正提供给本次生成的片段，普通对话沿用原有回落策略。
-            if any(r.get("private") or self._private_preference_text(str(r.get("t") or ""), umo) for r in rows):
-                ctx["plan"]["private"] = True
         op = self._owner_prompt_ref()
         out = []
         for r in rows:
@@ -28819,7 +28879,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         except Exception as e:
             logger.warning("[鱼的心] 影响日志写入失败: %s", _fmt_exc(e))
 
-    def _note_desire(self, delta: float, why: str, *, private: bool = False) -> None:
+    def _note_desire(self, delta: float, why: str) -> None:
         """记录欲的近期涨落，给 WebUI 的「隐藏的欲」卡片解释用。"""
         try:
             if abs(float(delta)) < 0.05:
@@ -28832,8 +28892,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     "why": str(why or "").strip()[:48],
                 }
             )
-            if private:
-                rows[-1]["private"] = True
             self.state["desire_log"] = rows[-8:]
         except Exception:
             pass
@@ -28880,16 +28938,13 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             row for row in rows
             if isinstance(row, dict)
             and (bool(umo) and row["umo"] == umo if "umo" in row else legacy)
-            and self._pref_public(str(row.get("t") or ""), umo, marked=row.get("private"),
-                                  source_umo=row.get("umo"))
         ]
 
     @staticmethod
     def _store_delivery_reference(data: dict, key: str, umo: str, plan: dict) -> None:
-        """完整草稿的标记和实际送达的片段一起保存，读取时再核对收件人及可见性。"""
+        """记录实际送达片段与目标会话，供防重复读取时核对收件人。"""
         data[key + "_umo"] = umo
         data[key + "_text"] = plan["reference"]
-        data[key + "_private"] = plan["sensitive"]
 
     def _delivery_reference(self, umo: str, data: dict, key: str = "last") -> str:
         """防重复用的上句也属于收件人，不能当作整颗心公用的提示。"""
@@ -28897,30 +28952,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         target = data.get(key + "_umo")
         if target != umo and (target is not None or len(self._owner_ids()) > 1):
             return ""
-        if data.get(key + "_private") or self._private_preference_text(body, umo):
-            if self._hide_preference_dialogue(umo) or target != umo:
-                return ""
-            ctx = self._delivery_ctx.get()
-            if ctx and ctx["umo"] == umo:
-                ctx["plan"]["private"] = True
         return body
 
     def _push_recent(
-        self, role: str, text: str, *, umo: str = "", private: bool = False
+        self, role: str, text: str, *, umo: str = ""
     ) -> None:
         if not text:
             return
         rows = list(self.state.get("recent", []))
-        row = {"r": role, "t": text[:200], "ts": time.time(), "umo": umo}
-        if private or self._private_preference_text(text, umo):
-            row["private"] = True
-            # recent 按整颗心裁剪，另一个账号发言或普通重置后，本人历史仍可回退。
-            # 仅存最近 64 条私密消息的摘要，覆盖历史读取窗口，不另存原文。
-            person = self.state.get("preferences", {}).get("people", {}).get(self._pref_identity(umo))
-            if person is not None:
-                protected = person.get("private_history") or []
-                person["private_history"] = [*protected[-63:], self._private_history_digest(umo, role, text)]
-        rows.append(row)
+        rows.append({"r": role, "t": text[:200], "ts": time.time(), "umo": umo})
         self.state["recent"] = rows[-self._recent_cap:]
 
     @staticmethod
@@ -29073,6 +29113,109 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._dbg("fish_heart_capabilities 失败: %s", _fmt_exc(e))
             return {}
 
+    def _resolve_snapshot_state(
+        self, persona_id: str | None = None, umo: str = ""
+    ) -> tuple[str, dict[str, Any]]:
+        """纯内存解析外部只读快照的目标人格 ID 与状态字典（绝不建档、不改写状态）。"""
+        if self._multi_persona_enabled():
+            target_pid = ""
+            if persona_id is not None:
+                target_pid = (
+                    persona_store_mod.normalize_persona_id(persona_id)
+                    or persona_store_mod.DEFAULT_PERSONA_KEY
+                )
+            elif str(umo or "").strip():
+                target_pid = str(
+                    self._persona_store.known_sessions().get(str(umo).strip()) or ""
+                )
+            if not target_pid:
+                target_pid = self._current_persona_id()
+            peek_st, has_st = self._persona_store.peek_state(target_pid)
+            if (
+                not has_st
+                and target_pid == self._default_persona_id
+                and not bool(
+                    getattr(self._persona_store, "_index", {}).get("legacy_migrated_to")
+                )
+                and isinstance(self._legacy_state, dict)
+            ):
+                return target_pid, self._legacy_state
+            return target_pid, (peek_st if isinstance(peek_st, dict) else {})
+        return "", (self.state if isinstance(self.state, dict) else {})
+
+    def _peek_sleep_info(
+        self,
+        st: dict[str, Any],
+        target_pid: str = "",
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """纯只读评估当前作息快照：深拷贝状态 + preview 模式，绝不改 self.state、不写盘、不掷随机数。"""
+        if not (bool(self._cfg("enabled", True)) and bool(self._cfg("sleep.enabled", True))):
+            return {"enabled": False, "asleep": False}
+        scratch = copy.deepcopy(st) if isinstance(st, dict) else {}
+        with (
+            self._use_persona(target_pid, "")
+            if (self._multi_persona_enabled() and target_pid)
+            else nullcontext()
+        ):
+            with self._peek_persona_state(scratch):
+                info = self._sleep_info(now)
+        return info if isinstance(info, dict) else {"enabled": False, "asleep": False}
+
+    def sleep_snapshot(
+        self, persona_id: str | None = None, umo: str = ""
+    ) -> dict[str, Any]:
+        """外部只读作息快照：供外部协作插件实时判断 TA 此刻是否睡着、补觉或延睡。
+
+        纯内存只读：不修改 self.state、不写盘、不触发心跳、不掷随机数、不剧透未来时刻。
+        无参调用与单心模式 100% 兼容；多人格模式下可按 `persona_id` 或 `umo` 纯读指定人格作息。
+        """
+        try:
+            snap_target_pid, st = self._resolve_snapshot_state(persona_id, umo)
+            now_dt = self._now()
+            now_ts = now_dt.timestamp()
+            info = self._peek_sleep_info(st, snap_target_pid, now=now_dt)
+            if not bool(info.get("enabled")):
+                return {
+                    "enabled": False,
+                    "asleep": False,
+                    "state": "disabled",
+                    "sleep_type": "none",
+                    "in_nap": False,
+                    "delayed": False,
+                    "ts": now_ts,
+                }
+            asleep = bool(info.get("asleep"))
+            in_nap = bool(asleep and info.get("catch_up_nap"))
+            if asleep:
+                if in_nap:
+                    sleep_type = "catch_up_nap"
+                elif info.get("oversleep"):
+                    sleep_type = "oversleep"
+                elif info.get("early_sleep"):
+                    sleep_type = "early"
+                else:
+                    sleep_type = "night"
+                state_str = "asleep"
+                delayed = False
+            else:
+                sleep_type = "none"
+                state_str = "awake"
+                delayed = bool(info.get("chat_delayed") or info.get("intimate_delayed"))
+            return {
+                "enabled": True,
+                "asleep": asleep,
+                "state": state_str,
+                "sleep_type": sleep_type,
+                "in_nap": in_nap,
+                "delayed": delayed,
+                "ts": now_ts,
+            }
+        except Exception as e:
+            self._dbg("sleep_snapshot 失败: %s", _fmt_exc(e))
+            return {}
+
     def emotion_snapshot(
         self, persona_id: str | None = None, umo: str = ""
     ) -> dict[str, Any]:
@@ -29082,22 +29225,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         无参调用与单心模式 100% 兼容；多人格模式下可按 `persona_id` 或 `umo` 纯读指定人格快照。
         """
         try:
-            snap_target_pid = ""
-            if self._multi_persona_enabled():
-                target_pid = ""
-                if persona_id is not None:
-                    target_pid = persona_store_mod.normalize_persona_id(persona_id) or persona_store_mod.DEFAULT_PERSONA_KEY
-                elif str(umo or "").strip():
-                    target_pid = str(
-                        self._persona_store.known_sessions().get(str(umo).strip()) or ""
-                    )
-                if not target_pid:
-                    target_pid = self._current_persona_id()
-                snap_target_pid = target_pid
-                peek_st, _ = self._persona_store.peek_state(target_pid)
-                st = peek_st if isinstance(peek_st, dict) else {}
-            else:
-                st = self.state if isinstance(self.state, dict) else {}
+            snap_target_pid, st = self._resolve_snapshot_state(persona_id, umo)
             drives_raw = st.get("drives")
             drives = drives_raw if isinstance(drives_raw, dict) else {}
             enabled = bool(self._cfg("enabled", True))
@@ -29122,11 +29250,19 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             )
             mode = mode_of(blame)
             sleep_on = enabled and bool(self._cfg("sleep.enabled", True))
+            nap_start = _safe_num(st.get("sleep_nap_start_ts", 0.0))
             nap_until = _safe_num(st.get("sleep_nap_until_ts", 0.0))
-            now = time.time()
-            in_nap = sleep_on and nap_until > now
+            now_dt = self._now()
+            now = now_dt.timestamp()
+            try:
+                sleep_info = self._peek_sleep_info(st, snap_target_pid, now=now_dt)
+                asleep = bool(sleep_info.get("enabled") and sleep_info.get("asleep"))
+                in_nap = bool(asleep and sleep_info.get("catch_up_nap"))
+            except Exception:
+                in_nap = sleep_on and nap_until > 0.0 and nap_start <= now < nap_until
+                asleep = in_nap
             drive_map = {k: round(_safe_num(drives.get(k, 0.0)), 2) for k in DRIVES}
-            # 高亲密阶段纯只读门禁快照（不写盘、不调 _sleep_info、不掷随机数，兼容单心与多人格）
+            # 高亲密阶段纯只读门禁快照（深拷贝 preview 只读，不写盘、不改状态、不掷随机数，兼容单心与多人格）
             desire_on = enabled and bool(self._cfg("desire.enabled", True))
             intimate_enabled = desire_on and bool(self._cfg("desire.adult_enabled", False))
             paused_until = _safe_num(st.get("adult_paused_until", 0.0))
@@ -29247,6 +29383,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 "tired": fatigue >= TIRED_PROACTIVE_FROM,
                 "fatigue": round(fatigue, 2),
                 "should_be_quiet": mode in (MODE_ANGRY, MODE_SHUT),
+                "asleep": asleep,
                 "in_nap": in_nap,
                 "intimate_enabled": intimate_enabled,
                 "intimate_ready": intimate_ready,
@@ -29266,19 +29403,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     def _delivery_plan(self, umo: str, *, regular: bool = False, bedtime: bool = False) -> dict:
         if self._is_group(umo) or not self._valid_umo(umo):
             return {}
-        plan = dict(self._pref_outgoing(umo, time.time(), regular=regular, bedtime=bedtime))
-        if not plan and self._pref_switches()[1]:
-            # 升级后第一次私信可能早于第一次来信。只准备收据，不提前建立个人记录或增加开口机会。
-            key = self._pref_identity(umo)
-            if key:
-                token = self._pref_turn(self._pref_sync(), {}, umo, ["bedtime" if bedtime else "daily"])
-                token.update(first_recipient=key)
-                plan["token"] = token
-        return plan
+        return dict(self._pref_outgoing(umo, time.time(), regular=regular, bedtime=bedtime))
 
     async def _compose_delivery(self, plan: dict, generator, umo: str, *args, **kwargs):
         """一次选人只生成一份偏好提示，生成、重写和发送共用同一份时效凭据。"""
-        plan["hide_dialogue"] = self._hide_preference_dialogue()
         saved = self._delivery_ctx.set({"umo": umo, "plan": plan})
         try:
             return await generator(umo, *args, **kwargs)
@@ -29386,14 +29514,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     ) -> bool:
         """代发只能确认整体结果。内置发送逐段收据，不把未送出的动作写入成长或历史。"""
         token = plan.get("token")
-        sensitive = self._private_preference_text(text, umo)
-        plan["sensitive"] = sensitive
         if (
-            (self._is_group(umo) and (sensitive or plan.get("private")))
-            or (plan.get("hide_dialogue") is False and self._hide_preference_dialogue())
+            (self._is_group(umo) and plan.get("private"))
             or (isinstance(token, dict) and token["umo"] != umo)
-            or (token is not None and not self._pref_valid(token, text))
-            or self._pref_repeated_question(umo, text)
+            or (token is not None and not self._pref_valid(token))
         ):
             plan["cancelled"] = True
             return False
@@ -29420,8 +29544,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         sent = "".join(receipt["segments"]) if receipt.get("partial") else text
         plan["sent"] = sent
         plan["reference"] = sent[:120]
-        plan["log_preview"] = "" if sensitive else sent[:40]
-        if token is not None and not plan.get("cancelled") and self._pref_valid(token, sent):
+        plan["log_preview"] = sent[:40]
+        if token is not None and not plan.get("cancelled") and self._pref_valid(token):
             self._pref_delivered(token, sent, time.time())
         return True
 
@@ -29448,10 +29572,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         cur_pid = receipt["persona"] if receipt else self._current_persona_id()
 
         for method_name, proxy in self._iter_proactive_send_proxies():
-            if receipt and receipt["plan"].get("hide_dialogue") is False and self._hide_preference_dialogue():
-                receipt["plan"]["cancelled"] = True
-                return False
-            if token is not None and not self._pref_valid(token, text):
+            if token is not None and not self._pref_valid(token):
                 return False
             try:
                 res = proxy(umo, text)
@@ -29482,8 +29603,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return bool(
                 (check_persona and not await self._persona_owns_umo(receipt["persona"], umo))
                 or self.state is not receipt["state"]
-                or (token is not None and not self._pref_valid(token, seg_text))
-                or (receipt["plan"].get("hide_dialogue") is False and self._hide_preference_dialogue())
+                or (token is not None and not self._pref_valid(token))
                 or (self._is_group(umo) and receipt["last_group"] != self.state.get("last_owner_group_msg"))
                 or (
                     token is None
@@ -29712,6 +29832,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """
         if not self._cfg("enabled", True):
             return
+        if self._is_agent_wakeup_event(event):
+            return
         if self._multi_persona_enabled():
             try:
                 umo = self._umo_of(event)
@@ -29733,6 +29855,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
     async def _on_llm_response_inner(self, event: AstrMessageEvent, response) -> None:
         if not self._cfg("enabled", True):
+            return
+        if self._is_agent_wakeup_event(event):
             return
         try:
             umo = self._umo_of(event)
@@ -29761,10 +29885,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return
             if not text:
                 return
-            pref_blocked = False
             if status == "reload":
-                if self._pref_reload_conflict(umo, event, text):
-                    return
                 prev_turn = None
                 pref_turn = None
             else:
@@ -29784,17 +29905,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         return
                     prev_turn["aborted_ts"] = 0.0
                     prev_turn["responded"] = True
-                    if pref_turn and not self._pref_valid(pref_turn, text):
-                        # 回复触碰限制或未确认探索动作时，不覆写模型回复文本，
-                        # 仅跳过偏好入账、心愿结算与高亲密推进，并把该条历史标成私密。
-                        pref_blocked = True
-                        pref_turn = None
                 elif prev_turn and prev_turn.get("preference"):
-                    # 老框架可以单独上报无消息编号的回复。只让原来的梦境等机制处理，
-                    # 不把它当成当前行动；跨轮冲突回复只做状态隔离，不覆写模型正文。
-                    latest = prev_turn["preference"]
-                    if not self._pref_valid(latest, text):
-                        return
+                    # 老框架可以单独上报无消息编号的回复；只让梦境等原有机制处理，不认领当前偏好轮次。
                     if resp_mid:
                         return
             is_owner = self._is_owner(event, umo)
@@ -29803,7 +29915,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             ask_before = float(self.state.get("adult_ask_until", 0.0) or 0.0)
             owner_for_adult = (not self._is_group(umo)) or self._is_bound_owner(event, umo)
             scene_closed_this_turn = self._consume_adult_scene_closed(umo)
-            if scene_closed_this_turn or pref_blocked:
+            if scene_closed_this_turn:
                 bot_intimate_changed = False
                 bot_climax_changed = False
             else:
@@ -29838,7 +29950,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     self._save_state()
                 return
             self._pref_delivered(pref_turn, text, time.time())
-            self._push_recent("bot", text, umo=umo, private=pref_blocked or self._pref_private_reply(pref_turn, text))
+            self._push_recent("bot", text, umo=umo)
             if dreams_mod is not None and dreams_mod.mentions_dream(text):
                 self._mark_dream_shared("chat")
             # 她的普通回复也算"说过话"，用于主动说话时算时间差
@@ -29867,7 +29979,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 bot_ts=bot_ts,
             )
             self._save_state()
-            if not scene_closed_this_turn and not pref_blocked:
+            if not scene_closed_this_turn:
                 self._schedule_intimate_choices_delivery(umo, msg_id=resp_mid)
         except Exception as e:
             logger.warning("[鱼的心] on_llm_response 异常: %s", _fmt_exc(e))
@@ -30556,8 +30668,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             or promises_mod is None
         ):
             return False
-        # 小约定全心共享。只检查提取出的承诺，别让相邻的喜好或限制吞掉普通约定。
-        body = promises_mod.extract_promise(text, exclude=self._private_preference_text)
+        body = promises_mod.extract_promise(text)
         if not body:
             return False
         ok, _ = self._add_promise(body, src="auto")
@@ -30576,11 +30687,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     ) -> tuple[str, str]:
         if not bool(self._cfg("promises.enabled", True)) or promises_mod is None:
             return "", ""
-        rows = [
-            row for row in self._prune_promises(now_ts)
-            if self._pref_public(str(row.get("text") or ""), umo,
-                                 shared=not umo or len(self._owner_ids()) > 1)
-        ]
+        rows = self._prune_promises(now_ts)
         if not rows:
             return "", ""
         return promises_mod.build_promise_injection(
@@ -30896,7 +31003,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 "ts": float(r.get("ts", 0) or 0),
             }
             for r in self._clean_recent_rows(list(st.get("recent") or []))[-30:]
-            if self._pref_public(str(r.get("t") or ""), marked=r.get("private"))
         ]
 
         mode = st.get("mode", MODE_CALM)
@@ -30914,7 +31020,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 "o": (None if r.get("o") is None else bool(r.get("o"))),
             }
             for r in (st.get("blame_log") or [])
-            if isinstance(r, dict) and self._pref_public(str(r.get("t") or ""), marked=r.get("private"))
+            if isinstance(r, dict)
         ]
         sleep = self._sleep_info()
         win = self._fixed_window_info()
@@ -30991,7 +31097,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     "ts": float(p.get("ts", 0) or 0),
                     "src": str(p.get("src") or "auto"),
                 }
-                for p in active_promises if self._pref_public(str(p.get("text") or ""))
+                for p in active_promises
             ],
             "special_days": {
                 "enabled": bool(self._cfg("special_days.enabled", True)),
@@ -31099,7 +31205,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             "desire_log": (
                 [{k: r[k] for k in ("ts", "d", "why") if k in r}
                  for r in (st.get("desire_log") or [])
-                 if isinstance(r, dict) and self._pref_public(str(r.get("why") or ""), marked=r.get("private"))][-6:]
+                 if isinstance(r, dict)][-6:]
                 if st.get("desire_awakened") else []
             ),
             "desire_traits": self._desire_traits_payload(),
@@ -31647,13 +31753,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return {"ok": False, "error": _fmt_exc(e), "data": {}}
 
     async def _panel_with_history(self, umo: str) -> dict:
-        """面板和历史共用同一可见范围。等待框架历史期间切换开关时重取面板。"""
-        hidden = self._hide_preference_dialogue()
         payload = self._state_payload()
-        history = await self._recent_history_pairs(umo, 20) if umo else []
-        if hidden != self._hide_preference_dialogue():
-            payload = self._state_payload()
-        payload["history"] = history
+        payload["history"] = await self._recent_history_pairs(umo, 20) if umo else []
         return payload
 
     async def _web_state(self, **kwargs) -> dict:
@@ -32119,9 +32220,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if sc_until > now_sc and pref_key and not self._is_group(umo):
                 pref_box = self._pref_sync()
                 pref_box["scoped_consent"] = True
-                person_box = pref_box["people"].setdefault(pref_key, {})
-                person_box["layer_until"] = sc_until
-                person_box["scene_until"] = sc_until
+                session_box = pref_box["sessions"].setdefault(pref_key, {})
+                session_box["layer_until"] = sc_until
+                session_box["scene_until"] = sc_until
             if not self._adult_layer_allowed(umo):
                 yield event.plain_result(
                     "当前未开启临时场景自动授权，请先发 /adult on 打开长期同意后再选用情景剧本。"
@@ -32134,7 +32235,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self.state["adult_scene_last_ts"] = now_sc
             self.state["adult_scene_intimate"] = True
             if pref_key and not self._is_group(umo):
-                self._pref_sync()["people"].setdefault(pref_key, {})
+                self._pref_sync()["sessions"].setdefault(pref_key, {})
                 self._pref_mark_scene(umo)
             self.state["adult_scene_script"] = {
                 "id": str(picked.get("id") or ""),
@@ -32534,7 +32635,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     @staticmethod
     def _emotion_cmd_is_readonly_when_uninit(raw_arg: str, arg: str) -> bool:
         """判断 /心 子命令在未建档人格上是否应保持纯读预览（绝不建空档或脏缓存）。"""
-        if arg in ("我的喜好", "我的喜好 查看", "她的偏好", "主动偏好"):
+        if arg in ("她的偏好", "主动偏好"):
             return True
         if arg in ("status", "s", "", "umo", "on", "off"):
             return True
@@ -32609,7 +32710,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     async def _emotion_cmd_inner(
         self, event: AstrMessageEvent, umo: str, raw_arg: str, arg: str
     ):
-        if raw_arg.split(maxsplit=1)[:1] in (["我的喜好"], ["主动偏好"], ["她的偏好"]):
+        if raw_arg.split(maxsplit=1)[:1] in (["主动偏好"], ["她的偏好"]):
             yield event.plain_result(await self._pref_command(event, umo, raw_arg))
             return
         if arg in ("status", "s", ""):
@@ -32978,9 +33079,6 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         log = [
             r for r in (st.get("blame_log") or [])
             if isinstance(r, dict) and (not umo or not r.get("umo") or r["umo"] == umo)
-            and self._pref_public(str(r.get("t") or ""), umo, marked=r.get("private"),
-                                  source_umo=r.get("umo"), shared=not umo or (eff_group and not r.get("g"))
-                                  or (not r.get("umo") and len(self._owner_ids()) > 1))
         ]
         # 群聊里只给群聊的责怪出处，私聊里只给私聊的：
         # 否则群里一条 /心 status 会把最近私聊的原话贴出来。
@@ -33107,9 +33205,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             d_st = "已说起" if d_pub.get("shared") else (d_pub.get("clarity_cn") or "还记得")
             lines.append(f"梦境：{d_when}做了个「{d_pub['label']}」（{d_st} · 发 /心 梦 查看）")
         if bool(self._cfg("promises.enabled", True)):
-            p_rows = [p for p in self._peek_active_promises()
-                      if self._pref_public(str(p.get("text") or ""), umo,
-                                           shared=eff_group or not umo or len(self._owner_ids()) > 1)]
+            p_rows = self._peek_active_promises()
             if p_rows:
                 preview = "、".join(str(p.get("text") or "") for p in p_rows[:2])
                 more = f" 等 {len(p_rows)} 条" if len(p_rows) > 2 else ""
@@ -33151,8 +33247,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not isinstance(cur, dict):
             return False
         cur[parts[-1]] = value
-        if (path != "preferences.hide_dialogue" and path.startswith(("preferences.", "desire.", "thought."))
-                and self.state.get("preferences")):
+        if path.startswith(("preferences.", "desire.", "thought.")) and self.state.get("preferences"):
             self._pref_sync()
         return True
 

@@ -1,6 +1,6 @@
-"""她主动做过的事。按账号持有 pending，按心共享 pref，互不复制个人原文。
+"""她主动做过的事。按会话持有 pending，按心共享 pref，不保存个人原文或个人喜好档案。
 
-仅调用者能确认人格、会话、年龄、同意、实际可用的消息及开关。入口 act / feedback
+仅调用者能确认人格、会话、同意、实际可用的消息及开关。入口 act / feedback
 仅处理这些消息。日常动作可以先补差额，XP 等整场回顾结束再分配兴趣点。review
 只接受仍在本场的事件 ID，不用模型生成的文字做共享偏好名或提示词。
 """
@@ -14,12 +14,8 @@ import secrets
 
 if __package__:
     from . import preference_intimacy as ix
-    from . import preference_memory as pm
-else:
-    # main.py 用动态模块加载器显式传入同一份词表及边界判断。
-    pm = None
-    if 'ix' not in globals():
-        import preference_intimacy as ix
+elif 'ix' not in globals():
+    import preference_intimacy as ix
 
 
 # 名称、初步线索、具体线索。展示时仅返回该阶段允许的一句话。
@@ -69,6 +65,320 @@ _REPLIES = {
     'whisper': '听你在耳边回应', 'lean': '感受你贴得更近', 'rhythm': '用节奏彼此回应',
     'follow': '得到你对节奏的配合', 'lead': '由你接过主导权', 'gaze': '得到你的回望',
 }
+
+# 纯无状态场景与日常动作词表（仅用于识别 TA 的主动偏好、提议与当轮负向退回，绝不落盘用户喜好或拦截回复）。
+_CONTEXT = {
+    'reconcile': r'和好|和解|闹别扭|吵架后|吵完架|道歉|闹矛盾|消气',
+    'comfort': r'安慰|难过|疲惫|委屈|伤心|想哭|沮丧|低落|失落|不开心|压力大|心情不好|[真好很太有点]累|累了|累坏',
+    'adult': r'高亲密|亲密互动|亲密时',
+    'flirt': r'暧昧|调情|调戏|勾引|撩拨|逗弄|撩[我你]',
+    'bedtime': r'睡前|临睡|入睡|睡觉前|要睡|快睡|准备睡|哄睡|哄.{0,2}睡觉|晚安|睡不着',
+    'affection': r'撒娇|亲昵|想念|好想[你我]|黏[人你我]|讨抱',
+    'daily': r'日常|散步|闲聊|逛街',
+}
+_KNOWN_ACTIONS = frozenset(DAILY) | {'pace', 'rhythm'}
+
+# 排除日常物体、宠物、抽象心态及自身肢体，避免把非对人动作误识别为拥抱或日常互动。
+_NON_PERSON_HUG_OBJ = (
+    r'(?:抱)?(?:着|了|起|住|紧|过|来|回|走|出|进|上|下|去|好|稳|牢)*'
+    r'(?:'
+    r'(?:一[个只把堆摞捧束件条本杯盒箱袋双副套块张颗丝点]|那[个只把堆件条本杯盒箱袋]|这[个只把堆件条本杯盒箱袋]|几[个只件条本盒袋分]|两[个只件条本]|'
+    r'自己的?|我家的?|你家的?|他家的?|她家的?|她的|他的|你的|我的|干|湿|脏|新|旧|热|暖|大|小|软|厚|薄|毛绒|换洗的?|满怀){0,2}'
+    r'(?:睡衣|衣服|衣物|衣裳|外套|大衣|毛衣|衬衫|衬衣|卫衣|裙子|浴袍|睡袍|睡裙|浴巾|毛巾|被子|棉被|薄被|毯子|毛毯|枕头|抱枕|靠枕|靠垫|坐垫|'
+    r'猫|小猫|猫咪|橘猫|布偶猫|狗|小狗|狗狗|小狗子|宠物|兔子|小兔|仓鼠|玩偶|娃娃|公仔|小熊|毛绒|'
+    r'书|书本|课本|笔记|手机|电脑|平板|键盘|手柄|杯子|水杯|保温杯|茶杯|咖啡|奶茶|零食|薯片|西瓜|水果|碗|盘子|锅|'
+    r'花|花束|鲜花|箱子|纸箱|盒子|礼盒|快递|包裹|行李|袋子|塑料袋|包|包包|书包|背包|吉他|乐器|篮子|脸盆|水桶|木柴|柴火|文件|资料|材料|电脑包|'
+    r'希望|期待|幻想|态度|心态|侥幸|怀疑|疑问|目的|想法|念头|试一试|试试|试试看|看热闹|玩一玩)'
+    r'|(?:自己的?)?(?:胳膊|手臂|双臂|双肘|膝盖|双膝|双腿|大腿|肚子)'
+    r')'
+)
+_VERBS = {
+    'back_hug': r'(?:(?:背后|身后|后面|背面|后边).{0,6}?(?:拥?抱|搂)|背抱)',
+    'front_hug': r'(?:正面|面前|前面|面对面|前边).{0,6}?(?:拥?抱|搂)',
+    'hug': r'拥抱|抱(?!怨|歉|负|憾|病|团|拳|枕|头|有|紧佛脚|' + _NON_PERSON_HUG_OBJ + r')|搂(?!' + _NON_PERSON_HUG_OBJ + r')|揽.{0,6}?(?:怀|腰|肩|臂)|依偎|偎进|拥.{0,5}?入怀',
+    'hand': r'回握|反握|握回|十指(?:交|相)?扣|(?:牵|握|拉).{0,8}?(?:(?<!把|扶|拉)手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|续|段|艺|工|术|册|帐|账|稿|写|办|游|绘|枪|雷|榴)|指尖)|牵着(?!狗|小狗|宠物|绳|风筝)|牵住(?!狗|小狗|宠物|绳)|牵起(?!狗|小狗|宠物|绳)|牵[你我]|(?<=[别再要被])牵|手心相贴',
+    'pat': r'拍.{0,7}?背|拍一拍[你我](?:的肩)?|拍.{0,6}?肩',
+    'head': r'(?:摸|揉|抚|顺)(?!.{0,4}(?:自己|猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)).{0,7}?(?:(?<!枕|床|石|木|砖|骨|罐|箭|念|矛|尽|源|开|带|抬|低|回|点|摇|猫|狗|馒|芋|镜|话|插|龙|蓬)头(?!痛|疼|晕|昏|脑|衔|条|像|等|盔|套|巾|饰|绳|花|灯)|脑袋|发顶|头发|发丝)',
+    'whisper': r'耳语|耳畔|耳旁|耳边|耳根|贴耳|咬耳朵|悄悄话|(?:低声|轻声|小声|压低声音).{0,3}?(?=[唤喊叫说念道])',
+    'name': r'(?:互相|相互|互)称呼|互叫|昵称|爱称|小名|(?:唤|叫|喊|念).{0,8}?(?:名字|称呼|名儿)|[唤喊叫]回[你我她他]|(?<=声)[唤叫喊][你我她他]|[叫唤喊][你我](?:小(?!气|丑|偷|人|鬼|屁孩|傻|笨|坏|懒|贪|馋|胆|可怜|孩|朋友|家伙)|宝|亲爱|乖|哥哥|姐姐|弟弟|妹妹|老公|老婆)',
+    'company': r'陪伴|陪着(?!我?熬夜|我?加班|我?淋雨|我?受冻|我?饿肚子|他们|别人)|陪[你我](?!熬夜|加班|淋雨|受冻|饿肚子|受苦|受罪)|陪在|陪一会儿|陪陪',
+    'listen': r'倾听|听(?!.{0,4}(?:胡说|瞎说|乱说|废话|谣言|别人|他们|她们|外人|八卦)).{0,5}?(?:倾诉|说|讲|诉苦)|听完|听一听',
+    'goodnight': r'晚安|道安',
+    'tease': r'逗弄|逗[你我](?!笑|乐|开心)|调戏|撩拨|撩[你我]',
+    'pace': r'(?:控制|主导|带领|放慢|掌控|带着|加快|调整|慢下).{0,6}?节奏',
+    'kiss': r'亲吻|亲亲(?!猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)|(?<![父母双相探近])亲[你我]|亲了(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|(?<!口)吻(?!合)|亲一[口下](?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|亲上(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))',
+    'lean': r'靠近(?!火|火炉|炉|灶|锅|水|河|海|湖|崖|悬崖|边|马路|车道|路边|车|墙|门|窗|空调|风扇|屏幕|电脑|电视|电源|插座|电器|危险|陌生)|靠过来|靠上来|贴近|凑近|贴贴|靠在(?!墙|门|窗|柱|树|桌|椅|沙发|床头|床边|栏杆|柜|车|椅背|墙边|门边|门框|窗边|窗台|走廊|角落|边缘|一边|一旁|旁边)|贴过来',
+    'caress': r'轻抚|抚摸|抚过|摩挲|摸摸[你我]',
+    'praise': r'夸奖|夸夸|夸(?:了|着)?[你我]|表扬|称赞|赞美',
+    'lull': r'哄.{0,6}?睡|哄睡',
+    'comfort': r'哄哄|哄[你我]|被哄|哄着|安慰[你我]',
+    'rhythm': r'(?:手心|掌心).{0,6}?敲|轻敲.{0,6}?(?:掌心|手心)|敲回',
+}
+_VERB_RES = {k: re.compile(v) for k, v in _VERBS.items()}
+_WORD = re.compile('|'.join(f'(?P<{k}>{v})' for k, v in _VERBS.items()))
+
+
+def scenes(text, adult=False):
+    """主要目的排在首位，高亲密由调用方核验。"""
+    matches = []
+    for k, pattern in _CONTEXT.items():
+        if (adult if k == 'adult' else re.search(pattern, text or '')):
+            matches.append(k)
+    return matches or ['daily']
+
+
+def starts_with_action(text):
+    return _WORD.match(text or '') is not None
+
+
+def actions(text):
+    result = []
+    for match in _WORD.finditer(text or ''):
+        key = match.lastgroup
+        if key not in result:
+            result.append(key)
+    return result
+
+
+def _boundary_keys(clause, adult, *, limit=False):
+    """提取分句中的具体高亲密方式与日常动作键，避免重叠重复计数。"""
+    specific = ix.boundary_terms(clause, adult, limit=limit)
+    keys = specific + actions(ix.replace_terms(clause, specific))
+    high = adult or re.search(r'亲密|床上|事前|事后|前戏', clause)
+    if limit and not high and ix.unrelated(clause):
+        return [k for k in keys if k != 'pace']
+    places = ix.settings(clause) if high or limit else []
+    if not places:
+        return keys
+    if not keys:
+        return ['x_at_' + p for p in places]
+    return [f'at:{p}:{k}' if k in ix.ENTRIES or k in _KNOWN_ACTIONS else k for p in places for k in keys]
+
+
+def invitation_keys(part, adult):
+    """识别提议中提到的动作键。邀请对方主导时，提出邀请的一方让出主导权。"""
+    if adult and re.search(r'你(?:愿不愿意|愿意|想不想|要不要|想|可以|能不能)?来主导|'
+                           r'你(?:愿意|想|可以|要不要)主导|(?:由|让)你(?:来)?主导', part):
+        return ['x_yield']
+    keys = _boundary_keys(part, adult)
+    if any(k not in _KNOWN_ACTIONS for k in keys) and re.search(r'哪里|在哪|买|购物|清洗|多少钱|什么牌子|收纳|放哪', part):
+        return []
+    return keys
+
+
+# 当轮无状态拒绝/反感识别：仅用于 preference_growth 撤回待结算行动或扣减偏好兴趣分，绝不写入持久限制。
+_REFUSE_CUT = re.compile(r'[。！？!?,，、；;\n]|…+|\.{2,}|—{2,}|不过|但是|(?<!不)而是|然而')
+_ACTION_BLOCK = re.compile(r'（[^（）]*）|\([^()]*\)|\*[^*]*\*')
+_EXAMPLE = re.compile(
+    r'比如|例如|举例|假如|假设|要是|如果|转述|(?:他说|她说|别人说|听说|你说过)|'
+    r'历史摘要|梦里|梦中|梦见|档案[：:]|记忆[：:]|[“「『"]'
+)
+_WRONG_TARGET = re.compile(
+    r'(?:喜欢|偏爱|习惯|讨厌|反感)(?:自己|主动|给|去|来|轻声|低声|温柔地?|轻轻地?|紧紧地?|回|我|从背后|从正面)*'
+    r'(?:抱抱?|拥抱|亲亲?|吻|摸摸?|握|牵|哄|陪|夸|叫|搂|唤|喊|在)(?:着|住|起|紧|回|一下)?[你她他]|'
+    r'我[家们]的|我[家的](?:猫|狗|朋友|同事|同学|[爸妈哥姐弟妹])|[你他她]家的|[他她]喜欢|我喜欢[他她]'
+)
+_NO = re.compile(
+    r'(?<![特分区级告吻离道辞])别(?!人|的|致|扭|憋|客气|急|躲|忍|紧张|克制|怕|害羞|闭眼|说话)|不要(?!紧|停)|(?<!可)不可以|'
+    r'不想(?:被|让|要|再|你)|不接受|(?<!能)不能|(?<![舍恨使怪由巴])不得|'
+    r'(?:不(?:会|想|可能|打算)?再?|没(?:有)?|未(?:曾)?)(?:同意|允许|许可|恢复)|'
+    r'拒绝|禁止|不喜欢|不希望|讨厌|反感|厌恶|不愿意|不准|不许|停止|不需要|暂停|不要再'
+)
+_AVERSION = re.compile(r'反感|讨厌|不喜欢|厌恶|不接受')
+_TEMP_AVERSION = re.compile(
+    r'这次|现在|暂时|刚才|当下|今晚|今夜|今天|今日|今儿|明天再|到明天|'
+    r'(?:[0-9]{1,4}|半|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])(?:个)?(?:分钟|小时|天|周)|'
+    r'(?:晚上|下午|明早|上午|明天)?\d{1,2}(?:点|[:：])(?:半|\d{1,2}分?)?(?:之|以)?前'
+)
+_HALT = re.compile(
+    r'^(?:我|你|请|能不能|先|现在|今天|真的|今晚|快|立刻|马上|给我|就|暂时)*'
+    r'(?:停|停下|停一下|停一停|停下来|停止|住手|够了|暂停|打住|算了别继续|别继续|不要继续|'
+    r'不舒服|有点不舒服|不愿意|不想了|不方便|不要了?|别这样|别再这样|不要这样|'
+    r'别碰我|离我远点|别靠近我|想静一静|想一个人静静|让我静静|撤回同意|不同意|没同意)'
+    r'(?:一下|了|吧|啊|啦|呀|哈|嘛|哦)*$'
+)
+_PAUSE_DIRECT_BRIDGE = re.compile(
+    r'^(?:一下|先|暂时|所有|一切|继续|主动|对我(?:的)?|跟我(?:的)?|和我(?:的)?|这种|那种|这|那|任何){0,3}$'
+)
+_OTHER_NEG_TARGET = re.compile(
+    r'^(?:再|这么|那么|这样|那样|太|老是?|总是?|一直|乱|瞎|胡|偷偷|先|快|就)*'
+    r'(?:忘(?:记|了)?|哭|泣|走开|离开|走(?!近)|乱跑|跑|动|逃|躲|闹|吵|生气|气|难过|伤心|委屈|自责|焦虑|担心|忧虑|怕|害怕|慌|紧张|害羞|'
+    r'多想|胡思乱想|乱想|想太多|想那么多|想这么|熬夜|睡觉|睡懒觉|说(?:了|话|这话|这些|那些|废话|傻话|胡话)|'
+    r'问|管|理|笑|看书|看手机|看剧|看动漫|看视频|玩手机|刷手机|打游戏|玩游戏|加班|工作|学习|'
+    r'松手|松开|放手|放开|撒手|客气|见外|装|逞强|勉强|忍|憋|急|忙|吃|喝|买|花钱|出去|出门|回家|挂断|关掉|放弃)'
+)
+_CLAUSE_SHIFT = re.compile(r'(?<!为)了|过(?!分|度|多|于)|然后|接着|于是|顺便|过来|过去|转身|起身|回身|回头')
+_POST_NEG_TAIL = re.compile(r'^(?:了|的|吧|啊|呀|啦|哦|哈|嘛|呢|喔|一下|再说|再聊|再看)*$')
+_COMPLETED_MID = re.compile(r'^(?:了|着|住|紧|进|起|一下|一口|一会)')
+_DAILY_ERRAND_NEXT = re.compile(
+    r'(?:我|先)?(?:去|要|得|来)?(?:拿|取|收|接|倒|买|点|换|开|关|查|看|回|找|放|处理)'
+    r'(?:个|一下|杯|点|趟|份)?(?:快递|外卖|电话|水|茶|饭|门|衣服|东西|口味|别的|一个|另一|电脑|手机|事|工作|作业)'
+    r'|换个|换一|吃饱了|够吃了|太贵了|太甜了|太辣了|不合胃口'
+)
+_SOFT_HALT_ONLY = re.compile(
+    r'^(?:我|请|先|暂时)?(?:暂停一下|先暂停|暂停|先停一下|停一下|停一停|不要了?)(?:吧|啊|呀|啦|哦|哈)*$'
+)
+_DAILY_STOP_OBJ = re.compile(
+    r'方案|任务|项目|工作|计划|话题|讨论|实验|测试|脚本|代码|程序|下载|更新|播放|视频|动漫|番|游戏|电影|剧|音乐|歌|直播|会议|活动|比赛|课程|训练|加班|熬夜|作业|论文|报告|文档|文件|bug',
+    re.I,
+)
+_EXPLICIT_NO_HALT = re.compile(
+    r'(?:碰|触碰?|摸|敲|靠近|拥抱?|亲)(?:着|住|到|一下)?我(?:的(?:手|背|头|肩|腰|脸|唇|身体|身上))?(?:了|吧|啊|呀|啦|$)|'
+    r'(?:不要|别|不能|不想|不愿意)再?继续(?:下去|这样|那样)?(?:了|吧|啊|呀|啦)?$|'
+    r'我不愿意(?:继续|这样|那样)?(?:了|吧|啊|呀|啦)?$|'
+    r'(?:反感|讨厌|不喜欢|厌恶|不接受|不要|别|不准|不许|不能|拒绝)再?(?:这样|那样)(?:对我)?(?:了|吧|啊|呀|啦)?$'
+)
+_NON_REFUSE_IDIOM = re.compile(
+    r'要不要|别停|不要停|没有说不|不是不|并不讨厌|不是讨厌|不反感|不拒绝|别误会|别以为|不喜欢吗|'
+    r'(?:别|不要|不准|不许|不能)再?(?:这样|那样)(?:想|说|看|哭|自责|伤心|难过|熬夜|逼自己)|'
+    r'(?:别|不要|不准|不许)再?说(?:这样|那样|这种|那种|这|那)的?话'
+)
+
+
+def is_halt(text):
+    """识别独立叫停分句（无状态，仅用于保留任务材料旁边的独立停词）。"""
+    return bool(_HALT.fullmatch(text or ''))
+
+
+def _merge_action_blocks(text):
+    """动作描写里的逗号不能把括号劈成两半，避免后半句动作词和台词里的「别」误绑。"""
+    def merge(match):
+        block = match[0]
+        pieces = [p for p in _REFUSE_CUT.split(block[1:-1]) if p]
+        if len(pieces) < 2 or any(_HALT.fullmatch(p) for p in pieces):
+            return block
+        return block[0] + ''.join(pieces) + block[-1]
+    return _ACTION_BLOCK.sub(merge, text)
+
+
+def _key_spans(clause, key):
+    if key in _VERB_RES:
+        return [m.span() for m in _VERB_RES[key].finditer(clause)]
+    place, action = ix.setting_parts(key)
+    if place:
+        spans = []
+        if place in ix._SETTINGS:
+            spans.extend(m.span() for m in re.finditer(ix._SETTINGS[place], clause))
+        if action:
+            spans.extend(_key_spans(clause, action))
+        return spans
+    if ix.variant_entry(key):
+        _, tool, move, site = key.split(':')
+        spans = []
+        for part in (ix._TOOLS[tool], ix._MOVES[move], ix._SITES[site]):
+            spans.extend(m.span() for m in re.finditer(part, clause))
+        return spans
+    if key.startswith('x_at_') and key[5:] in ix._SETTINGS:
+        return [m.span() for m in re.finditer(ix._SETTINGS[key[5:]], clause)]
+    if key.startswith('x_tool_') and key[7:] in ix._TOOLS:
+        return [m.span() for m in re.finditer(ix._TOOLS[key[7:]], clause)]
+    spans = []
+    for rules in (ix._ACTIONS, ix._LIMITS):
+        pat = rules.get(key)
+        if pat is not None:
+            spans.extend(m.span() for m in pat.finditer(clause))
+    return spans
+
+
+def _neg_governs_span(clause, m, k_start, k_end):
+    """判断否定词是否真正修饰目标动作，避免跨谓语/已完成动作误绑。"""
+    neg = m.group(0)
+    if m.end() <= k_start:
+        between = clause[m.end():k_start]
+        if neg in ('暂停', '停止'):
+            return bool(_PAUSE_DIRECT_BRIDGE.fullmatch(between))
+        if len(between) > 18:
+            return False
+        if _OTHER_NEG_TARGET.search(between) or _CLAUSE_SHIFT.search(between):
+            return False
+        return True
+    if m.start() >= k_end:
+        if neg == '别':
+            return False
+        mid = clause[k_end:m.start()]
+        tail = clause[m.end():]
+        if len(mid) > 12 or not _POST_NEG_TAIL.fullmatch(tail):
+            return False
+        if _COMPLETED_MID.search(mid):
+            return False
+        return True
+    return True
+
+
+def _refused_keys(clause, keys):
+    if not keys:
+        return []
+    negs = list(_NO.finditer(clause))
+    if not negs:
+        return []
+    matched = []
+    for key in keys:
+        spans = _key_spans(clause, key)
+        if not spans:
+            matched.append(key)
+            continue
+        if any(_neg_governs_span(clause, m, s, e) for m in negs for s, e in spans):
+            matched.append(key)
+    return matched
+
+
+def _unscoped_halt(clause, refuse, parts, idx, adult):
+    if _HALT.fullmatch(clause):
+        if not adult and _SOFT_HALT_ONLY.fullmatch(clause) and any(
+                _DAILY_ERRAND_NEXT.search(p) for j, p in enumerate(parts) if j != idx):
+            return False
+        return True
+    if not refuse:
+        return False
+    if _DAILY_STOP_OBJ.search(clause) and not re.search(r'(?:碰|触碰?|摸|敲|靠近|拥抱?|亲).{0,2}我', clause):
+        return False
+    return bool(_EXPLICIT_NO_HALT.search(clause))
+
+
+def detect_refusal(text, *, adult=False):
+    """无状态提取当轮拒绝键与明确反感键，仅用于主动偏好撤回待结算行动与扣分。"""
+    cleaned = re.sub(r'[^\S\n]+', '', text or '').strip('。.！!，,~～\n')
+    if not cleaned:
+        return [], []
+    joined = _merge_action_blocks(ix.join_phase(cleaned))
+    parts = [c for c in _REFUSE_CUT.split(joined) if c]
+    example = _EXAMPLE.search(cleaned)
+    rejected = []
+    aversion = []
+    for i, raw in enumerate(parts):
+        clause = re.sub(r'^(?:（[^（）]*）|\([^()]*\)|\*[^*]*\*)', '', raw)
+        if not clause:
+            clause = raw.strip('（）()*')
+        if _EXAMPLE.search(clause) or _WRONG_TARGET.search(clause):
+            continue
+        if (clause != raw and clause in ('别这样', '你别这样') and i + 1 < len(parts)
+                and re.fullmatch(r'我(?:会)?忍不住了?', parts[i + 1])):
+            continue
+        if example and not _HALT.fullmatch(clause) and not (
+                _NO.search(clause) and re.search(r'(?:但是|但|不过|其实|现在|。|！|!|；|;|\n)' + re.escape(raw), joined)):
+            continue
+        if _NON_REFUSE_IDIOM.search(clause):
+            continue
+        refuse = _NO.search(clause)
+        if not refuse and not _HALT.fullmatch(clause):
+            continue
+        keys = _boundary_keys(clause, adult, limit=True)
+        if not keys:
+            if _unscoped_halt(clause, refuse, parts, i, adult):
+                rejected.append('*')
+                if (_AVERSION.search(clause) and not _TEMP_AVERSION.search(clause)
+                        and re.search(r'这样|那样|这种|那种', clause)):
+                    aversion.append('*')
+            continue
+        targets = _refused_keys(clause, keys)
+        if not targets:
+            continue
+        dislike = bool(_AVERSION.search(clause) and not _TEMP_AVERSION.search(clause))
+        for key in targets:
+            rejected.append(key)
+            if dislike:
+                aversion.append(key)
+    return list(dict.fromkeys(rejected)), list(dict.fromkeys(aversion))
 
 
 def _json(value):
@@ -138,7 +448,7 @@ def initialize(pref, text='', result=None, *, manual=False, rng=None, kinds=('da
             # 原有四项始终保留自己的初始身份，不会在达到阈值后改成后天条目。
             return False
         preferred = data[kind] if valid else []
-        mentioned = set(pm.actions(text)) if text else set()
+        mentioned = set(actions(text)) if text else set()
         weights = {k: 1 + 7 * (k in preferred) + 3 * (base(k) in mentioned) for k in eligible}
         selected[kind] = _weighted(eligible, weights, rng)
     for kind, keys in selected.items():
@@ -163,7 +473,7 @@ def initialize(pref, text='', result=None, *, manual=False, rng=None, kinds=('da
 
 
 def elements(key):
-    """返回限制检查所需的主动动作。组合回应不等同于她主动做过该动作。"""
+    """返回归因与退回检查所需的主动动作键。组合回应不等同于她主动做过该动作。"""
     result = []
     for part in key.split('>')[0].split('+'):
         place, action = ix.setting_parts(part)
@@ -251,13 +561,6 @@ def clue(pref, kind, key):
 
 def describes_action(text):
     return bool(_observed(text, 'daily') or _observed(text, 'xp'))
-
-
-def describes_intimacy(text):
-    """仅在本轮有亲密上下文时使用，区分实际互动、邀请和普通闲聊。"""
-    return bool(_observed(text, 'xp') or any(
-        key in XP or key.startswith(('new:', 'var:', 'at:')) for key in proposals(text)
-    ))
 
 
 def source(pref, kind, key):
@@ -368,7 +671,7 @@ def _parts(text, *, mark_gaps=False):
 
 
 def _keys(part):
-    keys = set(pm.actions(part))
+    keys = set(actions(part))
     specific = ix.terms(part)
     if specific:
         keys.update(specific)
@@ -411,7 +714,7 @@ def proposals(text, *, adult=True):
     for part in _parts(re.sub(r'要不要|愿不愿意|想不想|可不可以', '愿意', text)):
         if '喜欢' in part or not re.search(r'想|能不能|可以|愿意|吗|好不好|[?？]', part):
             continue
-        keys = pm.invitation_keys(part, adult)
+        keys = invitation_keys(part, adult)
         actor = re.sub(r'^你(?:想|愿意|可以|能不能)(?:让(?=我)|(?=试试|一起))', '', part)
         if _OTHER_ACTOR.search(actor) and 'x_yield' not in keys:
             continue
@@ -426,42 +729,6 @@ def proposals(text, *, adult=True):
 def offered(key, keys):
     """对方的回应不需要她代为提出，组合的主动部分则须逐一命中。"""
     return all(k in keys for k in key.split('>')[0].split('+'))
-
-
-def question_matches(key, keys):
-    """仅用于已确认完整提议的同一问句。组合中的对方回应不属于授权内容。"""
-    own = key.split('>')[0]
-    if own == 'whisper' and set(keys) == {'whisper', 'name'}:
-        return True
-    return set(keys) == {base(k) if k.startswith('new:') else k for k in own.split('+')}
-
-
-def performs(text, guarded, *, permitted=None):
-    """发送前检查正在征求许可的具体方式，包括括号、省略主语的动作和先做后问。"""
-    if not guarded and permitted is None:
-        return False
-    targets = {k for key in guarded for k in key.split('>')[0].split('+')}
-    targets.update(ix.setting_parts(k)[1] for k in tuple(targets) if ix.setting_parts(k)[0])
-    place, action = ix.setting_parts(permitted or '')
-    allowed = {action} if place else set((permitted or '').split('+'))
-    # 询问只表达意愿。已完成动作后附带的「可以吗」不能将前面的动作变成提议。
-    body = re.sub(r'((?:已经|正在|了)[^，,。？！?!\n（）()]{0,24}?)(?:可以吗|行吗|好吗|好不好|可以吧|好么)[？?]?',
-                  r'\1', text)
-    for part in _action_parts(body, 'xp'):
-        hits = set(_observed(part, 'xp').values())
-        # 动作块常省略主语，成长取证仍按原来的严格标准。
-        if not re.search(r'拒绝|没|不|未|谈到|说起|讨论|提到|问你|准备|打算|听说', part):
-            hits.update(ix.terms(part))
-        if any(k in targets or any(parent in targets for parent in ix.parents(k))
-               or (k in _HUGS and 'hug' in targets) for k in hits):
-            return True
-        # 询问或接续一次许可时，不能临时改成另一种具体方式。
-        if permitted is not None:
-            if place and action in hits and place not in ix.settings(part):
-                return True
-            if any(k not in allowed and (k in ix.ENTRIES or k.startswith(('var:', 'new:'))) for k in hits):
-                return True
-    return False
 
 
 def _action_parts(text, kind):
@@ -497,7 +764,7 @@ def _observed(text, kind, settings=None):
         if novel:
             found[base(novel)] = novel
             keys.discard('rhythm')
-        for key in pm.actions(part):
+        for key in actions(part):
             if key not in keys or key not in _POOLS[kind]:
                 continue
             if '你' not in part and key not in _TARGETLESS:
@@ -522,18 +789,8 @@ def _matches(action, targets):
     return action in targets or ('hug' in targets and action in _HUGS)
 
 
-def _permitted(person, event, now):
-    return not any(pm.blocked(person, k, event['scenes'], now) for k in event['limits'])
-
-
-def invalidate_memory(pending, keys):
-    """明确更正后，旧行动不能再替这一项学习，也不接收旧的异步判断。"""
-    if not keys:
-        return
-    for event in pending.get('actions', ()):
-        if any(_matches(k, keys) for k in event['limits']):
-            event['memory'] = False
-            event['review_disabled'] = True
+def _event_targets(event):
+    return event.get('targets') or event.get('limits') or (event.get('action', ''),)
 
 
 def _record(pref, kind, key):
@@ -580,10 +837,9 @@ def _release(pref, pending, text):
         pending['actions'] = [e for e in pending['actions'] if not (e['kind'] == 'daily' and e['closed'])]
 
 
-def act(pref, person, pending, text, *, scene, scenes, now, active=True, memory=False,
-        guided=(), requested=()):
+def act(pref, pending, text, *, scene, scenes, now, active=True, guided=(), requested=()):
     """创建新行动，持续描述不重复。明确要求和点名引导逐项归因。"""
-    if scene not in _SCENES or not (active or memory):
+    if scene not in _SCENES or not active:
         return []
     kind = 'xp' if scene == 'adult' else 'daily'
     _release(pref, pending, text)
@@ -598,20 +854,18 @@ def act(pref, person, pending, text, *, scene, scenes, now, active=True, memory=
                          and e['action'] == key and e.get('feature') == detail), None)
         if previous and (previous['kind'] == kind or re.search('仍然|依然|继续|还是|一直|还在|没松开', text)):
             continue
-        if not active and (key in ix.ENTRIES or key.startswith('var:')):
-            continue
-        limits = list(elements(detail))
-        if key == 'whisper' and 'name' in pm.actions(text):
-            limits.append('name')
+        targets = list(elements(detail))
+        if key == 'whisper' and 'name' in actions(text):
+            targets.append('name')
         places = settings.get(key, [])
         for place in places:
-            limits.extend(k for k in elements(f'at:{place}:{key}') if k not in limits)
+            targets.extend(k for k in elements(f'at:{place}:{key}') if k not in targets)
         e = {
             'id': secrets.token_hex(8), 'action': key, 'feature': detail, 'kind': kind,
             'scene': scene, 'scenes': list(scenes or [scene]), 'at': now, 'level': 0,
-            'guided': any(_matches(k, prompts) for k in limits),
-            'active': bool(active), 'memory': bool(memory), 'closed': False, 'limits': limits,
-            'need_review': bool(active and kind == 'xp' and (
+            'guided': any(_matches(k, prompts) for k in targets),
+            'active': True, 'closed': False, 'targets': targets,
+            'need_review': bool(kind == 'xp' and (
                 (detail.startswith(('new:', 'var:')) and detail not in pref.get('items', {}).get('xp', {}))
                 or any(f'at:{p}:{key}' not in pref.get('items', {}).get('xp', {}) for p in places)
                 or (len(observed) >= 2 and _LINK.search(text))
@@ -619,10 +873,6 @@ def act(pref, person, pending, text, *, scene, scenes, now, active=True, memory=
         }
         if places:
             e['settings'] = places
-        if not _permitted(person, e, now):
-            continue
-        if not active and key == 'other':
-            continue
         if previous:
             # 目的已改变，且不是上一个动作的延续。旧动作不能再接收这次反馈。
             if previous['kind'] == 'daily':
@@ -632,7 +882,7 @@ def act(pref, person, pending, text, *, scene, scenes, now, active=True, memory=
                 previous['closed'] = True
         pending.setdefault('actions', []).append(e)
         result.append(e)
-    if active and kind == 'xp' and len(result) > 1 and _LINK.search(text):
+    if kind == 'xp' and len(result) > 1 and _LINK.search(text):
         # 已学会的组合可在本地保底。必须同句明确相连、顺序一致，不能把相邻的独立动作拼起来。
         features = [e['feature'] for e in result]
         key = '+'.join(features)
@@ -691,7 +941,7 @@ def wish_actions(wish, events, delivered):
             continue
         if event['kind'] != wish['kind'] or event['feature'] != own[len(matched)]:
             continue
-        if wish['key'] == 'whisper>name' and 'name' not in event['limits']:
+        if wish['key'] == 'whisper>name' and 'name' not in _event_targets(event):
             continue
         matched.append(event['id'])
         if len(matched) == len(own):
@@ -728,13 +978,10 @@ def reciprocates(text):
     return any(_returns(part) for part in _parts(text))
 
 
-def _reward(pref, person, e, level):
+def _reward(pref, e, level):
     if level <= e['level']:
         return False
-    diff = level - e['level']
     e['level'] = level
-    if e['memory'] and e['action'] in pm.LABELS:
-        pm.learn(person, e['action'], e['scene'], diff)
     if e['kind'] == 'daily':
         _settle(pref, 'daily', e['action'], [e])
     return True
@@ -755,7 +1002,7 @@ def _withdraw(pref, pending, rejected, aversion, active, xp_active, in_xp):
     removed = []
     keep = []
     for e in pending.get('actions', ()):
-        if '*' in refused or any(_matches(k, refused) for k in e['limits']):
+        if '*' in refused or any(_matches(k, refused) for k in _event_targets(e)):
             removed.append(e)
         else:
             keep.append(e)
@@ -763,6 +1010,13 @@ def _withdraw(pref, pending, rejected, aversion, active, xp_active, in_xp):
         pending['actions'] = keep
     if active or xp_active:
         for key in aversion:
+            if key == '*':
+                in_kind = [e for e in removed if in_xp is None or (e['kind'] == 'xp') == in_xp]
+                if len(in_kind) == 1:
+                    ev = in_kind[0]
+                    if ev['active'] and (xp_active if ev['kind'] == 'xp' else active):
+                        _penalty(pref, ev['kind'], ev['feature'])
+                continue
             # 不把特定方式的反感扩到整个动作，也不从本轮推到另一类兴趣。
             event = next((e for e in reversed(removed) if e['action'] == key and
                           (in_xp is None or (e['kind'] == 'xp') == in_xp)), None)
@@ -771,13 +1025,14 @@ def _withdraw(pref, pending, rejected, aversion, active, xp_active, in_xp):
                     _penalty(pref, event['kind'], event['feature'])
             elif active and not in_xp and key not in pending.get('last_aversion', ()):
                 _penalty(pref, 'daily', key)
-        if aversion:
-            pending['last_aversion'] = list(aversion)
+        named_aversion = [k for k in aversion if k != '*']
+        if named_aversion:
+            pending['last_aversion'] = named_aversion
 
 
 def _known_response(event, reply, known):
     key = event['feature'] + '>' + reply
-    if key == 'whisper>name' and 'name' not in event['limits']:
+    if key == 'whisper>name' and 'name' not in _event_targets(event):
         return False
     return key in XP or key in known
 
@@ -788,7 +1043,7 @@ def _related(events, keys, replies, pref):
     for e in events:
         targets = specific if e['kind'] == 'xp' else keys
         if (e['action'] in targets or ('hug' in targets and e['action'] in _HUGS)
-                or ('name' in targets and 'name' in e['limits'])):
+                or ('name' in targets and 'name' in _event_targets(e))):
             rows.append(e)
         elif e['kind'] == 'xp' and any(_known_response(e, r, pref.get('items', {}).get('xp', {}))
                                        for r in replies):
@@ -807,7 +1062,7 @@ def _by_position(part, candidates, *, numbered_only=False):
         # 「第一次拥抱」给动作排序，「第一次觉得拥抱很舒服」说的是感受。
         if m[0].endswith('次'):
             tail = part[m.end():].lstrip()
-            if tail and not tail.startswith(('的', '这', '那')) and not pm.starts_with_action(tail):
+            if tail and not tail.startswith(('的', '这', '那')) and not starts_with_action(tail):
                 continue
         matches.append(m)
     if not matches:
@@ -842,19 +1097,21 @@ def _feedback_parts(text):
         yield part, _keys(part), _returns(part), _approves_action(part)
 
 
-def feedback(pref, person, pending, text, *, now, active=True, memory=False,
-             rejected=(), aversion=(), xp_active=None, in_xp=None, task=False, same_scene=False,
-             task_mentioned=False):
+def feedback(pref, pending, text, *, now, active=True, rejected=None, aversion=None,
+             xp_active=None, in_xp=None, task=False, same_scene=False, task_mentioned=False):
     """只强化同一次行动。拒绝先于取证，明确更正会使此前不确定反馈失效。"""
     ambiguous = pending.pop('ambiguous', [])
     strength = pending.pop('ambiguous_level', 0)
     pending.pop('discover', None)
-    if not rejected and re.search(r'现在不方便|不舒服|别这样|^先?停(?:下|一下|一停)?[！!。]?$|别继续|撤回同意', text):
-        rejected = ['*']
+    if rejected is None and aversion is None:
+        rejected, aversion = detect_refusal(text, adult=bool(in_xp))
+    else:
+        rejected = list(rejected or ())
+        aversion = list(aversion or ())
     if xp_active is None:
         xp_active = active
     _withdraw(pref, pending, rejected, aversion, active, xp_active, in_xp)
-    if '*' in rejected or not (active or xp_active or memory):
+    if '*' in rejected or not (active or xp_active):
         return []
     _release(pref, pending, text)
     if task or task_mentioned:
@@ -878,7 +1135,6 @@ def feedback(pref, person, pending, text, *, now, active=True, memory=False,
         return []
     for e in eligible:
         e['active'] &= bool(xp_active if e['kind'] == 'xp' else active)
-        e['memory'] &= bool(memory)
     changed = {}
     previous = []
     previous_reply = False
@@ -946,7 +1202,7 @@ def feedback(pref, person, pending, text, *, now, active=True, memory=False,
             if not task:
                 # 「代码修好了，我回握你的手」已接回互动。只解除被回应动作的限制。
                 e.pop('needs_reference', None)
-            if _reward(pref, person, e, level):
+            if _reward(pref, e, level):
                 changed[e['id']] = e
         previous = targets
     return list(changed.values())
@@ -959,8 +1215,7 @@ def remember_fragment(pending, fragments, fragment, limit=48):
     fragments.append(fragment)
     if len(fragments) <= limit:
         return
-    events = {e['id']: e for e in pending.get('actions', ())
-              if e['kind'] == 'xp' and not e.get('review_disabled')}
+    events = {e['id']: e for e in pending.get('actions', ()) if e['kind'] == 'xp'}
     origins = {}
     ranked = []
     for i, fragment in enumerate(fragments):
@@ -995,7 +1250,7 @@ def remember_fragment(pending, fragments, fragment, limit=48):
 def _sources(pending, fragments, final):
     """从当前事件的有效 ID 反查片段，只允许对应的私人对话进入复核。"""
     available = {e['id']: e for e in pending.get('actions', ())
-                 if not e.get('review_disabled') and ((e['kind'] == 'xp' and e['active']) if final
+                 if ((e['kind'] == 'xp' and e['active']) if final
                  else e['id'] in pending.get('ambiguous', ()))}
     source = []
     described = set()
@@ -1090,7 +1345,7 @@ def _proposal(event, members, key, priority):
     proposals.append({'ids': ids, 'key': key, 'priority': priority})
 
 
-def _review_target(pref, person, pending, events, source, data):
+def _review_target(pref, pending, events, source, data):
     feedbacks = data.get('feedback')
     if not isinstance(feedbacks, list) or len(feedbacks) != 1:
         return []
@@ -1104,10 +1359,10 @@ def _review_target(pref, person, pending, events, source, data):
     e = events[result['id']]
     pending.pop('ambiguous', None)
     pending.pop('ambiguous_level', None)
-    return [e] if _reward(pref, person, e, level) else []
+    return [e] if _reward(pref, e, level) else []
 
 
-def review(pref, person, pending, fragments, result, *, now, final=False):
+def review(pref, pending, fragments, result, *, now, final=False):
     """当场只接收反馈消歧。仅收尾能提名新偏好，成长分在 close 中统一结算。"""
     data = _json(result)
     if not data:
@@ -1116,7 +1371,7 @@ def review(pref, person, pending, fragments, result, *, now, final=False):
     if not events:
         return []
     if not final:
-        return _review_target(pref, person, pending, events, source, data)
+        return _review_target(pref, pending, events, source, data)
     changed = []
     proposals = data.get('discoveries')
     if not isinstance(proposals, list):
@@ -1162,7 +1417,7 @@ def review(pref, person, pending, fragments, result, *, now, final=False):
         if extra and not any(_LINK.search(f['text']) and all(k in f['ids'] for k in ids) for f in source):
             continue
         if reply:
-            if len(members) == 1 and members[0]['feature'] + '>' + reply == 'whisper>name' and 'name' not in members[0]['limits']:
+            if len(members) == 1 and members[0]['feature'] + '>' + reply == 'whisper>name' and 'name' not in _event_targets(members[0]):
                 continue
             if not any(reply in e.get('replies', ()) for e in members):
                 continue
@@ -1175,7 +1430,7 @@ def review(pref, person, pending, fragments, result, *, now, final=False):
                 # 明确表示喜欢这次搭配才补至 2。模型不能指定反馈强度。
                 level = 2 if any(_approves_action(p) and re.search('这样|这种|互相|一来一回|配合|搭配', p)
                                  for p in _parts(response['text'])) else 1
-                if _reward(pref, person, members[0], level):
+                if _reward(pref, members[0], level):
                     changed.append(members[0])
         key = '+'.join(e['feature'] for e in members)
         if reply:
@@ -1212,7 +1467,7 @@ def _settle_xp(pref, events):
             _settle(pref, 'xp', key, [e])
 
 
-def close(pref, person, pending, *, now, kind=None):
+def close(pref, pending, *, now, kind=None):
     """调用者在规定的结束信号且当场复核完成后调用。取消时直接丢弃对应事件。"""
     rows = pending.get('actions', ())
     if kind in (None, 'daily'):

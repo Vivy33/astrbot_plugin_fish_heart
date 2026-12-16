@@ -85,6 +85,84 @@ def _is_none_sentinel(raw: Any) -> bool:
     return str(raw).strip().upper() == NONE_PERSONA_SENTINEL
 
 
+def _get_conversation_manager(context: Any) -> Any:
+    """兼容读取 AstrBot 对话管理器：4.30+ 优先 `context.conversations`，旧版回退 `conversation_manager`。"""
+    if context is None:
+        return None
+    for attr in ("conversations", "conversation_manager"):
+        cm = getattr(context, attr, None)
+        if cm is not None and (
+            callable(getattr(cm, "get_curr_conversation_id", None))
+            or callable(getattr(cm, "get_conversation", None))
+            or callable(getattr(cm, "create_event_writer", None))
+        ):
+            return cm
+    return getattr(context, "conversation_manager", None) or getattr(
+        context, "conversations", None
+    )
+
+
+def _resolver_accepts_conv_pid(resolver: Any) -> bool:
+    """判断 `resolve_selected_persona` 是否接受 `conversation_persona_id`（4.24–4.29 为 True，4.30+ 为 False）。"""
+    if not callable(resolver):
+        return False
+    try:
+        params = inspect.signature(resolver).parameters
+        return "conversation_persona_id" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        return True
+
+
+async def _call_resolve_selected_persona(
+    resolver: Any,
+    *,
+    umo: str,
+    conversation_persona_id: Any = None,
+    platform_name: str = "",
+) -> Any:
+    """双版本调用 `persona_manager.resolve_selected_persona`。
+
+    - AstrBot 4.24–4.29：签名接受 `conversation_persona_id` 时透传；
+    - AstrBot 4.30+：已移除 `conversation_persona_id`，仅传 `umo` 与 `platform_name`。
+    """
+    if _resolver_accepts_conv_pid(resolver):
+        try:
+            return await _maybe_await(
+                resolver(
+                    umo=umo,
+                    conversation_persona_id=conversation_persona_id,
+                    platform_name=platform_name,
+                )
+            )
+        except TypeError as exc:
+            err_s = str(exc)
+            if (
+                "conversation_persona_id" not in err_s
+                and "unexpected keyword" not in err_s
+            ):
+                raise
+    return await _maybe_await(resolver(umo=umo, platform_name=platform_name))
+
+
+async def _lookup_persona_by_id(pm: Any, persona_id: str) -> Any:
+    """按 ID 查人格，兼容 4.30+ `get_persona_v3_by_id` 与旧版 `get_persona_v3` / `get_persona`。"""
+    if pm is None or not persona_id:
+        return None
+    for attr in ("get_persona_v3_by_id", "get_persona_v3", "get_persona"):
+        getter = getattr(pm, attr, None)
+        if not callable(getter):
+            continue
+        try:
+            got = await _maybe_await(getter(persona_id))
+        except Exception:
+            continue
+        if got is not None:
+            return got
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # 一、常量与安全 ID 映射
 # --------------------------------------------------------------------------- #
@@ -314,12 +392,13 @@ async def resolve_session_persona_id(context: Any, umo: str) -> tuple[str, str]:
     """按与 `main.py` `_persona_system_prompt` 一致的优先级解析该会话此刻生效的人格。
 
     优先级：
-    1. 读取 `conversation_manager` 当前会话绑定的 `conv_persona_id`（异常不阻断后续）；
-    2. 优先调用 `pm.resolve_selected_persona(umo=..., conversation_persona_id=..., platform_name=...)`；
-       若显式返回 `[%NONE]` 则直接返回 `(DEFAULT_PERSONA_KEY, "默认人格")`，不回退全局；
-    3. 兼容老版无 `resolve_selected_persona` 或失败时：若 `conv_persona_id` 有效则按其解析
-       （若 `conv_persona_id == "[%NONE]"` 同样视为显式默认）；
-    4. 兜底走 `resolve_default_persona_id(context, fallback_umo=umo)`。
+    1. 优先调用 `pm.resolve_selected_persona(...)`（自动适配 4.30+ 签名 `(*, umo, platform_name)`
+       与 4.24–4.29 签名；4.30+ 热路径惰性跳过冗余 `get_conversation` 全量历史查库）；
+       若显式返回 `[%NONE]` / `[%None]` 则直接返回 `(DEFAULT_PERSONA_KEY, "默认人格")`，不回退全局；
+    2. 兼容老版无 `resolve_selected_persona` 或失败时：惰性读取 `conversations` / `conversation_manager`
+       当前会话绑定的 `conv_persona_id`，若有效则按其解析（支持 `get_persona_v3_by_id` / `get_persona_v3`
+       / `get_persona`；若为 `[%NONE]` / `[%None]` 同样视为显式默认）；
+    3. 兜底走 `resolve_default_persona_id(context, fallback_umo=umo)`。
     """
     umo_str = str(umo or "")
     try:
@@ -327,40 +406,51 @@ async def resolve_session_persona_id(context: Any, umo: str) -> tuple[str, str]:
         if pm is None:
             return (DEFAULT_PERSONA_KEY, DEFAULT_PERSONA_NAME)
 
-        # 读取会话绑定 persona_id，读取失败不应阻断会话级覆盖解析
+        conv_loaded = False
         conv_persona_id: Any = None
-        try:
-            cm = getattr(context, "conversation_manager", None)
-            if cm is not None and umo_str:
-                get_cid = getattr(cm, "get_curr_conversation_id", None)
-                cid = await _maybe_await(get_cid(umo_str)) if callable(get_cid) else None
-                if cid:
-                    get_conv = getattr(cm, "get_conversation", None)
-                    conv = (
-                        await _maybe_await(get_conv(umo_str, cid))
-                        if callable(get_conv)
-                        else None
-                    )
-                    if isinstance(conv, Mapping):
-                        conv_persona_id = conv.get("persona_id")
-                    elif conv is not None:
-                        conv_persona_id = getattr(conv, "persona_id", None)
-        except Exception:
-            conv_persona_id = None
+
+        async def _load_conv_persona_id() -> Any:
+            nonlocal conv_loaded, conv_persona_id
+            if conv_loaded:
+                return conv_persona_id
+            conv_loaded = True
+            try:
+                cm = _get_conversation_manager(context)
+                if cm is not None and umo_str:
+                    get_cid = getattr(cm, "get_curr_conversation_id", None)
+                    cid = await _maybe_await(get_cid(umo_str)) if callable(get_cid) else None
+                    if cid:
+                        get_conv = getattr(cm, "get_conversation", None)
+                        conv = (
+                            await _maybe_await(get_conv(umo_str, cid))
+                            if callable(get_conv)
+                            else None
+                        )
+                        if isinstance(conv, Mapping):
+                            conv_persona_id = conv.get("persona_id")
+                        elif conv is not None:
+                            conv_persona_id = getattr(conv, "persona_id", None)
+            except Exception:
+                conv_persona_id = None
+            return conv_persona_id
 
         platform_name = umo_str.split(":", 1)[0] if ":" in umo_str else ""
         explicit_none = False
 
-        # 1) 优先走 AstrBot 新版会话级解析
+        # 1) 优先走 AstrBot 新版会话级解析（4.30+ 跳过冗余查库，4.24–4.29 惰性读 conv_persona_id）
         resolver = getattr(pm, "resolve_selected_persona", None)
         if callable(resolver):
             try:
-                res = await _maybe_await(
-                    resolver(
-                        umo=umo_str,
-                        conversation_persona_id=conv_persona_id,
-                        platform_name=platform_name,
-                    )
+                c_pid = (
+                    await _load_conv_persona_id()
+                    if _resolver_accepts_conv_pid(resolver)
+                    else None
+                )
+                res = await _call_resolve_selected_persona(
+                    resolver,
+                    umo=umo_str,
+                    conversation_persona_id=c_pid,
+                    platform_name=platform_name,
                 )
                 raw_id: Any = None
                 persona_obj: Any = None
@@ -391,21 +481,17 @@ async def resolve_session_persona_id(context: Any, umo: str) -> tuple[str, str]:
             return (DEFAULT_PERSONA_KEY, DEFAULT_PERSONA_NAME)
 
         # 2) 老版兼容：按会话绑定 conv_persona_id 解析
-        if _is_none_sentinel(conv_persona_id):
+        c_pid = await _load_conv_persona_id()
+        if _is_none_sentinel(c_pid):
             return (DEFAULT_PERSONA_KEY, DEFAULT_PERSONA_NAME)
 
-        conv_pid = normalize_persona_id(conv_persona_id)
+        conv_pid = normalize_persona_id(c_pid)
         if conv_pid:
             pname = conv_pid
-            getter = getattr(pm, "get_persona_v3", None) or getattr(pm, "get_persona", None)
-            if callable(getter):
-                try:
-                    got = await _maybe_await(getter(conv_pid))
-                    got_name = extract_persona_name(got)
-                    if got_name:
-                        pname = got_name
-                except Exception:
-                    pass
+            got = await _lookup_persona_by_id(pm, conv_pid)
+            got_name = extract_persona_name(got)
+            if got_name:
+                pname = got_name
             return (conv_pid, pname)
 
         # 3) 兜底：默认人格
@@ -438,13 +524,12 @@ def wake_from_dormant(state: dict[str, Any], now_ts: float | None = None) -> boo
 
     state.pop(_DORMANT_STATE_KEY, None)
     state["last_tick"] = now
-    # 休眠期间开关可能已改过。保留成长、边界、已行动的日常奖励，不追发旧心愿。
-    for person in state.get("preferences", {}).get("people", {}).values():
-        if not person.get("wish", {}).get("paid"):
-            person.pop("wish", None)
-        for key in ("pref_question", "pref_once", "asked_until", "xp_inquiries"):
-            person.pop(key, None)
-        person["revision"] = person.get("revision", 0) + 1
+    # 休眠期间开关可能已改过。保留成长与已行动的日常奖励，不追发旧心愿。
+    for session in state.get("preferences", {}).get("sessions", {}).values():
+        if not session.get("wish", {}).get("paid"):
+            session.pop("wish", None)
+        session.pop("asked_until", None)
+        session["revision"] = session.get("revision", 0) + 1
 
     if state.get("awaiting_reply"):
         try:
@@ -496,7 +581,7 @@ def _atomic_write_json(path: str, data: dict[str, Any]) -> None:
 
 
 def state_backup_for_read(path: str) -> str:
-    """主档原子替换移走 .tmp 后，同批 .bak.pending 才是已提交的备份。"""
+    """兼容旧版 0.5.9 遗留的 .bak.pending：主档原子替换移走 .tmp 后优先读取它。"""
     backup = path + ".bak"
     pending = backup + ".pending"
     if os.path.isfile(pending) and not os.path.exists(path + ".tmp"):
@@ -504,46 +589,39 @@ def state_backup_for_read(path: str) -> str:
     return backup
 
 
-def save_with_preferences(path: str, state: dict) -> None:
-    """保留上一份心境快照，删除、边界和互动进度与主档同一次提交。"""
-    tmp = path + ".tmp"
-    backup = path + ".bak"
-    pending = backup + ".pending"
-    # 上一次可能在两个 replace 之间中断。先处理其结果，再复用临时路径。
-    if os.path.exists(pending):
-        if os.path.exists(tmp):
-            os.remove(pending)
-        else:
-            os.replace(pending, backup)
+def cleanup_legacy_pending_backup(path: str) -> bool:
+    """清理旧版 0.5.9 遗留的 .bak.pending 暂存文件。"""
+    pending = path + ".bak.pending"
+    if not os.path.exists(pending):
+        return False
     try:
-        previous = _read_json_dict(path)
-    except (FileNotFoundError, ValueError, UnicodeError):
-        previous = dict(state)
-    if "preferences" in state:
-        previous["preferences"] = state["preferences"]
-    else:
-        # 首次建立偏好时若发生中断，重启后仍可能只有旧版心境。
-        previous.pop("preferences", None)
+        os.remove(pending)
+        return True
+    except OSError:
+        return False
+
+
+def _file_has_legacy_residue(
+    path: str, has_legacy_fn: Callable[[Any], bool] | None
+) -> bool:
+    if has_legacy_fn is None or not os.path.isfile(path):
+        return False
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-        _atomic_write_json(pending, previous)
-        os.replace(tmp, path)
+        return bool(has_legacy_fn(_read_json_dict(path)))
     except Exception:
-        # 顺序很重要。若暂存备份无法清除，必须同时保留 .tmp 表明尚未提交。
-        try:
-            if os.path.exists(pending):
-                os.remove(pending)
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        raise
+        return False
+
+
+def persist_cleaned_state_files(path: str, cleaned_state: dict[str, Any]) -> bool:
+    """主动清理旧版个人喜好/限制残留后，同步刷新主档与 .bak 并删除 .bak.pending。"""
     try:
-        os.replace(pending, backup)
-    except OSError as exc:
-        # 主档已经生效。读取时优先使用同批备用副本，不能告知用户本次变更失败。
-        logger.warning("[鱼的心] 主档已保存，使用待归位备份，下次保存时重试: %s", _fmt_exc(exc))
+        _atomic_write_json(path, cleaned_state)
+        _atomic_copy_file(path, path + ".bak")
+        cleanup_legacy_pending_backup(path)
+        return True
+    except Exception as exc:
+        logger.warning("[鱼的心] 主动清理旧版偏好存档失败: %s", _fmt_exc(exc))
+        return False
 
 
 def _atomic_copy_file(src_path: str, dst_path: str) -> bool:
@@ -577,12 +655,14 @@ class PersonaStore:
         new_state_fn: Callable[[], dict[str, Any]],
         normalize_fn: Callable[[dict[str, Any]], dict[str, Any]],
         corrupt_keep: int = STATE_CORRUPT_KEEP,
+        has_legacy_residue_fn: Callable[[Any], bool] | None = None,
     ) -> None:
         self.data_dir = str(data_dir)
         self.personas_dir = os.path.join(self.data_dir, "personas")
         self.index_path = os.path.join(self.personas_dir, "index.json")
         self._new_state_fn = new_state_fn
         self._normalize_fn = normalize_fn
+        self._has_legacy_residue_fn = has_legacy_residue_fn
         self._corrupt_keep = max(1, int(corrupt_keep or STATE_CORRUPT_KEEP))
 
         self._states: dict[str, dict[str, Any]] = {}
@@ -951,10 +1031,25 @@ class PersonaStore:
 
         try:
             raw = _read_json_dict(path)
+            raw_dirty = bool(
+                self._has_legacy_residue_fn is not None
+                and self._has_legacy_residue_fn(raw)
+            )
             loaded = self._normalize_fn(raw)
             if not isinstance(loaded, dict):
                 raise ValueError("normalize_fn 返回非 dict")
-            if not os.path.exists(bak_path):
+            pending_bak = path + ".bak.pending"
+            needs_clean = bool(
+                raw_dirty
+                or (
+                    self._has_legacy_residue_fn is not None
+                    and _file_has_legacy_residue(path + ".bak", self._has_legacy_residue_fn)
+                )
+                or os.path.exists(pending_bak)
+            )
+            if needs_clean:
+                persist_cleaned_state_files(path, loaded)
+            elif not os.path.exists(bak_path):
                 _atomic_copy_file(path, bak_path)
             self._sync_dormant_from_index(pid, loaded)
             self._states[pid] = loaded
@@ -964,9 +1059,15 @@ class PersonaStore:
             if os.path.exists(bak_path):
                 try:
                     bak_raw = _read_json_dict(bak_path)
+                    bak_dirty = bool(
+                        self._has_legacy_residue_fn is not None
+                        and self._has_legacy_residue_fn(bak_raw)
+                    )
                     restored = self._normalize_fn(bak_raw)
                     if not isinstance(restored, dict):
                         raise ValueError("normalize_fn 返回非 dict")
+                    if bak_dirty or os.path.exists(path + ".bak.pending"):
+                        persist_cleaned_state_files(path, restored)
                     logger.warning(
                         "[鱼的心] 人格 %s 状态解析失败（已留档 %s），已从备份恢复: %s",
                         pid,
@@ -1067,22 +1168,20 @@ class PersonaStore:
         path = self.state_path_for(pid)
         bak_path = self.bak_path_for(pid)
         tmp_path = path + ".tmp"
-        paired = "preferences" in state or os.path.exists(bak_path + ".pending")
         try:
             os.makedirs(self.personas_dir, exist_ok=True)
-            if paired:
-                save_with_preferences(path, state)
-            else:
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    json.dump(state, f, ensure_ascii=False, indent=2)
-                if pid not in self._skip_next_bak and os.path.exists(path):
-                    _atomic_copy_file(path, bak_path)
-                os.replace(tmp_path, path)
-            self._skip_next_bak.discard(pid)
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+            if pid in self._skip_next_bak:
+                self._skip_next_bak.discard(pid)
+            elif os.path.exists(path):
+                _atomic_copy_file(path, bak_path)
+            os.replace(tmp_path, path)
+            cleanup_legacy_pending_backup(path)
         except Exception as e:
             logger.warning("[鱼的心] 保存人格 %s 状态失败: %s", pid, _fmt_exc(e))
             try:
-                if not paired and os.path.exists(tmp_path):
+                if os.path.exists(tmp_path):
                     os.remove(tmp_path)
             except OSError:
                 pass
@@ -1100,6 +1199,57 @@ class PersonaStore:
         )
         self._save_index()
         return True
+
+    def cleanup_legacy_saved_files(self) -> int:
+        """启动时扫描已存在的人格档案，主动清理 0.5.9 遗留个人喜好/限制与 .bak.pending；干净档案不动。"""
+        if self._has_legacy_residue_fn is None or not os.path.isdir(self.personas_dir):
+            return 0
+        cleaned_count = 0
+        try:
+            names = sorted(os.listdir(self.personas_dir))
+        except OSError:
+            return 0
+        for fname in names:
+            if not fname.endswith(".json") or fname == "index.json":
+                continue
+            path = os.path.join(self.personas_dir, fname)
+            if not os.path.isfile(path):
+                continue
+            pending_bak = path + ".bak.pending"
+            from_corrupt_bak = False
+            try:
+                raw = _read_json_dict(path)
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+                bak_read = state_backup_for_read(path)
+                if not os.path.isfile(bak_read):
+                    continue
+                try:
+                    raw = _read_json_dict(bak_read)
+                except Exception:
+                    continue
+                from_corrupt_bak = True
+            except Exception:
+                continue
+            needs_clean = bool(
+                self._has_legacy_residue_fn(raw)
+                or _file_has_legacy_residue(path + ".bak", self._has_legacy_residue_fn)
+                or os.path.exists(pending_bak)
+            )
+            if not needs_clean:
+                continue
+            try:
+                if from_corrupt_bak:
+                    self._quarantine_corrupt_file(path, fname)
+                loaded = self._normalize_fn(raw)
+                if isinstance(loaded, dict) and persist_cleaned_state_files(path, loaded):
+                    cleaned_count += 1
+                    for pid in list(self._states.keys()):
+                        if self.state_path_for(pid) == path:
+                            self._sync_dormant_from_index(pid, loaded)
+                            self._states[pid] = loaded
+            except Exception as exc:
+                logger.warning("[鱼的心] 清理人格档案 %s 旧偏好残留失败: %s", fname, _fmt_exc(exc))
+        return cleaned_count
 
     def save_all(self) -> int:
         """落盘所有已加载在内存中的人格状态，返回成功写入的个数。"""

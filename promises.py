@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Callable
+from typing import Any
 
 # 分句符（保留句末问号/感叹号附在每句末尾，防"周末看电影吗？今天真热"漏过问句拦截）
 _CLAUSE_SPLIT_RE = re.compile(r"([。！？!?\n；;]+)")
@@ -159,8 +159,11 @@ def _split_clauses(raw: str) -> list[str]:
     return clauses
 
 
-def _promise_clauses(raw: str, exclude: Callable[[str], bool] | None):
-    """问句、反话和转述按整句判断，再隔开与普通承诺并列的个人偏好。"""
+def extract_promise(text: str) -> str:
+    """从鱼主私聊一句话里尝试提取明确的小约定短句；无明确承诺返回空串。"""
+    raw = str(text or "").strip()
+    if not raw or len(raw) < 5:
+        return ""
     for clause in _split_clauses(raw):
         if len(clause) < 5 or len(clause) > 60:
             continue
@@ -170,23 +173,7 @@ def _promise_clauses(raw: str, exclude: Callable[[str], bool] | None):
             continue
         if _REPORT_RE.search(clause):
             continue
-        if exclude is None or not exclude(clause):
-            yield clause
-            continue
-        # 被剔除的分句两侧不能拼成一个新承诺。也不能先剥掉「我答应你」再判断限制。
-        parts = re.split(r"[，,]", clause)
-        if len(parts) > 1:
-            for part in parts:
-                if not exclude(part):
-                    yield part.strip()
 
-
-def extract_promise(text: str, *, exclude: Callable[[str], bool] | None = None) -> str:
-    """从鱼主私聊一句话里尝试提取明确的小约定短句；无明确承诺返回空串。"""
-    raw = str(text or "").strip()
-    if not raw or len(raw) < 5:
-        return ""
-    for clause in _promise_clauses(raw, exclude):
         body = ""
         m = _PROMISE_EXPLICIT_RE.search(clause)
         if m:
@@ -209,8 +196,6 @@ def extract_promise(text: str, *, exclude: Callable[[str], bool] | None = None) 
             continue
         # 必须至少有 1 个核心实词，挡住"我一定会的""给你好好弄"这类空洞话
         if not extract_keywords(body):
-            continue
-        if exclude is not None and exclude(body):
             continue
         return body
     return ""

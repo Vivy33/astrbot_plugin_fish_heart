@@ -127,7 +127,6 @@ def default_meta() -> dict[str, Any]:
         "sleep_catch_dm_last_text": "",
         "sleep_catch_dm_text": "",
         "sleep_catch_dm_owner": "",
-        "sleep_catch_dm_private": False,
         "sleep_catch_dm_style": "",
         "cooldowns": {},
     }
@@ -160,7 +159,6 @@ def normalize_meta(raw: Any) -> dict[str, Any]:
     base["sleep_catch_dm_text"] = str(raw.get("sleep_catch_dm_text") or "").strip()[:80]
     for field in ("last_goodnight_owner", "sleep_catch_dm_owner"):
         base[field] = str(raw.get(field) or "").strip()
-    base["sleep_catch_dm_private"] = bool(raw.get("sleep_catch_dm_private"))
     for sk in ("last_goodnight_style", "sleep_catch_dm_style"):
         sv = str(raw.get(sk) or "").strip()
         base[sk] = sv if sv in ("goodnight", "sleep") else ""

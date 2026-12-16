@@ -1058,7 +1058,11 @@ def _is_tts_plugin(name: str, root: str, inst: Any) -> bool:
 
 
 async def _session_tts_allowed(umo: str) -> bool:
-    """检查 AstrBot 会话级 `/tts` 开关；缺失或异常时静默放行，不阻断降级。"""
+    """检查 AstrBot 4.24–4.29 会话级 `/tts` 开关；缺失或异常时静默放行，不阻断降级。
+
+    注：AstrBot 4.30+ 已移除 `SessionServiceManager`，会话级 `/tts` 开关并入
+    `context.get_config(umo=umo)["provider_tts_settings"]["enable"]`，由上层先行校验。
+    """
     if not umo:
         return True
     try:
@@ -1115,7 +1119,9 @@ def _normalize_tts_protocol_result(res: Any, text: str) -> tuple[list[Any], bool
 async def _try_builtin_astrbot_tts(
     context: Any, umo: str, text: str
 ) -> tuple[list[Any], bool] | None:
-    getter = getattr(context, "get_using_tts_provider", None)
+    async_getter = getattr(context, "get_using_tts_provider_async", None)
+    sync_getter = getattr(context, "get_using_tts_provider", None)
+    getter = async_getter if callable(async_getter) else sync_getter
     if not callable(getter):
         return None
     cfg_getter = getattr(context, "get_config", None)
@@ -1149,12 +1155,27 @@ async def _try_builtin_astrbot_tts(
         if not await _session_tts_allowed(umo):
             return None
         dual = False
-    try:
-        provider = getter(umo)
-    except TypeError:
+    async def _call_tts_getter(fn: Any) -> Any:
         try:
-            provider = getter()
-        except Exception:
+            res = fn(umo)
+            if inspect.isawaitable(res):
+                return await _await_with_timeout(res, timeout=SESSION_TTS_CHECK_TIMEOUT_SEC)
+            return res
+        except TypeError:
+            res = fn()
+            if inspect.isawaitable(res):
+                return await _await_with_timeout(res, timeout=SESSION_TTS_CHECK_TIMEOUT_SEC)
+            return res
+
+    try:
+        provider = await _call_tts_getter(getter)
+    except NotImplementedError:
+        if getter is async_getter and callable(sync_getter):
+            try:
+                provider = await _call_tts_getter(sync_getter)
+            except Exception:
+                provider = None
+        else:
             provider = None
     except Exception:
         provider = None
