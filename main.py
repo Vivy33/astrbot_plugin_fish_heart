@@ -2370,11 +2370,11 @@ ADULT_SOFT_INVITE = (
 ADULT_WEAK_YES = (
     "嗯", "嗯嗯", "好", "好啊", "行", "可以", "可以呀", "当然", "当然可以",
 )
-# 成人层喊停匹配分层（避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭”误判成暂停）：
-# 1) ADULT_DISCOMFORT_WORDS：身体不适，最高优先级立即暂停；
-# 2) ADULT_STOP_HARD：明确叫停短语（仍按子句排除问句、撒娇波浪号、旁白转述与日常主语）；
-# 3) ADULT_STOP_MID：中等停词（额外排除挽留否定前缀与日常尾词，如“别让我停下 / 雨停下来 / 停止更新”）；
-# 4) ADULT_STOP_EXACT：高歧义短词只认整句独立使用（不含 ?/？/~/～/括号旁白，不剥离 啦/呀/嘛 等撒娇词）；
+# 成人层喊停匹配分层（避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭 / (手抚在背上到尾椎停下)”误判成暂停）：
+# 1) ADULT_DISCOMFORT_WORDS：身体不适，最高优先级无视括号立即暂停；
+# 2) ADULT_STOP_EXACT：高歧义短词只认整句独立使用（不含 ?/？/~/～/括号旁白，不剥离 啦/呀/嘛 等撒娇词）；
+# 3) ADULT_STOP_HARD：明确叫停短语（先剥离行内括号/星号动作描写块，再按子句排除问句、撒娇波浪号、旁白转述与日常主语）；
+# 4) ADULT_STOP_MID：中等停词（先剥离行内动作描写块，再按祈使白名单整子句匹配，彻底拦住叙述描写与非亲密宾语）；
 #    彻底不再把“不要 / 不可以 / 不行 / 不想 / 退出”做裸子串匹配。
 ADULT_STOP_EXEMPT = ("不要紧", "不要客气", "不客气", "不用", "没事")
 ADULT_STOP_HARD = (
@@ -2384,9 +2384,9 @@ ADULT_STOP_HARD = (
     "别碰我", "离我远点",
     "暂停成人", "退出成人", "关掉成人", "关闭成人",
 )
-ADULT_STOP_MID = ("停下来", "停下", "停一下", "停止")
+ADULT_STOP_MID = ("停下来", "停下", "停一下", "停一停", "停止")
 ADULT_STOP_SOFT_PAUSE_PHRASES = (
-    "先停一下", "停一下", "暂停一下", "先暂停", "停下来", "停下",
+    "先停一下", "停一下", "停一停", "暂停一下", "先暂停", "停下来", "停下",
 )
 ADULT_STOP_EXACT = (
     "停", "暂停", "住手", "打住", "不要了", "不想了", "退出", "等等", "结束",
@@ -2396,9 +2396,9 @@ ADULT_STOP_EXACT = (
 )
 # 保持旧常量名兼容（指向硬停短语，供外部或调试检视；不再包含裸短词）
 ADULT_STOP = ADULT_STOP_HARD
-# 挽留/正向否定前缀（“别让我停下 / 不要停下来 / 还没停”）
+# 挽留/正向否定前缀（“别让我停下 / 不要停下来 / 不用先停一下 / 还没停”）
 _STOP_HEAD_NEG_RE = re.compile(
-    r"(?:不要|别|不想|不能|不可以|不许|不会|并不是|不是|别让(?:我|你)?|不让(?:我|你)?|还没|没)(?:再|一直|总|老)?$"
+    r"(?:不要|别|不想|不能|不可以|不用|不必|不许|不会|并不是|不是|别让(?:我|你)?|不让(?:我|你)?|还没|没)(?:再|一直|总|老)?$"
 )
 # 旁白/转述/欲拒还迎前缀（“嘴上说着不要继续 / 假装喊停一下”）
 _STOP_ROLEPLAY_PREFIX_RE = re.compile(
@@ -2416,6 +2416,17 @@ _STOP_NON_INTIMATE_TAIL_RE = re.compile(
 )
 # 括号/引号/星号包裹的旁白或动作描写（如 *不要了*、（不要了）、“不要了”）
 _STOP_WRAPPED_RE = re.compile(r"^[\*（(\[「『“\"'].*[\*）)\]」』”\"']$")
+# 行内括号/星号动作描写块（含半全角混用，如 “(手抚在背上到尾椎停下)” / “*指尖停下*”）
+_STOP_ACTION_BLOCK_RE = re.compile(r"[（(][^（()）]*[）)]|\*[^*]*\*")
+# 中等停词分句切分：保留末尾 ?/？ 供问句过滤，同时切开逗号/句号/顿号/省略号/破折号
+_STOP_MID_CLAUSE_SPLIT_RE = re.compile(r"(?<=[?？])|[，,。！!；;\n、]|…+|\.{2,}|—{2,}")
+# 中等停词白名单祈使整子句（不放裸「我」也不接「动作/手/脚步/呼吸」等宾语，防 RP 叙述误判）
+_STOP_MID_IMPERATIVE_RE = re.compile(
+    r"^(?:你|我们|请|求你|麻烦|能不能|可不可以|可以|我想|我要|我需要|我先|"
+    r"先|现在|今天|今晚|真的|快|快点|赶紧|立刻|马上|给我|就|暂时|稍微)*"
+    r"(?:停下来|停下|停一下|停一停|停止)"
+    r"[吧啊啦呀哦哈嘛了]*$"
+)
 ADULT_ASK_RE = re.compile(
     r"想不想继续|想继续吗|可以继续吗|要继续吗|愿意吗|想要吗|可以吗|想吗"
 )
@@ -4463,6 +4474,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             f"fish_heart_turn_injected_{id(self)}", default=None
         )
         self._llm_turn_cache: dict[str, dict[str, Any]] = {}
+        # 外部只读心跳快照：纯内存记账（不进 state.json），用进程级随机前缀生成跨重启唯一的 tick_id
+        self._heartbeat_boot_id: str = uuid.uuid4().hex[:12]
+        self._heartbeat_records: dict[str, dict[str, Any]] = {}
         self._pref_init()
         self._default_persona_id: str = (
             persona_store_mod.DEFAULT_PERSONA_KEY
@@ -9026,7 +9040,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return bool(hits) and all(p in ADULT_SOFT_PAUSE_CUDDLE_WORDS for p in hits)
 
     def _is_in_scene_stop_pause(
-        self, raw: str, probe: str, *, umo: str, is_group: bool
+        self, raw: str, probe: str = "", *, umo: str, is_group: bool
     ) -> bool:
         """方案 A：判断高亲密私聊场内「停一下/先停一下 + 缓一缓/抱着」是否属于动作暂缓而非 2h 硬停。
 
@@ -9034,7 +9048,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         明确拒绝/终止/离场词或独立拒绝子句，或无有效肯定留场缓和语境（如孤立单说「停一下 / 先停一下」
         或「不想抱着了 / 不用缓一缓」）一律返回 False，走 2h 硬停。
         """
-        if is_group or not raw or not probe:
+        if is_group or not raw:
             return False
         st = self.state
         if not bool(st.get("adult_scene_intimate")) or st.get("adult_paused") or self._sage_active():
@@ -9045,7 +9059,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
         if not self._has_affirmative_scene_pause_stay(raw):
             return False
-        if not any(p in probe for p in ADULT_STOP_SOFT_PAUSE_PHRASES):
+        dialogue = self._strip_stop_action_blocks(raw)
+        if not any(p in dialogue for p in ADULT_STOP_SOFT_PAUSE_PHRASES):
             return False
         if not self._adult_layer_allowed(umo):
             return False
@@ -9296,7 +9311,18 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         intimate_climax_mod.decay_state(cstate_ro, now_ts, count_miss=False, pace=pace)
         return intimate_climax_mod.should_defer_owner_climax_for_fish(cstate_ro, pace=pace)
 
-    def _is_adult_stop_hard(self, raw: str, probe: str) -> bool:
+    @staticmethod
+    def _strip_stop_action_blocks(text: str) -> str:
+        """剥离行内括号/星号动作描写块，仅保留括号外真实台词（不插逗号防句中括号把非喊停句劈成两段）。"""
+        out = text or ""
+        for _ in range(3):
+            nxt = _STOP_ACTION_BLOCK_RE.sub("", out)
+            if nxt == out:
+                break
+            out = nxt
+        return out
+
+    def _is_adult_stop_hard(self, raw: str, probe: str = "") -> bool:
         """明确叫停短语与无歧义拒绝对话（不含易歧义单词「等等/退出/结束/不要了」）。"""
         if (
             not re.search(r"[?？~～]", raw)
@@ -9308,17 +9334,19 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 "真的不要", "真的不要了", "真的不想了", "真不想了",
             ):
                 return True
+        # 基于原始 raw 剥离动作描写块：避免 probe 摘除「不用 / 抱我」把「不用先停一下」切残成真喊停
+        dialogue = self._strip_stop_action_blocks(raw)
         for p in ADULT_STOP_HARD:
             start = 0
             while True:
-                idx = probe.find(p, start)
+                idx = dialogue.find(p, start)
                 if idx < 0:
                     break
                 start = idx + 1
-                cs, ce = self._clause_bounds(probe, idx)
-                clause = probe[cs:ce]
-                head = probe[cs:idx]
-                tail = probe[idx + len(p):ce]
+                cs, ce = self._clause_bounds(dialogue, idx)
+                clause = dialogue[cs:ce]
+                head = dialogue[cs:idx]
+                tail = dialogue[idx + len(p):ce]
                 if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
                     continue
                 if (p == "不要继续" and head.endswith("要")) or (
@@ -9343,11 +9371,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return True
         return False
 
-    def _is_adult_stop(self, raw: str, probe: str) -> bool:
-        """成人层明确喊停判定：只认身体不适、明确叫停短语与整句独立刹车词。
+    def _is_adult_stop(self, raw: str, probe: str = "") -> bool:
+        """成人层明确喊停判定：只认身体不适、整句独立刹车词、明确叫停短语与白名单祈使停词。
 
-        避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭 / 退出游戏”等
-        情趣感叹、局部撒娇、转述旁白与日常口语误判成暂停。
+        避免把“我要不行了 / 那里不可以 / 嘴上说着不要 / 要不要吃饭 / 退出游戏”以及
+        “(手抚在你的背上沿着曲线慢慢往下到尾椎停下)”等动作描写与叙述句误判成暂停。
         """
         if any(p in raw for p in ADULT_DISCOMFORT_WORDS):
             return True
@@ -9362,34 +9390,23 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if bare in ADULT_STOP_EXACT:
                 return True
 
-        # 2) 明确叫停短语（按子句排除问句、波浪号撒娇、转述旁白、否定与日常主语）
+        # 2) 明确叫停短语（剥离行内动作描写块后，按子句排除问句、波浪号、转述旁白、否定与日常主语）
         if self._is_adult_stop_hard(raw, probe):
             return True
 
-        # 3) 中等停词（停下来/停下/停一下/停止）：额外排除日常宾语尾词
-        for p in ADULT_STOP_MID:
-            start = 0
-            while True:
-                idx = probe.find(p, start)
-                if idx < 0:
-                    break
-                start = idx + 1
-                cs, ce = self._clause_bounds(probe, idx)
-                clause = probe[cs:ce]
-                head = probe[cs:idx]
-                tail = probe[idx + len(p):ce]
-                if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
-                    continue
-                if re.search(r"[~～]", clause):
-                    continue
-                if _STOP_ROLEPLAY_PREFIX_RE.search(head):
-                    continue
-                if _STOP_HEAD_NEG_RE.search(head):
-                    continue
-                if _STOP_NON_INTIMATE_HEAD_RE.search(head):
-                    continue
-                if _STOP_NON_INTIMATE_TAIL_RE.match(tail):
-                    continue
+        # 3) 中等停词（停下来/停下/停一下/停一停/停止）：基于原始 raw 剥离动作描写块后，仅认白名单祈使整子句
+        dialogue = self._strip_stop_action_blocks(raw)
+        for seg in _STOP_MID_CLAUSE_SPLIT_RE.split(dialogue):
+            clause = seg.strip()
+            if not clause:
+                continue
+            if re.search(r"(?:[?？]|[吗么]|没有)\s*$", clause):
+                continue
+            if re.search(r"[~～]", clause):
+                continue
+            if _STOP_ROLEPLAY_PREFIX_RE.search(clause):
+                continue
+            if _STOP_MID_IMPERATIVE_RE.fullmatch(clause):
                 return True
 
         return False
@@ -13158,6 +13175,47 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         n = max(1, int(streak))
         return min(300, 10 * (2 ** min(n - 1, 5)))
 
+    def _heartbeat_key(self) -> str:
+        """当前上下文对应的心跳内存记录键：单心模式为空串，多人格为规范化人格 ID。"""
+        return self._resolve_snapshot_persona_id()
+
+    def _begin_heartbeat_record(
+        self,
+        source: str,
+        tick_ts: float,
+        *,
+        completed: bool = False,
+    ) -> tuple[str, int]:
+        """在 _tick() 完成并触发保存后登记一次真实心跳（纯内存，不触碰 state.json）。"""
+        records = getattr(self, "_heartbeat_records", None)
+        if not isinstance(records, dict):
+            records = {}
+            self._heartbeat_records = records
+        key = self._heartbeat_key()
+        rec = records.get(key)
+        if not isinstance(rec, dict):
+            rec = {"seq": 0, "source": "none", "tick_ts": 0.0, "in_flight": 0}
+            records[key] = rec
+        rec["seq"] = int(rec.get("seq", 0) or 0) + 1
+        rec["source"] = str(source or "none")
+        rec["tick_ts"] = float(tick_ts or 0.0)
+        if not completed:
+            rec["in_flight"] = max(0, int(rec.get("in_flight", 0) or 0)) + 1
+        return key, int(rec["seq"])
+
+    def _finish_heartbeat_record(self, token: tuple[str, int] | None) -> None:
+        """心跳本轮异步链路结束时收口（放于 finally 中，支持并发重入不互相踩状态）。"""
+        if not token:
+            return
+        records = getattr(self, "_heartbeat_records", None)
+        if not isinstance(records, dict):
+            return
+        key, _seq = token
+        rec = records.get(key)
+        if not isinstance(rec, dict):
+            return
+        rec["in_flight"] = max(0, int(rec.get("in_flight", 0) or 0) - 1)
+
     async def _step_current_persona(self, now: float) -> None:
         """单人格单轮 30 秒轮询推进（tick / 周期结算 / 织梦 / 四条主动链路）。"""
         if self._pref_maintenance(now):
@@ -13165,35 +13223,45 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         interval = self._tick_interval() * 60
         gap = now - float(self.state.get("last_tick", 0))
         ticked = False
+        hb_token: tuple[str, int] | None = None
         if gap >= interval:
             # 关机/重载期间错过的心跳要补：一次跳 missed 次，
             # 否则"关了一夜"只算一次，情绪几乎不动。
-            missed = max(1, int(gap // interval))
+            missed = max(1, min(int(gap // interval), MAX_CATCHUP_TICKS))
             self._tick(missed)
             self.state["last_tick"] = now
             self._save_state()
             ticked = True
-        # 醒后次日结算 / 每日小气象 / 过期小约定：挂在 30s 轮询里按需落盘，
-        # 让面板 GET /state 与 /心 status 保持纯读、不再悄悄改内存不落盘。
-        if self._sync_cycle_settlement():
-            self._save_state()
-        # 睡前留影 & 醒后织梦（做梦不另发定时消息，只安静准备给聊天和常规主动用）
-        if self._capture_dream_snapshot():
-            self._save_state()
-        await self._maybe_generate_dream()
-        # 睡前自然道晚安（按点入睡的夜晚、睡前 5–20 分钟且近期未在聊时触发一次，优先于临睡轻问）
-        await self._maybe_bedtime_goodnight()
-        # 晚安抓包单次私聊主动拆台（抓到群里冒泡后短延迟去私聊戳一句，仅私聊、不占常规配额）
-        await self._maybe_sleep_catch_dm()
-        # 私聊中途停聊轻问挂在 30 秒轮询上，优先级高于同刻常规主动；
-        # 发出后常规主动自动避让 30 分钟（不消耗常规 6h 冷却与日配额）。
-        await self._maybe_chat_checkin()
-        if ticked:
-            await self._maybe_proactive()
-        # 睡前/固定时段兜底不跟心跳对齐：心跳 15–45 分钟一次，
-        # 睡前窗口很容易整个错过，所以这里每 30 秒看一眼（触发分钟每周期随机固定，不整点打卡）。
-        if self._guarantee_due():
-            await self._maybe_proactive(force_guarantee=True)
+            hb_token = self._begin_heartbeat_record(
+                "catch_up" if missed > 1 else "natural",
+                now,
+                completed=False,
+            )
+        try:
+            # 醒后次日结算 / 每日小气象 / 过期小约定：挂在 30s 轮询里按需落盘，
+            # 让面板 GET /state 与 /心 status 保持纯读、不再悄悄改内存不落盘。
+            if self._sync_cycle_settlement():
+                self._save_state()
+            # 睡前留影 & 醒后织梦（做梦不另发定时消息，只安静准备给聊天和常规主动用）
+            if self._capture_dream_snapshot():
+                self._save_state()
+            await self._maybe_generate_dream()
+            # 睡前自然道晚安（按点入睡的夜晚、睡前 5–20 分钟且近期未在聊时触发一次，优先于临睡轻问）
+            await self._maybe_bedtime_goodnight()
+            # 晚安抓包单次私聊主动拆台（抓到群里冒泡后短延迟去私聊戳一句，仅私聊、不占常规配额）
+            await self._maybe_sleep_catch_dm()
+            # 私聊中途停聊轻问挂在 30 秒轮询上，优先级高于同刻常规主动；
+            # 发出后常规主动自动避让 30 分钟（不消耗常规 6h 冷却与日配额）。
+            await self._maybe_chat_checkin()
+            if ticked:
+                await self._maybe_proactive()
+            # 睡前/固定时段兜底不跟心跳对齐：心跳 15–45 分钟一次，
+            # 睡前窗口很容易整个错过，所以这里每 30 秒看一眼（触发分钟每周期随机固定，不整点打卡）。
+            if self._guarantee_due():
+                await self._maybe_proactive(force_guarantee=True)
+        finally:
+            if hb_token is not None:
+                self._finish_heartbeat_record(hb_token)
 
     async def _loop_step(self, now: float | None = None) -> None:
         """执行一轮 30 秒心跳轮询：单心模式直跑，多人格模式活跃演进、切走休眠冻结。"""
@@ -29113,23 +29181,35 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._dbg("fish_heart_capabilities 失败: %s", _fmt_exc(e))
             return {}
 
+    def _resolve_snapshot_persona_id(
+        self, persona_id: str | None = None, umo: str = ""
+    ) -> str:
+        """纯内存 O(1) 解析外部只读快照的目标规范化人格 ID（绝不读盘、绝不 deepcopy、绝不建档）。"""
+        if not self._multi_persona_enabled():
+            return ""
+        target_pid = ""
+        if persona_id is not None:
+            target_pid = (
+                persona_store_mod.normalize_persona_id(persona_id)
+                or persona_store_mod.DEFAULT_PERSONA_KEY
+            )
+        elif str(umo or "").strip():
+            raw_pid = self._persona_store.known_sessions().get(str(umo).strip()) or ""
+            target_pid = persona_store_mod.normalize_persona_id(raw_pid)
+        if not target_pid:
+            cur_pid = self._current_persona_id()
+            target_pid = (
+                persona_store_mod.normalize_persona_id(cur_pid)
+                or persona_store_mod.DEFAULT_PERSONA_KEY
+            )
+        return target_pid
+
     def _resolve_snapshot_state(
         self, persona_id: str | None = None, umo: str = ""
     ) -> tuple[str, dict[str, Any]]:
         """纯内存解析外部只读快照的目标人格 ID 与状态字典（绝不建档、不改写状态）。"""
         if self._multi_persona_enabled():
-            target_pid = ""
-            if persona_id is not None:
-                target_pid = (
-                    persona_store_mod.normalize_persona_id(persona_id)
-                    or persona_store_mod.DEFAULT_PERSONA_KEY
-                )
-            elif str(umo or "").strip():
-                target_pid = str(
-                    self._persona_store.known_sessions().get(str(umo).strip()) or ""
-                )
-            if not target_pid:
-                target_pid = self._current_persona_id()
+            target_pid = self._resolve_snapshot_persona_id(persona_id, umo)
             peek_st, has_st = self._persona_store.peek_state(target_pid)
             if (
                 not has_st
@@ -29149,11 +29229,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         target_pid: str = "",
         *,
         now: datetime | None = None,
+        copy_state: bool = True,
     ) -> dict[str, Any]:
-        """纯只读评估当前作息快照：深拷贝状态 + preview 模式，绝不改 self.state、不写盘、不掷随机数。"""
+        """纯只读评估当前作息快照：脱离活状态 + preview 模式，绝不改 self.state、不写盘、不掷随机数。"""
         if not (bool(self._cfg("enabled", True)) and bool(self._cfg("sleep.enabled", True))):
             return {"enabled": False, "asleep": False}
-        scratch = copy.deepcopy(st) if isinstance(st, dict) else {}
+        if isinstance(st, dict):
+            scratch = copy.deepcopy(st) if copy_state else st
+        else:
+            scratch = {}
         with (
             self._use_persona(target_pid, "")
             if (self._multi_persona_enabled() and target_pid)
@@ -29172,10 +29256,34 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         无参调用与单心模式 100% 兼容；多人格模式下可按 `persona_id` 或 `umo` 纯读指定人格作息。
         """
         try:
+            if not (
+                bool(self._cfg("enabled", True))
+                and bool(self._cfg("sleep.enabled", True))
+                and parse_clock(str(self._cfg("sleep.bedtime", "23:30")))
+                and parse_clock(str(self._cfg("sleep.wake", "07:30")))
+            ):
+                now_ts = (
+                    self._now().timestamp()
+                    if "_now" in self.__dict__
+                    else time.time()
+                )
+                return {
+                    "enabled": False,
+                    "asleep": False,
+                    "state": "disabled",
+                    "sleep_type": "none",
+                    "in_nap": False,
+                    "delayed": False,
+                    "ts": now_ts,
+                }
             snap_target_pid, st = self._resolve_snapshot_state(persona_id, umo)
-            now_dt = self._now()
+            detached = self._multi_persona_enabled() and st is not self._legacy_state
+            with self._peek_persona_state(st):
+                now_dt = self._now()
             now_ts = now_dt.timestamp()
-            info = self._peek_sleep_info(st, snap_target_pid, now=now_dt)
+            info = self._peek_sleep_info(
+                st, snap_target_pid, now=now_dt, copy_state=not detached
+            )
             if not bool(info.get("enabled")):
                 return {
                     "enabled": False,
@@ -29189,9 +29297,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             asleep = bool(info.get("asleep"))
             in_nap = bool(asleep and info.get("catch_up_nap"))
             if asleep:
+                reg_wake = float(info.get("regular_wake_ts") or 0.0)
                 if in_nap:
                     sleep_type = "catch_up_nap"
-                elif info.get("oversleep"):
+                elif info.get("oversleep") and (reg_wake <= 0.0 or now_ts >= reg_wake):
                     sleep_type = "oversleep"
                 elif info.get("early_sleep"):
                     sleep_type = "early"
@@ -29214,6 +29323,84 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             }
         except Exception as e:
             self._dbg("sleep_snapshot 失败: %s", _fmt_exc(e))
+            return {}
+
+    def heartbeat_snapshot(
+        self, persona_id: str | None = None, umo: str = ""
+    ) -> dict[str, Any]:
+        """外部只读心跳快照：供外部协作插件无侵入感知最近一次真实心跳的状态与唯一标识。
+
+        纯内存 O(1) 只读：不读盘、不写盘、不深拷贝状态、不触发心跳、不掷随机数、不刷日志、不为未知人格建档。
+        无参调用与单心模式 100% 兼容；多人格模式下可按 `persona_id` 或 `umo` 查询指定人格。
+        调用方直接比对 `tick_id` 即可跨重启去重，并在 `state == "completed"` 时读取最新情绪/作息快照。
+        """
+        try:
+            snap_target_pid = self._resolve_snapshot_persona_id(persona_id, umo)
+            enabled = bool(self._cfg("enabled", True))
+            boot_id = str(getattr(self, "_heartbeat_boot_id", "") or "")
+            records = getattr(self, "_heartbeat_records", None)
+            rec = records.get(snap_target_pid) if isinstance(records, dict) else None
+
+            def _safe_int(val: Any) -> int:
+                if isinstance(val, bool) or val is None:
+                    return 0
+                try:
+                    num = int(val)
+                except (TypeError, ValueError, OverflowError):
+                    return 0
+                return max(0, num)
+
+            def _safe_ts(val: Any) -> float:
+                if isinstance(val, bool) or val is None:
+                    return 0.0
+                try:
+                    num = float(val)
+                except (TypeError, ValueError, OverflowError):
+                    return 0.0
+                return num if math.isfinite(num) and num > 0.0 else 0.0
+
+            if isinstance(rec, dict):
+                seq = _safe_int(rec.get("seq", 0))
+                if seq > 0:
+                    raw_source = str(rec.get("source") or "")
+                    source = (
+                        raw_source
+                        if raw_source in ("natural", "catch_up", "manual")
+                        else "none"
+                    )
+                    tick_ts = _safe_ts(rec.get("tick_ts", 0.0))
+                    state = (
+                        "running"
+                        if _safe_int(rec.get("in_flight", 0)) > 0
+                        else "completed"
+                    )
+                    tick_id = f"{boot_id}:{seq}" if boot_id else str(seq)
+                else:
+                    state = "idle"
+                    tick_id = ""
+                    source = "none"
+                    tick_ts = 0.0
+            else:
+                state = "idle"
+                tick_id = ""
+                source = "none"
+                tick_ts = 0.0
+            now_ts = (
+                self._now().timestamp()
+                if "_now" in self.__dict__
+                else time.time()
+            )
+            return {
+                "enabled": enabled,
+                "state": state,
+                "tick_id": tick_id,
+                "source": source,
+                "tick_ts": tick_ts,
+                "persona_id": snap_target_pid,
+                "ts": now_ts,
+            }
+        except Exception as e:
+            self._dbg("heartbeat_snapshot 失败: %s", _fmt_exc(e))
             return {}
 
     def emotion_snapshot(
@@ -29252,7 +29439,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             sleep_on = enabled and bool(self._cfg("sleep.enabled", True))
             nap_start = _safe_num(st.get("sleep_nap_start_ts", 0.0))
             nap_until = _safe_num(st.get("sleep_nap_until_ts", 0.0))
-            now_dt = self._now()
+            with self._peek_persona_state(st):
+                now_dt = self._now()
             now = now_dt.timestamp()
             try:
                 sleep_info = self._peek_sleep_info(st, snap_target_pid, now=now_dt)
@@ -31850,9 +32038,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """手动跳一次心跳，并真的掷一次骰子——可能会立刻开口。"""
         before_ts = float(self.state.get("last_proactive", 0.0) or 0.0)
         self._tick()
-        self.state["last_tick"] = time.time()
+        now_ts = time.time()
+        self.state["last_tick"] = now_ts
         self._save_state()
-        await self._maybe_proactive()
+        hb_token = self._begin_heartbeat_record("manual", now_ts, completed=False)
+        try:
+            await self._maybe_proactive()
+        finally:
+            self._finish_heartbeat_record(hb_token)
         return float(self.state.get("last_proactive", 0.0) or 0.0) > before_ts
 
     async def _web_tick(self, **kwargs) -> dict:
@@ -31920,8 +32113,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 self._persona_store.mark_dormant(sel_id)
                 with self._use_persona(sel_id, sel_name):
                     self._tick()
-                    self.state["last_tick"] = time.time()
+                    now_ts = time.time()
+                    self.state["last_tick"] = now_ts
                     self._save_state()
+                    self._begin_heartbeat_record("manual", now_ts, completed=True)
                     payload = self._state_payload()
                 payload["just_sent"] = False
                 payload["dormant_skip_proactive"] = True

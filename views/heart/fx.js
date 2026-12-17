@@ -1270,6 +1270,133 @@
 
   /* ---------------- 3. 持久化活体九维雷达图 ---------------- */
 
+  let _waveEdgeCap = 0;
+  let _waveEdgeUx = null;
+  let _waveEdgeUy = null;
+  let _waveEdgeLen = null;
+
+  /** 把闭合顶点序列转成平滑海浪 SVG 路径（起止点以 sin(πt) 包络归零，精准贴合数据圆点） */
+  function buildWaveRadarPath(vxList, vyList, opts) {
+    const n = vxList.length;
+    if (n < 3) return "";
+    const wavelength = (opts && opts.wavelength) || 23;
+    const maxAmp = (opts && opts.amp) || 3.4;
+    const phase = (opts && opts.phase) || 0;
+    const edgePhaseStep = (opts && opts.edgePhaseStep) || 0.92;
+    const harmonic = opts && opts.harmonic != null ? opts.harmonic : 0.18;
+    const parts = [`M${vxList[0].toFixed(1)},${vyList[0].toFixed(1)}`];
+
+    // 复用类型化数组预计算每条有效边的单位方向，零每帧 TypedArray 分配，识别极窄尖角自动收幅防自交
+    if (_waveEdgeCap < n) {
+      _waveEdgeCap = n;
+      _waveEdgeUx = new Float64Array(n);
+      _waveEdgeUy = new Float64Array(n);
+      _waveEdgeLen = new Float64Array(n);
+    }
+    const edgeUx = _waveEdgeUx;
+    const edgeUy = _waveEdgeUy;
+    const edgeLen = _waveEdgeLen;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const dx = vxList[j] - vxList[i];
+      const dy = vyList[j] - vyList[i];
+      const d = Math.hypot(dx, dy);
+      edgeLen[i] = d;
+      if (d > 1e-4) {
+        edgeUx[i] = dx / d;
+        edgeUy[i] = dy / d;
+      } else {
+        edgeUx[i] = 0;
+        edgeUy[i] = 0;
+      }
+    }
+
+    const neighborDir = (startIdx, dir) => {
+      for (let step = 1; step < n; step++) {
+        const idx = (startIdx + dir * step + n) % n;
+        if (edgeLen[idx] >= 6) return idx;
+      }
+      return -1;
+    };
+
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const x0 = vxList[i];
+      const y0 = vyList[i];
+      const x1 = vxList[j];
+      const y1 = vyList[j];
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dist = edgeLen[i];
+
+      if (dist < 10) {
+        parts.push(`L${x1.toFixed(1)},${y1.toFixed(1)}`);
+        continue;
+      }
+
+      // 仅对锐角回折（dot > 0，夹角 < 90°）限幅防两根贴近边浪峰打结；钝角与 180° 共线平角不误压
+      let minSin = 1;
+      const prevIdx = neighborDir(i, -1);
+      const nextIdx = neighborDir(i, 1);
+      if (prevIdx >= 0 && prevIdx !== i) {
+        // 入边反方向 (-prevU) 与当前边方向 (curU) 的余弦：锐角回折 > 0，顺向共线 < 0
+        const dot = clamp(-(edgeUx[prevIdx] * edgeUx[i] + edgeUy[prevIdx] * edgeUy[i]), -1, 1);
+        if (dot > 0) {
+          minSin = Math.min(minSin, Math.sqrt(Math.max(0, 1 - dot * dot)));
+        }
+      }
+      if (nextIdx >= 0 && nextIdx !== i) {
+        // 当前边反方向 (-curU) 与出边方向 (nextU) 的余弦：锐角回折 > 0，顺向共线 < 0
+        const dot = clamp(-(edgeUx[i] * edgeUx[nextIdx] + edgeUy[i] * edgeUy[nextIdx]), -1, 1);
+        if (dot > 0) {
+          minSin = Math.min(minSin, Math.sqrt(Math.max(0, 1 - dot * dot)));
+        }
+      }
+      const pinchLimit = dist * 0.24 * minSin;
+
+      // 短边平滑收幅（10px -> 24px 渐入，且不超过边长 11% 与窄角安全上限）
+      const lenFactor = clamp((dist - 10) / 14, 0, 1);
+      const amp = Math.min(maxAmp * lenFactor, dist * 0.11, pinchLimit);
+      if (amp < 0.35) {
+        parts.push(`L${x1.toFixed(1)},${y1.toFixed(1)}`);
+        continue;
+      }
+
+      // 顺时针排布下外法向 (dy/dist, -dx/dist)
+      const nx = edgeUy[i];
+      const ny = -edgeUx[i];
+      const steps = Math.max(8, Math.min(24, Math.round(dist / 4.8)));
+      const k = (Math.PI * 2) / wavelength;
+      const p0 = phase + i * edgePhaseStep;
+      const norm = 1 + harmonic * 0.72;
+
+      let prevX = x0;
+      let prevY = y0;
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const env = Math.sin(Math.PI * t);
+        const theta = t * dist * k - p0;
+        const wave = (Math.sin(theta) + harmonic * Math.sin(2 * theta + 0.55)) / norm;
+        const off = amp * env * wave;
+        const px = x0 + dx * t + nx * off;
+        const py = y0 + dy * t + ny * off;
+        const mx = (prevX + px) * 0.5;
+        const my = (prevY + py) * 0.5;
+        if (s === 1) {
+          parts.push(`L${mx.toFixed(1)},${my.toFixed(1)}`);
+        } else {
+          parts.push(`Q${prevX.toFixed(1)},${prevY.toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`);
+        }
+        prevX = px;
+        prevY = py;
+      }
+      parts.push(`Q${prevX.toFixed(1)},${prevY.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`);
+    }
+
+    parts.push("Z");
+    return parts.join(" ");
+  }
+
   class LivingRadar {
     constructor(svgEl, tipEl) {
       this.svg = svgEl;
@@ -1289,6 +1416,9 @@
       this.tones = DRIVE_ORDER.map(() => null);
       this.phases = DRIVE_ORDER.map((_, i) => i * 0.73 + 0.4);
       this.mode = "calm";
+      this.asleep = false;
+      this.wavePhase = 0.85;
+      this.echoPhase = 2.95;
       this.sparks = [];
       this.sparkCooldown = 0;
 
@@ -1298,6 +1428,7 @@
       this.labelEls = [];
       this.hitEls = [];
       this.sparkEls = [];
+      this.echoEl = null;
       this.areaEl = null;
     }
 
@@ -1341,8 +1472,10 @@
         this.axisEls.push(line);
       }
 
-      // 数据多边形
-      this.areaEl = createSvg("polygon", { points: "", class: "area" });
+      // 错相海浪叠影（底层轻波光重影）+ 主海浪数据轮廓
+      this.echoEl = createSvg("path", { d: "", class: "area-wave-echo" });
+      root.appendChild(this.echoEl);
+      this.areaEl = createSvg("path", { d: "", class: "area" });
       root.appendChild(this.areaEl);
 
       // 热点星点对象池（最多 14 颗）
@@ -1501,6 +1634,7 @@
       this._ensureBuilt();
       if (!this.built) return;
       this.mode = String((ctx && ctx.mode) || "calm");
+      this.asleep = !!(ctx && ctx.sleep && (ctx.sleep.asleep || ctx.sleep.catch_up_nap));
       const maxMap = (drives && drives._max) || {};
       const cnMap = (drives && drives._cn) || {};
 
@@ -1561,7 +1695,6 @@
       const soft = fxLevel === "soft";
       const ease = dt > 0 ? (1 - Math.exp(-dt * 7.2)) : 0;
 
-      const pts = [];
       const vxList = [];
       const vyList = [];
       const globalTense = this.mode === "angry" || this.mode === "afraid";
@@ -1604,7 +1737,6 @@
         const y = this.cy + Math.sin(a) * this.R * rRatio + jitterY;
         vxList.push(x);
         vyList.push(y);
-        pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
 
         if (this.dotEls[i]) {
           this.dotEls[i].setAttribute("cx", x.toFixed(1));
@@ -1640,13 +1772,47 @@
         }
       }
 
-      this.areaEl.setAttribute("points", pts.join(" "));
+      // 情绪驱动的海浪节奏：仅 full 档且 dt > 0 时连续推进相位，切情绪不跳变；soft/off 保留静止双层浪形
+      const waveSpeed = this.asleep
+        ? 1.05
+        : (globalTense ? 4.0 : ((this.mode === "wronged" || this.mode === "shut") ? 1.65 : 2.45));
+      const ampScale = this.asleep
+        ? 0.78
+        : (globalTense ? 1.15 : ((this.mode === "wronged" || this.mode === "shut") ? 0.86 : 1.0));
+      if (full && dt > 0) {
+        const tau = Math.PI * 200;
+        this.wavePhase = (this.wavePhase + dt * waveSpeed) % tau;
+        this.echoPhase = (this.echoPhase - dt * waveSpeed * 0.68 + tau) % tau;
+      }
+
+      const mainWaveD = buildWaveRadarPath(vxList, vyList, {
+        wavelength: 22,
+        amp: 3.4 * ampScale,
+        phase: this.wavePhase,
+        edgePhaseStep: 0.92,
+        harmonic: 0.18,
+      });
+      this.areaEl.setAttribute("d", mainWaveD);
+
+      if (this.echoEl) {
+        const echoWaveD = buildWaveRadarPath(vxList, vyList, {
+          wavelength: 28,
+          amp: 4.1 * ampScale,
+          phase: this.echoPhase,
+          edgePhaseStep: 1.48,
+          harmonic: 0.22,
+        });
+        this.echoEl.setAttribute("d", echoWaveD);
+      }
+
       if (full) {
         // 填充明暗与吸气舒张同频共振
         const fillOp = 0.72 + 0.28 * (0.5 + 0.5 * globalBreath);
         this.areaEl.setAttribute("fill-opacity", fillOp.toFixed(3));
+        if (this.echoEl) this.echoEl.setAttribute("fill-opacity", (fillOp * 0.85).toFixed(3));
       } else {
         this.areaEl.removeAttribute("fill-opacity");
+        if (this.echoEl) this.echoEl.removeAttribute("fill-opacity");
       }
 
       // 超过 80% 的热点顶点间歇逸出轻星点（仅 full 模式）
@@ -2050,6 +2216,7 @@
 
     semanticTone,
     computeDesireVisual,
+    buildWaveRadarPath,
     animateNumber,
     spawnDeltaPop,
     flashElement,

@@ -280,13 +280,14 @@
     return fmtClock(ts);
   }
 
-  function fmtSpan(sec) {
+  function fmtSpan(sec, compact = false) {
     const s = Math.max(0, Math.round(sec));
-    if (s < 60) return `${s} 秒`;
+    if (s < 60) return compact ? `${s}秒` : `${s} 秒`;
     const m = Math.floor(s / 60);
-    if (m < 60) return `${m} 分钟`;
+    if (m < 60) return compact ? `${m}分钟` : `${m} 分钟`;
     const h = Math.floor(m / 60);
     const rm = m % 60;
+    if (compact) return rm ? `${h}时${rm}分` : `${h}小时`;
     return rm ? `${h} 小时 ${rm} 分` : `${h} 小时`;
   }
 
@@ -341,21 +342,34 @@
       }));
     });
 
-    // 数据面
-    const poly = DRIVE_ORDER.map((k, i) => {
-      const a = angle(i);
-      const v = fillRatio(drives, k);
-      return `${cx + Math.cos(a) * R * v},${cy + Math.sin(a) * R * v}`;
-    }).join(" ");
-    root.appendChild(svg("polygon", { points: poly, class: "area" }));
-
-    // 顶点
+    // 数据面（优先复用 FX.buildWaveRadarPath 单一实现；极端无 FX 时退化为闭合路径）
+    const vxList = [];
+    const vyList = [];
     DRIVE_ORDER.forEach((k, i) => {
       const a = angle(i);
       const v = fillRatio(drives, k);
+      vxList.push(cx + Math.cos(a) * R * v);
+      vyList.push(cy + Math.sin(a) * R * v);
+    });
+    if (FX && typeof FX.buildWaveRadarPath === "function") {
+      root.appendChild(svg("path", {
+        d: FX.buildWaveRadarPath(vxList, vyList, { wavelength: 28, amp: 4.1, phase: 2.95, edgePhaseStep: 1.48, harmonic: 0.22 }),
+        class: "area-wave-echo",
+      }));
+      root.appendChild(svg("path", {
+        d: FX.buildWaveRadarPath(vxList, vyList, { wavelength: 22, amp: 3.4, phase: 0.85, edgePhaseStep: 0.92, harmonic: 0.18 }),
+        class: "area",
+      }));
+    } else {
+      const dStr = vxList.map((x, i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${vyList[i].toFixed(1)}`).join(" ") + " Z";
+      root.appendChild(svg("path", { d: dStr, class: "area" }));
+    }
+
+    // 顶点
+    DRIVE_ORDER.forEach((k, i) => {
       root.appendChild(svg("circle", {
-        cx: cx + Math.cos(a) * R * v,
-        cy: cy + Math.sin(a) * R * v,
+        cx: vxList[i],
+        cy: vyList[i],
         r: 3,
         class: "dot",
       }));
@@ -659,50 +673,75 @@
         ? (how ? `还没被满足 · ${how}` : "还没被满足")
         : toYou(t.mood || "已经放下");
 
-      li.innerHTML = `
-        <div class="thought-top">
-          <span class="thought-kind">${kindCn}</span>
-          <span class="thought-text"></span>
-        </div>
-        <div class="thought-meta">
-          <span>${moodText}</span>
-          <span class="ttl"><i></i></span>
-        </div>`;
-      const txtEl = li.querySelector(".thought-text");
+      const topEl = document.createElement("div");
+      topEl.className = "thought-top";
+      const kindEl = document.createElement("span");
+      kindEl.className = "thought-kind";
+      kindEl.textContent = kindCn;
+      const txtEl = document.createElement("span");
+      txtEl.className = "thought-text";
       txtEl.textContent = toYou(t.text || "");
       // 紧凑版式下单行省略，完整原文挂在 title 上
       txtEl.title = txtEl.textContent;
-      li.querySelector(".ttl i").style.width = `${pct}%`;
+      topEl.append(kindEl, txtEl);
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "thought-meta";
+      const moodEl = document.createElement("span");
+      moodEl.textContent = moodText;
+      moodEl.title = moodText;
+      const ttlEl = document.createElement("span");
+      ttlEl.className = "ttl";
+      const ttlFill = document.createElement("i");
+      ttlFill.style.width = `${pct}%`;
+      ttlEl.appendChild(ttlFill);
+      metaEl.append(moodEl, ttlEl);
+
+      li.append(topEl, metaEl);
       ul.appendChild(li);
     });
   }
 
   function sleepScheduleChip(d) {
-    if (!d.sleep?.enabled) return ["作息", "关"];
+    if (!d.sleep?.enabled) return ["作息", "关", "未开启作息时间表"];
     // 只用面板收到的公开时间，避免浏览器时区和提前睡、熬夜等安排影响揭晓时刻。
     const schedule = d.sleep.show_daily_schedule ? "当日作息" : "平时作息";
     const hours = `${d.sleep.bedtime}–${d.sleep.wake}`;
     let label = "作息";
     let text;
+    let tip = "";
     if (d.sleep.catch_up_nap) {
-      text = `补睡中（${d.sleep.wake} 醒）`;
+      text = `补睡中 · ${d.sleep.wake} 醒`;
+      tip = `正在补睡（预计 ${d.sleep.wake} 醒）`;
     } else if (d.sleep.asleep) {
       const detail = d.sleep.oversleep ? " · 顺延"
         : d.sleep.early_sleep ? " · 早睡"
         : d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "";
-      text = `睡着（${d.sleep.wake} 起${detail}）`;
+      text = `睡着 · ${d.sleep.wake} 起${detail}`;
+      tip = `当前睡眠中（${hours}，预计 ${d.sleep.wake} 起${detail}）`;
     } else if (d.sleep.chat_delayed) {
-      text = `陪聊未睡（预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡）`;
+      const holdUntil = d.sleep.chat_hold_until || d.sleep.bedtime;
+      text = `陪聊未睡 · ${holdUntil} 睡`;
+      tip = `过了入睡点还在陪聊，停聊后预计 ${holdUntil} 睡`;
     } else if (d.sleep.all_nighter_debt) {
-      text = `${d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中"}（疲惫 ${Math.round(d.drives?.fatigue || 0)} · 满 50 可催睡 / 95 自动补睡）`;
+      const fat = Math.round(d.drives?.fatigue || 0);
+      const kindLbl = d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中";
+      text = `${kindLbl} · 疲惫 ${fat}`;
+      tip = `${kindLbl}（疲惫 ${fat} · 满 50 可催睡 / 95 自动补睡）`;
     } else if (d.sleep.in_base_sleep && (d.sleep.stay_up || d.sleep.all_nighter || d.sleep.insomnia)) {
-      text = `${d.sleep.insomnia ? "失眠中" : "熬夜中"}（${schedule} ${hours}）`;
+      const stateLbl = d.sleep.insomnia ? "失眠中" : "熬夜中";
+      text = `${stateLbl} · ${hours}`;
+      tip = `${stateLbl}（${schedule} ${hours}）`;
     } else {
       label = schedule;
       text = hours + (d.sleep.groggy ? " · 没睡饱" : "");
+      tip = `${schedule}：${text}`;
     }
-    if (d.sleep.utc_warning) text += " · 当前 UTC+0（可在配置改时区）";
-    return [label, text];
+    if (d.sleep.utc_warning) {
+      text += " · UTC+0";
+      tip = `${tip}｜当前 UTC+0（可在配置改时区）`;
+    }
+    return [label, text, tip];
   }
 
   function renderProactive(d) {
@@ -730,7 +769,11 @@
     const mp = getPersonaFlags(d);
 
     $("pCount").textContent = `${count}/${cfg.daily_limit ?? "?"}`;
-    $("pCooldown").textContent = mp.uninitialized
+    const cooldownEl = $("pCooldown");
+    const cooling = mp && !mp.uninitialized && !mp.dormant && proactiveOn && !d.sleep?.asleep
+      && !d.sleep?.chat_delayed && !stayUpBlocked && d.mode !== "shut" && !outOfWindow
+      && limit > 0 && count < limit && last && remain > 0;
+    cooldownEl.textContent = mp.uninitialized
       ? "未互动"
       : (mp.dormant
         ? "休眠冻结"
@@ -750,7 +793,8 @@
                       ? "无额度"
                       : (count >= limit
                         ? "今日已满"
-                        : (last ? (remain > 0 ? fmtSpan(remain) : "可开口") : "可开口"))))))))));
+                        : (cooling ? fmtSpan(remain, true) : "可开口"))))))))));
+    cooldownEl.title = cooling ? `冷却剩余：${fmtSpan(remain)}` : cooldownEl.textContent;
     $("pLast").textContent = fmtAgo(last);
     $("pWaiting").textContent = d.awaiting_reply ? "是" : "否";
 
@@ -768,32 +812,73 @@
           : (!proactiveOn
             ? "主动说话已关"
             : (!limit ? "无主动额度" : (count >= limit ? "今日已满" : "心跳中")))));
-    $("proactiveHint").textContent = `${mood}${bondSeg}${tag} · ${proactiveStatus}`;
+    const hintText = `${mood}${bondSeg}${tag} · ${proactiveStatus}`;
+    const hintEl = $("proactiveHint");
+    hintEl.textContent = hintText;
+    hintEl.title = hintText;
 
+    const cooldownHours = cfg.cooldown_hours ?? "?";
+    const dailyLimit = cfg.daily_limit ?? "?";
+    const scheduleLabel = cfg.schedule_mode === "fixed_window"
+      ? `时段 ${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}`
+      : (cfg.schedule_mode === "daily_guarantee" ? "睡前兜底" : "全天随机");
+    const minIdle = cfg.min_idle_minutes ?? 0;
+    const thoughtWeight = cfg.thought_min_weight ?? 0.2;
+    const thoughtPush = cfg.thought_push ?? 0.15;
+    const silentCap = cfg.silent_cap || 7;
+    const joyGain = Math.round(d.daily_gain?.joy || 0);
+    const joyCap = cfg.daily_cap?.joy || 0;
     const chips = [
-      ["冷却", `${cfg.cooldown_hours}h`],
-      ["每日上限", `${cfg.daily_limit}`],
-      ["主动时机", cfg.schedule_mode === "fixed_window"
-        ? `时段 ${cfg.window_start || "18:00"}-${cfg.window_end || "22:00"}`
-        : (cfg.schedule_mode === "daily_guarantee" ? "睡前兜底" : "全天随机")],
-      ["刚聊过不打扰", `${cfg.min_idle_minutes}min`],
+      [
+        "冷却/上限",
+        `${cooldownHours}h · ${dailyLimit}/日`,
+        `主动说话冷却 ${cooldownHours} 小时 · 每日最多开口 ${dailyLimit} 次`,
+      ],
+      [
+        "主动时机",
+        scheduleLabel,
+        `当前主动时机：${scheduleLabel}（刚聊过 ${minIdle} 分钟内不主动打扰）`,
+      ],
+      [
+        "刚聊过不打扰",
+        `${minIdle}min`,
+        `最后一条对话 ${minIdle} 分钟内不主动发消息`,
+      ],
       sleepScheduleChip(d),
-      ["群友模式", cfg.group_everyone
-        ? `开 主×${cfg.group_owner_scale ?? 1} 群×${cfg.group_scale ?? 0.5} 负 群${cfg.group_negative_scale ?? 0.35}/主${cfg.group_owner_negative_scale ?? 0.5}`
-        : "关"],
-      ["念头", d.thought_enabled ? "开" : "关"],
-      ["入池门槛", `${cfg.thought_min_weight ?? 0.2}`],
-      ["念头加成", `+${cfg.thought_push ?? 0.15}`],
-      ["回避不回", `私 ${d.silent_streak || 0} · 群 ${d.silent_streak_group || 0}/${cfg.silent_cap || 7}`],
-      ["今日收益", `喜 ${Math.round(d.daily_gain?.joy || 0)}/${cfg.daily_cap?.joy || 0}`],
+      [
+        "群友模式",
+        cfg.group_everyone ? "开" : "关",
+        cfg.group_everyone
+          ? `群友模式已开启｜正情绪：你 ×${cfg.group_owner_scale ?? 1} / 群友 ×${cfg.group_scale ?? 0.5}；负情绪：群友 ×${cfg.group_negative_scale ?? 0.35} / 你 ×${cfg.group_owner_negative_scale ?? 0.5}`
+          : "群友模式已关闭",
+      ],
+      [
+        "念头",
+        d.thought_enabled ? `开 · +${thoughtPush}` : "关",
+        d.thought_enabled
+          ? `念头主动触发已开启｜入池门槛 ${thoughtWeight}，意愿加成 +${thoughtPush}`
+          : `念头生成已关闭（入池门槛 ${thoughtWeight}，意愿加成 +${thoughtPush}）`,
+      ],
+      [
+        "回避不回",
+        `私 ${d.silent_streak || 0} · 群 ${d.silent_streak_group || 0}/${silentCap}`,
+        `回避状态下累计不回上限 ${silentCap} 条（私聊 ${d.silent_streak || 0} / 群聊 ${d.silent_streak_group || 0}）`,
+      ],
+      [
+        "今日喜悦",
+        `${joyGain}/${joyCap}`,
+        `今日已获得的喜悦情绪收益：${joyGain} / ${joyCap}`,
+      ],
     ];
     const box = $("chips");
     box.replaceChildren();
-    chips.forEach(([k, v]) => {
+    chips.forEach(([k, v, tip]) => {
       const s = document.createElement("span");
       s.className = "chip";
-      s.innerHTML = `${k} <b></b>`;
-      s.querySelector("b").textContent = v;
+      const val = document.createElement("b");
+      val.textContent = v;
+      s.append(document.createTextNode(`${k} `), val);
+      if (tip) s.title = tip;
       box.appendChild(s);
     });
 

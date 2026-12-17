@@ -6,7 +6,7 @@
 
 | 版本 | 简介 |
 |---|---|
-| 0.6.0 | 精简偏好系统、完成 AstrBot v4.30.5 管线重构双版本兼容（保持 `>=4.24.2`）并新增公开只读作息快照 `sleep_snapshot()`：完整保留 TA 自身的日常（18 项）与高亲密（57 项及动态变体）主动偏好、人设分析、四阶揭晓、探索比例、小心愿、联系意愿、WebUI 双主题卡片与 `/心 主动偏好`，彻底下线用户个人喜好记忆（`preferences.memory` / `/心 我的喜好`）、自由文本自动写限制与强制覆写回复以及偏好对话隐藏（`preferences.hide_dialogue`），移除 `preference_memory.py` 并将配置分组更名为「TA的日常主动偏好」；内置无状态当轮拒绝/反感识别与非对人动作排误，补强 `main.py` 原生高亲密喊停/撤回同意硬边界与偏好全停清场联动；新增 0.5.9 遗留个人喜好/限制/隐身字段、`.bak.pending` 与旧配置键的主动清理（单心不留残留、多人格保护原单心回退 `state.json` 不被改写）；新增外部插件纯只读 `sleep_snapshot(persona_id=None, umo="")` 协议并在 `emotion_snapshot()` 补齐 `asleep` 布尔位；适配 AstrBot v4.30.5 `resolve_selected_persona` 新签名、`[%None]` 大小写与 `get_persona_v3_by_id`、`AgentWakeupEvent` 定时/后台任务放行、异步 Provider/TTS 优先、`conversations` 别名与 `create_event_writer(link_display=...)` 及 `agent_user_aborted` 中止标记，并修复定向反感同步撤回、单鱼主旧群聊凶句可见性等多项边界问题 |
+| 0.6.0 | 精简偏好系统、完成 AstrBot v4.30.5 管线重构双版本兼容（保持 `>=4.24.2`）、新增公开只读作息快照 `sleep_snapshot()` 与心跳快照 `heartbeat_snapshot()` 并优化 Web 面板排版与雷达海浪动效：完整保留 TA 自身的日常（18 项）与高亲密（57 项及动态变体）主动偏好、人设分析、四阶揭晓、探索比例、小心愿、联系意愿、WebUI 双主题卡片与 `/心 主动偏好`，彻底下线用户个人喜好记忆（`preferences.memory` / `/心 我的喜好`）、自由文本自动写限制与强制覆写回复以及偏好对话隐藏（`preferences.hide_dialogue`），移除 `preference_memory.py` 并将配置分组更名为「TA的日常主动偏好」；内置无状态当轮拒绝/反感识别与非对人动作排误，补强 `main.py` 原生高亲密喊停/撤回同意硬边界与偏好全停清场联动，并剥离行内动作描写块、将「停下」类停词改为白名单祈使整子句匹配以根治动作旁白与「不用停下」挽留句误判暂停；新增 0.5.9 遗留个人喜好/限制/隐身字段、`.bak.pending` 与旧配置键的主动清理（单心不留残留、多人格保护原单心回退 `state.json` 不被改写）；新增外部插件纯只读 `sleep_snapshot(persona_id=None, umo="")`（含 `oversleep` 防提前剧透与关闭态 O(1) 返回）与 `heartbeat_snapshot(persona_id=None, umo="")`（精确 7 字段纯内存 O(1)）协议并在 `emotion_snapshot()` 补齐 `asleep` 布尔位；优化 Web 面板主动说话/念头卡排版、窄屏紧凑显示并升级九维雷达双层液态海浪连线；适配 AstrBot v4.30.5 `resolve_selected_persona` 新签名、`[%None]` 大小写与 `get_persona_v3_by_id`、`AgentWakeupEvent` 定时/后台任务放行、异步 Provider/TTS 优先、`conversations` 别名与 `create_event_writer(link_display=...)` 及 `agent_user_aborted` 中止标记，并修复定向反感同步撤回、单鱼主旧群聊凶句可见性等多项边界问题 |
 | 0.5.9 | 新增「彼此的偏好」（日常与高亲密主动偏好、个人喜好记忆与隐私对话隐藏）、每日作息自然浮动、通宵后鱼主自然对话催睡（疲惫 ≥ 50 可催补睡）、主动开口多模态桥接（表情包试探/顺带配图与语音发送）、高亲密开场预设情景剧本（`/adult 剧本`）与每轮互动选项（`/adult 选项`），以及亲密完成「TA 本场是否高潮」判定门槛、纯前戏深层隔离、场内短暂停顿保活与未高潮退出「不尽兴与记小账」四步闭环；全面精装升级 Web 面板视觉与动效（双主题主动偏好轻卡片流与探索进度、浓烈桃色欲卡与多态粒子、满欲/高潮活体心跳脉冲波、典藏鎏金/简约玻璃卡片风格一键切换、顶栏独立明暗主题切换与亮色壁纸通透优化）；全配置页统一为「你 / TA」白话文案，保持与 0.5.8 一致的成人层代码门控，移除睡眠提示中预计起床时间与离起床倒计时避免角色感知作息安排，并修复偏好边界校验误伤慢回复/重载回复、短暂停顿安全边界、作息边界及 WebUI 滚动复位等多项问题 |
 | 0.5.8 | 拆分 WebUI 念头卡（更名「念头与约定」并升级居中情境空态与空列表隐藏）与「最近的变化」，优化小约定内滚、切人格滚动复位与窄屏展示；新增「午安（`nap`）」事件将白天午觉与夜间晚安区分记录（支持自然午觉表达、已完成时长与完整子句护栏并对齐抓包风味）；敏感偏好触碰池由 12 项扩至 16 项（全池 38 项），补齐裸「摸 / 摸摸」与第二人称自述/被动/施事切换/假设反问/日常非亲密护栏，单轮点亮上限 2 处且优先跨大类保场景余韵；睡眠期间（夜间睡眠、补睡、赖床顺延）不再冒新念头；支持在括号/星号动作描写旁白内的肢体/安抚宾语位置识别当前人格鱼代词（「（抱抱她）」「*摸摸他的头*」「(抱抱TA)」）并结算「想抱抱」念头，纯正文「抱抱她/他/TA」「想她了」一律按第三人拦截防误判；统一 WebUI 与 `/adult status` 自主高潮先到展示名口径 |
 | 0.5.7 | 新增高亲密阶段「TA会自己到达高潮」机制（`intimate_climax.py` + `desire.auto_climax_enabled` / `desire.climax_pace` 一触即潮/偏快/适中/慢热四档、三态精简提示、先敏感后疲软多次高潮、谁先完事判定与概率不服再战〔人设优先〕/鱼主先到TA还想要/场内体力缓回与清空可继续、模型自演同步防重演、软收尾免等 5 分钟与 WebUI/`/adult status` 定性徽章）并全链路解禁小豆豆（阴蒂）与直白胸部互动识别（含 `t_chest` 升级与高潮重点推进）；新增敏感偏好第 3 大类「场景」（12 项全性别场景池、`2+2+2=6` 老档无损补抽、跨轮场景余韵、`/adult trait add` 增量追加与 WebUI 紫罗兰徽章）；新增「分人格设置鱼与鱼主性别」（配置页 `identity.persona_genders` + `/心 性别` 命令 + WebUI 顶栏身份胶囊设置弹窗三端合一写回插件配置并自动裁剪冗余条目，全配置页中性化「她 → TA」）；升级 WebUI 氛围粒子与活体动效（`fx.js`、全页情绪粒子、九维活体呼吸雷达+悬停联动、欲卡 7 阶色温/聚焦颤动/热雾微粒、顶栏动态心率、`±Δ` 滚动浮标、三档动效切换与 18 秒前台自动刷新）；修复私聊 `owner_rest` 清晨到期后午后重复激活及凌晨晚安到期边界；补齐动作块光杆/组合亲密动词、裸句「吻」系与高置信亲密表达并将私聊 4 档升温步长回调至 `0.6 / 1.4 / 2.2 / 3.2`（Issue #16）；修复关心/安慰/夸赞/调情误判责怪并升级 `perception.blame_judge` 为双向消歧（Issue #17），同步完成全量边界审查加固 |
@@ -47,14 +47,17 @@
 
 ## 0.6.0
 
-简介：偏好系统做减法精简，同步完成 AstrBot v4.30.5 管线重构双版本兼容（保持 `>=4.24.2`），并新增外部插件公开只读作息查询接口 `sleep_snapshot()`——完整保留 TA 自身的日常与高亲密主动偏好、成长与小心愿、联系意愿、多鱼主场景归属与 Web 面板双主题卡片；彻底移除「记住你的喜好」、自由文本自动写限制、强制覆写回复与「隐藏偏好相关对话」以根治误判限制与对话劫持；引入无状态当轮拒绝/反感识别与非对人动作排误，补强原生高亲密喊停/撤回同意红线，在读档与启动时主动清理 0.5.9 遗留状态与失效配置键；同时修复 AstrBot v4.30.5 人设解析签名破坏性变更与 `AgentWakeupEvent` 误入钩子问题，加固异步 Provider/TTS、事件化对话回写与新版中止标记兼容，并为生态协作插件提供零副作用、不剧透的实时作息快照。
+简介：偏好系统做减法精简，同步完成 AstrBot v4.30.5 管线重构双版本兼容（保持 `>=4.24.2`），新增外部插件公开只读作息快照 `sleep_snapshot()` 与心跳快照 `heartbeat_snapshot()`，并优化 Web 面板卡片排版与九维雷达海浪动效——完整保留 TA 自身的日常与高亲密主动偏好、成长与小心愿、联系意愿、多鱼主场景归属与 Web 面板双主题卡片；彻底移除「记住你的喜好」、自由文本自动写限制、强制覆写回复与「隐藏偏好相关对话」以根治误判限制与对话劫持；引入无状态当轮拒绝/反感识别与非对人动作排误，补强原生高亲密喊停/撤回同意红线并消除动作旁白及「不用停下」挽留句的误判暂停，在读档与启动时主动清理 0.5.9 遗留状态与失效配置键；同时修复 AstrBot v4.30.5 人设解析签名破坏性变更与 `AgentWakeupEvent` 误入钩子问题，加固异步 Provider/TTS、事件化对话回写与新版中止标记兼容，并为生态协作插件提供零副作用、不剧透的实时作息与心跳只读观测。
 
 ### 新增
 
 - **外部插件公开只读作息快照 `sleep_snapshot(persona_id=None, umo="")`**（`main.py`、`README.md`）：
-  - 在外部通用兼容协议中新增 `sleep_snapshot(persona_id=None, umo="") -> dict`，返回 7 个实时状态字段：`enabled`、`asleep`、`state`（`disabled` / `awake` / `asleep`）、`sleep_type`（`none` / `night` / `early` / `oversleep` / `catch_up_nap`）、`in_nap`、`delayed`（过睡点但因陪聊或高亲密暂缓入睡）、`ts`，不暴露未来预测时刻以保持防剧透与单一真相源；
-  - 内部通过深拷贝 + `preview` 纯只读路径评估，保证 0 状态改写、0 写盘、0 随机抽签，支持单心及多人格按 `persona_id` / `umo` 隔离查询（未迁移冷启默认人格只读回落单心老档，对未知人格绝不建幽灵档）；
+  - 在外部通用兼容协议中新增 `sleep_snapshot(persona_id=None, umo="") -> dict`，返回 7 个实时状态字段：`enabled`、`asleep`、`state`（`disabled` / `awake` / `asleep`）、`sleep_type`（`none` / `night` / `early` / `oversleep` / `catch_up_nap`）、`in_nap`、`delayed`（过睡点但因陪聊或高亲密暂缓入睡）、`ts`，不暴露未来预测时刻以保持防剧透与单一真相源（熬夜顺延起床夜在跨过正常起床点前仍如实返回 `night`，跨过后才报 `oversleep`）；
+  - 关闭态或非法时钟时 O(1) 快速返回 `disabled`（0 读盘、0 时区日志）；开启态通过脱离活状态副本 + `preview` 纯只读路径评估（多人格消除二次深拷贝），保证 0 状态改写、0 写盘、0 随机抽签，支持单心及多人格按 `persona_id` / `umo` 隔离查询（未迁移冷启默认人格只读回落单心老档，对未知人格绝不建幽灵档，并在真实 `context.get_config()` + `timezone="auto"` 下杜绝 `_states` 静默建档）；
   - `emotion_snapshot(persona_id=None, umo="")` 同步新增同源轻量 `asleep` 布尔字段，并将 `in_nap` 与 `asleep` 统一至同一只读作息快照源。
+- **外部插件公开只读心跳快照 `heartbeat_snapshot(persona_id=None, umo="")`**（`main.py`、`README.md`）：
+  - 在外部通用兼容协议中新增纯内存 O(1) 只读 `heartbeat_snapshot(persona_id=None, umo="") -> dict`（不改动 `state.json` 结构与 `STATE_VERSION`、0 读盘、0 写盘、0 状态深拷贝、0 随机抽签、0 日志副作用、不为未知人格建档），返回精确 7 字段：`enabled`（总开关状态，与 `state` 正交）、`state`（`idle` / `running` / `completed`）、`tick_id`（跨重启唯一不透明事件 ID，未跳时为 `""`，调用方直接比对 `!=` 即可防重启序号归零误判）、`source`（`none` / `natural` / `catch_up` / `manual`）、`tick_ts`（最近一次真实心跳结算时间戳）、`persona_id`（单心为空串、多人格为规范化人格 ID）、`ts`（查询时刻时间戳）；
+  - 仅在真实 `_tick()` 完成保存后登记（覆盖自然心跳、离线补算、手动心跳与 WebUI 休眠人格手动心跳，排除 30 秒空轮询、`new_state()` 初始化与休眠唤醒 `wake_from_dormant()` 误算），并通过 `in_flight` 引用计数 + `try ... finally` 精确覆盖周期结算、织梦与主动异步链路收口及并发重入/异常恢复。
 
 ### 改动
 
@@ -68,6 +71,9 @@
 - **0.5.9 遗留状态、备份与配置主动清理**（`preference_runtime.py`、`persona_store.py`、`main.py`）：
   - 新增 `has_legacy_pref_residue()` 与 `_strip_legacy_private_markers()`，在单心读档（含坏档 `.bak` 恢复）与多人格启动全量扫描 `cleanup_legacy_saved_files()` / 按需 `get_or_create_state()` 中自动清掉 `0.5.9` 遗留的 `people`、`prefs / limits / private_history / xp_inquiries / pref_question / pref_once / pref_quiet`、6 位 `flags`、顶层 `last_proactive_private / sleep_catch_dm_last_private`、`chat_checkin.last_private`、`goodnight_notice.last_private`、`doubt_meta.sleep_catch_dm_private`、`dream.snapshot.hide_dialogue` 及各流水行的旧 `private` 标记，同步重写干净的主档与 `.bak` 并删除遗留 `.bak.pending`（干净存档幂等不重写，疑心原生 `doubt_log["private"]` 完整保留，`peek_state` 保持严格只读）；
   - 新增 `_cleanup_legacy_preferences_cfg()`，在 `save_config()` 可用时自动从插件配置删除已下线的 `preferences.memory` / `preferences.hide_dialogue`（写盘失败自动回滚内存改动）。
+- **Web 面板卡片排版优化与九维雷达海浪连线**（`views/heart/`、`pages/heart/`）：
+  - 主动说话卡片改为中部独立滚动区（`.proactive-scroll`）+ 底部固定「替TA跳一次心跳」按钮，将状态胶囊精简为 8 枚紧凑芯片并附完整悬浮详情（零 `innerHTML` 拼接），同步优化桌面卡片等高对齐、窄桌面（`821–1320px`）`.stats` 紧凑排版与 `fmtSpan(sec, compact=true)` 防截断，以及念头列表网格防溢出与 `.ttl` 宽度对齐；
+  - 九维驱动雷达图升级为双层液态海浪连线（`buildWaveRadarPath` 主波面 + 回声波面）：相邻顶点零偏移平滑衔接，加入锐角防夹角挤压护栏（保留 180° 共线边自然波浪起伏），按当前情绪实时驱动波速与幅值，并在 `soft` / `off` 动效档位提供静态波纹降级。
 
 ### 修复
 
@@ -77,7 +83,8 @@
   - **异步 Provider/TTS 与对话存储、中止标记加固**：全链路优先走 `get_using_provider_async(umo)` 与 `get_using_tts_provider_async(umo)`（老版本无缝回退同步接口），明确 4.30.5 移除 `SessionServiceManager` 后由 `provider_tts_settings.enable` + 旧版回退双轨控制会话语音；对话管理器优先读取 `context.conversations` 并回退 `conversation_manager`，`create_event_writer` 在声明 `link_display` 时按平台透传 `webchat` 为 `True`、其余平台为 `False`；`_is_event_stale_or_aborted` 补齐 `agent_user_aborted` 识别（对齐 v4.30.5 `runner.py` 复位 `agent_stop_requested=False` 行为）。
 - **补强原生高亲密喊停与撤回同意红线，并与偏好全停清场联动**（`main.py`、`preference_runtime.py`）：
   - 将 `撤回同意 / 不想继续 / 别碰我 / 离我远点` 纳入原生 `ADULT_STOP_HARD`（对 `别碰我` 额外豁免 `别碰我手机 / 电脑` 等日常物件尾词），将独立整句表达 `住手 / 打住 / 我不愿意 / 不愿意 / 别这样 / 不要这样 / 现在不方便 / 我现在不方便` 纳入 `ADULT_STOP_EXACT`；
-  - `_pref_begin` 与 `_pref_after_consent` 命中 `full_halt` 时同步清理 `session` 的 `scene_at / scene_until / layer_until`，并在 `main.py` 阻断当轮新建同意与活跃高亲密场推进（对「我反感这样」「我想静一静」等表态同步关场），同时保持日常非拒绝句、方案 A 场内短暂停顿与互动选项展开零误伤。
+  - `_pref_begin` 与 `_pref_after_consent` 命中 `full_halt` 时同步清理 `session` 的 `scene_at / scene_until / layer_until`，并在 `main.py` 阻断当轮新建同意与活跃高亲密场推进（对「我反感这样」「我想静一静」等表态同步关场），同时保持日常非拒绝句、方案 A 场内短暂停顿与互动选项展开零误伤；
+  - 修复带「停下」的动作旁白、叙述句与挽留句误判暂停：`_is_adult_stop()`、`_is_adult_stop_hard()` 与 `_is_in_scene_stop_pause()` 改为基于原始 `raw` 剥离行内括号/星号动作描写块（含半/全角混用与嵌套，`ADULT_DISCOMFORT_WORDS` 身体不适词仍无视括号最高优先），并将 `ADULT_STOP_MID`（`停下来 / 停下 / 停一下 / 停一停 / 停止`）由裸子串扫描收紧为白名单祈使整子句匹配，同时在 `_STOP_HEAD_NEG_RE` 补齐 `不用 / 不必`，彻底根治 `(手抚在你的背上沿着曲线慢慢往下到尾椎停下)`、`指尖在耳垂停下来`、`停下动作，抬头看你`、`雨(突然)停下来了` 及 `不用停下 / 你不用停下来` 等误触发，且保持 `(推开你) 停下`、括号外真实叫停与场内短暂停顿 100% 生效。
 - **修复多项删减过渡与边界问题**（`main.py`、`preference_runtime.py`、`preference_growth.py`、`persona_store.py`）：
   - 多人格模式启动初始化时跳过对根路径单心回退备份 `state.json` / `.bak` / `.bak.pending` 的改写；
   - `_load_state()` 与 `get_or_create_state()` 改为在 `_normalize_loaded_state()` 原地清洗之前先检测 `raw_dirty / bak_dirty`，避免仅含嵌套可变字段遗留的旧档因浅拷贝原地修改而漏掉落盘清理；
