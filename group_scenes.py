@@ -346,8 +346,15 @@ class GroupScenes:
         user = turn["text"]
         public["rows"].extend([{"r": "user", "t": user[:500], "ts": turn["ts"]},
                                {"r": "bot", "t": text[:500], "ts": time.time()}])
-        del public["rows"][:-6]
-        public["action"] = "" if turn.get("raw_choice_text") else user
+        if len(public["rows"]) > 6:
+            # 丢弃早期原文，只延续本场地点、姿态、距离和物品。新场沿用原有清理路径。
+            script = self._active_adult_script(umo) or {}
+            public["prior_scene"] = sc.infer_scene(
+                script.get("setting") or "", public["rows"][:-6], prior=public.get("prior_scene")
+            )
+            del public["rows"][:-6]
+        public["numbered"] = bool(turn.get("raw_choice_text"))
+        public["action"] = "" if public["numbered"] else user
         rejected, _ = pg.detect_refusal(public["action"], adult=True)
         public["refused"].update(rejected)
         # 只认本场实际表达的内容。菜单和私聊的发现进度都不作为证据。
@@ -371,4 +378,4 @@ class GroupScenes:
                 for action in pg._observed(line, "xp").values():
                     if action in pg.XP:
                         public["xp"][action] = pg.label("xp", action)
-        self._schedule_intimate_choices_delivery(umo, msg_id=turn["msg_id"])
+        self._schedule_intimate_choices_delivery(umo, msg_id=turn["msg_id"], event=event)

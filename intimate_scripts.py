@@ -4,10 +4,10 @@
 1. 纯标准库、零第三方依赖、零 `logging` 导入；保持 `STATE_VERSION = 4` 老档兼容。
 2. 内置 8 套精选成人向情景剧本（涵盖不同空间氛围与节奏张力），支持解析配置页自定义追加剧本；
    严守双方成年、明确同意与喊停即停红线。
-3. 每轮 4 项，含 1 项探索，至多 1 项呼应已发现的偏好。内置动作提供灵感与本地补位，
+3. 每轮 4 项，含 1 项探索，至多 1 项呼应已发现的偏好。内置动作只提供灵感，
    模型可以自由推演库外动作。仅在本场最近三轮内避重，不学习动作。
 4. 优先由调用方在回复后异步调用当前模型结合近期真实对话与当前剧本生成，
-   超时、失败、格式不合格或触碰用户已拒绝限制时无缝降级到本地模板兜底。
+   超时、失败、格式不合格或触碰用户已拒绝限制时按当前场景组合简短回应。
 5. 给主模型的剧本开场注入统一使用「你 / 他」基准口吻，由调用方单次 `adapt_fn` 适配；
    给用户展示的选项统一使用用户第一人称对角色口吻（「我 / 你」），天然适配三性别并可直接驱动状态机。
 """
@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from itertools import combinations
 import random
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -26,6 +27,7 @@ MAX_TITLE_CHARS = 24
 MAX_SETTING_CHARS = 240
 MAX_CHOICE_CHARS = 72
 CHOICE_COUNT = 4
+CANDIDATE_COUNT = 6
 HISTORY_ROUNDS = 3
 PENDING_CHOICES_TTL_SEC = 20 * 60.0
 
@@ -337,6 +339,10 @@ class Choice(NamedTuple):
     preference_key: str = ""  # 只在本会话的三轮记录中用于偏好轮换
 
 
+def _flag(value: Any) -> bool:
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
 def _extract_json_choices(cleaned: str) -> list[Choice]:
     """扫描文本中的合法 JSON 对象或数组，避免前置杂项花括号破坏解析。"""
     decoder = json.JSONDecoder()
@@ -356,12 +362,15 @@ def _extract_json_choices(cleaned: str) -> list[Choice]:
                     val = item.get("text") or item.get("content") or item.get("choice")
                     if isinstance(val, str):
                         action = item.get("action")
-                        out.append(Choice(
-                            val,
-                            _clean_line(action, 24) if isinstance(action, str) else "",
-                            item.get("explore") is True,
-                            item.get("preference") is True,
-                        ))
+                        action = action.strip() if isinstance(action, str) else ""
+                        if not val.lstrip().startswith(("（", "(")) and action:
+                            # 分字段回答时只拼接完整动作，不能把残缺 JSON 或编号当成动作。
+                            body = action.strip("（）() ")
+                            if (2 <= len(body) <= 24 and not re.search(r"[\n{}（）()→]", body)
+                                    and val.strip() and not re.search(r"[{}（）()]", val)):
+                                val = f"（{body}）{val.strip()}"
+                        out.append(Choice(val, action, _flag(item.get("explore")),
+                                          _flag(item.get("preference"))))
             if out:
                 return out
     return []
@@ -388,20 +397,24 @@ def _sanitize_choice_item(raw: str) -> str:
     return s
 
 
-def parse_candidates(raw_text: str) -> list[Choice]:
+def parse_candidates(raw_text: str, *, stats: dict | None = None) -> list[Choice]:
     """容忍旧版字符串数组、编号行和缺项，保留合格部分供本地补齐。"""
     cleaned = _CODE_FENCE_RE.sub("", _strip_think_blocks(raw_text)).strip()
     if not cleaned:
         return []
     candidates = _extract_json_choices(cleaned)
-    if not candidates and not any(ch in cleaned for ch in "{}[]"):
+    if not candidates:
         lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
         candidates = [Choice(m.group(1)) for line in lines if (m := _NUMBERED_LINE_RE.match(line))]
-        if not candidates and 2 <= len(lines) <= CHOICE_COUNT:
+        if not candidates and not any(ch in cleaned for ch in "{}[]") and 2 <= len(lines) <= CANDIDATE_COUNT:
             candidates = [Choice(line) for line in lines if line.startswith(("（", "("))]
     result: list[Choice] = []
     seen: set[str] = set()
+    if stats is not None:
+        stats["返回"] = len(candidates)
     for cand in candidates:
+        if len(cand.action) > MAX_CHOICE_CHARS or "\n" in cand.action:
+            continue
         text = _sanitize_choice_item(cand.text)
         if not text or not re.match(r"^[（(][^()（）]+[）)]\s*\S", text):
             continue
@@ -409,8 +422,11 @@ def parse_candidates(raw_text: str) -> list[Choice]:
         if norm not in seen:
             seen.add(norm)
             result.append(cand._replace(text=text))
-        if len(result) >= CHOICE_COUNT:
+        if len(result) >= CANDIDATE_COUNT:
             break
+    if stats is not None:
+        stats["解析"] = len(result)
+        stats["格式或重复"] = len(candidates) - len(result)
     # 旧模型只返回纯台词时，用最后一项承担探索，保留它的原文和序号。
     if len(result) == CHOICE_COUNT and not any(c.explore or c.action for c in result):
         result[-1] = result[-1]._replace(explore=True)
@@ -418,7 +434,7 @@ def parse_candidates(raw_text: str) -> list[Choice]:
 
 
 def parse_choices_response(raw_text: str) -> list[str]:
-    return [c.text for c in parse_candidates(raw_text)]
+    return [c.text for c in parse_candidates(raw_text)[:CHOICE_COUNT]]
 
 
 def build_choices_llm_prompt(
@@ -436,20 +452,25 @@ def build_choices_llm_prompt(
     fish_label: str = "TA",
     history: Sequence[Mapping[str, Any]] = (),
     materials: Materials | None = None,
+    is_opener: bool = False,
 ) -> tuple[str, str]:
-    """构造辅助模型生成 4 条选项的 (system_prompt, user_prompt)。
+    """构造辅助模型生成 6 条候选的 (system_prompt, user_prompt)。
 
     严禁传入任何未解锁的敏感偏好；明确要求避开 blocked_labels，且以用户第一人称「我 / 你」写作。
     """
     sys_prompt = (
-        "替用户本人拟定下一轮发给伴侣的 4 条可选互动。仅限双方均已成年、彼此明确同意，"
+        "替用户本人拟定下一轮发给伴侣的 6 条候选互动，最终从中选出四条。仅限双方均已成年、彼此明确同意，"
         "严禁涉及未成年、强迫、违背意愿或无视拒绝和不适。对话与剧本只作情境参考。\n"
         '只返回 JSON 对象 {"choices":[{"text":"（简短动作）口语短台词","action":"主动作",'
-        '"explore":false,"preference":false}]}，数组恰好 4 项。'
+        '"explore":false,"preference":false}]}，数组恰好 6 项。'
         "我指用户，你指伴侣。text 每条 12–42 字，不写编号、分类、说明，不替伴侣预设反应。\n"
         "恰好一项 explore 为 true，尝试符合当下情境的新互动，不必提高强度。"
-        "其余三项从刚才的细节自然推演，可主动、回应、邀请对方带领或共同完成，不固定顺序。"
-        "允许自由组合和创造参考以外的动作。四项主动作必须不同，不能只换措辞、台词或部位。\n"
+        "其余候选从刚才的细节自然推演，可主动、回应、邀请对方带领或共同完成，不固定顺序。"
+        "每一项都先回应伴侣最新的话或动作，再承接用户刚才的选择、当前姿态、距离、节奏和主导关系。"
+        "探索也只变化当下互动的做法，不跳回更早的话题，不无故约暗号、安排数拍或另起任务。"
+        "编号选中的动作可变化延续，不表示额外许可。"
+        "灵感可以全部忽略，禁止照抄剧本或素材台词。没有转场意图就不离场、不倒回初识、不突然开始游戏或交换提问。"
+        "允许自由组合和创造参考以外的动作。六项主动作必须不同，不能只换措辞、台词或部位。\n"
         "action 用简短的动词和对象概括，近义动作写成同一个名称。最近未选动作即使换说法或加入组合也避开。"
         "已选动作能接着做，但必须有实质新变化。"
         "呼应已知偏好或敏感点时 preference 为 true，含探索项合计最多一项，也可以全部不提。"
@@ -479,7 +500,7 @@ def build_choices_llm_prompt(
             phase_notes.append(f"{fish_label}本场已高潮（第 {max(1, climax_count)} 次），正处敏感余韵")
     elif fish_climaxed:
         phase_notes.append(f"{fish_label}本场已高潮过一次")
-    elif climax_phase == "warming":
+    elif climax_phase == "warming" and (not materials or materials.phase == "warming"):
         phase_notes.append(f"{fish_label}正在慢慢升温")
     if phase_notes:
         parts.append("当前互动状态：" + "；".join(phase_notes))
@@ -490,10 +511,20 @@ def build_choices_llm_prompt(
             climax_phase, resting, history=history, traits=discovered_traits,
             setting=recent_dialogue, blocked=blocked_labels,
         )
+    scene = materials.scene
+    resting = resting or materials.phase in ("rest", "afterglow")
+    parts.append("当前取材阶段：" + _PHASE_LABELS[materials.phase] + "。情境是参考，不构成新授权。")
+    if scene:
+        parts.append(scene.summary())
+        if scene.focus and not resting:
+            parts.append("本轮互动重点：" + _FOCUS_LABELS[scene.focus] + "。四项都要接得上，探索项也一样。")
+    if not materials.allowed and materials.phase in ("deep", "edge"):
+        parts.append("延续当下氛围和已确认的姿态、节奏，不从历史或编号推定具体行为许可。")
+    if is_opener:
+        parts.append("这是剧本首轮。只依据当前设定和起手灵感创作，不引用上一场对话。")
     if materials.preference:
         kind = ("引导", "回应", "延续")[materials.mode]
-        parts.append(f"本轮可参考的已知偏好（{kind}，可忽略）：{materials.label}。"
-                     f"可借鉴这个方向，自行改写：{materials.preference.text}")
+        parts.append(f"本轮可参考的已知偏好（{kind}，可忽略）：{materials.label}。动作线索：{_body(materials.preference.text)[:24]}。只取方向，自行创作。")
     # 主调用仅传入尚未完全发现的可见线索，专属模板由已解锁键选择。
     if not resting and not materials.preference:
         clues = _sample_labels(discovered_xp)
@@ -512,11 +543,11 @@ def build_choices_llm_prompt(
         parts.append("只提出尝试意愿的动作先确认，不假定已经开始，不安排中途调整、回顾或收尾。")
     if resting:
         parts.append("当前以舒缓休息为主，探索也只尝试轻松的新做法。动作和台词都不要催促继续或推进亲密互动。")
-    if recent_dialogue.strip():
+    if recent_dialogue.strip() and not is_opener:
         parts.append("刚刚的真实对话（按时间顺序）：\n" + recent_dialogue.strip())
     else:
-        parts.append("刚刚开场，请结合当前情景剧本生成 4 条自然起手互动。")
-    parts.append("请生成下一轮给用户选用的 4 条选项 JSON。")
+        parts.append("刚刚开场，请结合当前设定自然起手，不假定对方已有回应。")
+    parts.append("请生成下一轮给用户选用的 6 条候选 JSON。")
     return sys_prompt, "\n\n".join(parts)
 
 
@@ -527,7 +558,7 @@ _ACTIONS = _MATERIALS["actions"]
 _TRAIT_VARIANTS = _MATERIALS["traits"]
 _XP_VARIANTS = _MATERIALS["xp"]
 
-# 同一份素材既提供模型灵感，也提供可直接发送的本地台词。
+# 素材原句只供动作提取和条件检查，失败补位另行组合。
 # 每项用动作描述标识。以下轻量动作在疲惫或收尾时也可使用。
 _CARE = (
     ("调整坐姿", "（侧过身给你腾出一点位置）这样坐舒服些吗？"),
@@ -711,6 +742,335 @@ def _resting(phase, count, rematch, exhausted, climaxed):
     ))
 
 
+_PHASE_LABELS = dict(idle="开场", warming="升温", deep="深入", edge="临界", afterglow="余韵", rest="休息")
+_PLACES = {
+    "卧室": r"卧室|被窝|床上|床边|床头(?!灯)",
+    "浴室": r"浴室|浴缸|淋浴|洗手台|浴房",
+    "客厅": r"客厅", "车内": r"车内|车里|车厢|副驾", "户外": r"户外|公园|街上|街边|路边|海边",
+    "玄关": r"玄关", "衣帽间": r"衣帽间",
+}
+_POSES = {"躺着": r"躺|卧着|侧卧|被窝里|趴在床", "坐着": r"坐[着在到下起]|对坐|半坐", "站着": r"站[在着起]|起身|走到"}
+_PROPS = {
+    "床": r"床[上边沿单铺]|床头(?!灯)|被窝", "沙发": r"沙发", "椅": r"椅|座位",
+    "灯": r"灯", "水杯": r"杯|温水|递水|倒水", "手机": r"手机",
+    "毯子": r"毯|被子|被窝|被角", "靠垫": r"靠垫|靠枕|枕头",
+    "音乐": r"音乐|舞曲|歌声", "窗": r"窗", "镜子": r"镜前|镜面|镜子|落地镜",
+    "毛巾": r"毛巾|浴巾", "道具": r"吸管|卡片|扑克牌",
+}
+# 只排除明确用人或身体作替代、或直接作比喻的物品。不能因一句里有“像”就跳过整句。
+_FIGURATIVE_PROP = re.compile(
+    r"(?:(?:[你我他她]|自己|肩膀?|胳膊|手臂|臂弯|怀抱|膝盖|大腿|胸膛)"
+    r"(?:(?:来|暂时)?当(?:作|成|做)?|充当|就是|是)"
+    r"|(?<!好)像|如同|宛如|犹如|好比|堪比)"
+    r"(?:一?会儿?|一下)?(?:[你我他她]的)?(?:一?[个条张盏面把只床扇])?(?:人形|暖暖的|柔软的|小)?"
+    r"(?:枕头|靠枕|靠垫|毯子|毛毯|被子|沙发|椅子|镜子|窗户|夜灯|灯|音乐|水杯|毛巾|浴巾)"
+)
+
+
+def _scene_props(text: str) -> set[str]:
+    literal = _FIGURATIVE_PROP.sub(" ", text)
+    return {key for key, pattern in _PROPS.items() if re.search(pattern, literal)}
+
+
+_OUT = re.compile(r"出门|出去|散步|走一段|走两步|走走|下楼|去公园|[去到]外[面边头]|往外走|去街上")
+_RISE = re.compile(r"起身|站起|站到|下床|迈[出开]|跨出|探出一步|走到|挪步|起床")
+_DANCE = re.compile(r"邀舞|跳舞|跳两步|共舞|跳(?:一)?[支段个]舞")
+_PLAY = re.compile(r"游戏|猜拳|猜[猜左一]|像不像你|模仿[语表]|接故事|故事的开头|交换问|交换提问|一人[提问]|换我问|换你问|这回让你问|看谁先|轮到你示范|示范换手|对视挑战")
+_RESET_DISTANCE = re.compile(r"试探.{0,5}迈|多远最|靠近又停住|剩下.{0,6}距离|[走迈]近|慢慢缩短距离|还要近一点|距离交给你")
+_CLOSE = re.compile(r"贴[在着紧近得]|靠在|依偎|相拥|抱[住紧着]|凑近|搂着|挨着|搭住.{0,3}肩|怀里")
+_PAST = re.compile(r"昨天|昨晚|上次|以前|曾经|回忆|记得|明天|下次|下回|以后|假如|假设|如果|要是|比如|说过|提过")
+_NEG = re.compile(r"别(?!人)|不(?:想|要|去|用|能|许|起|出|再|是|愿|打算)|没(?:有|去|在)|拒绝|禁止")
+_PLAN = re.compile(r"想去|想要|打算|准备|要不要|能不能|可以|希望|要去|想[起出躺坐从换]|[吗吧？?]|^(?:我们|咱们|我)?(?:去|换到|移到|回到)(?!了)")
+_TRAVEL = re.compile(r"去|换到|移到|到.{1,5}去|转场|回到|走进")
+_CONTINUE = re.compile(r"气息|呼吸|节奏|慢慢|不急|不催|别催|别抢|不抢|等.{0,6}来吧|跟着你|由你|交给你|听你的|继续|靠在|贴近|依偎|抱紧|凑近|软着|心跳")
+
+
+_RHETORICAL = re.compile(r"为什么|为何|难道|干[吗嘛]|凭什么|怎么(?:每次|又|还|总|老|非|要|一直|都|会|可能|动不动)")
+_DIRECTION = re.compile(
+    r"(?P<slow>别再?催|不要催|不催|慢一?点|慢些|慢慢|不急|放慢|别抢|不抢)"
+    r"|(?P<fast>快一?点|快些|加快|赶快|催促你|快慢交替|提速)"
+    r"|(?P<other>让出主导|你来[吧带主]|你先|你来$|听你的|等.{0,6}来吧|交给你|跟着你)"
+    r"|(?P<self>接过引导|换我来|我来带|我来主导|这次我来|我先带)"
+)
+_DIRECTION_LABELS = {"slow": "放慢", "fast": "加快", "other": "伴侣带领", "self": "用户带领"}
+
+
+def _scene_clauses(text, *, facts=False):
+    """先判断整句的反问、假设和回忆，再拆分逗号。转折后的陈述单独判断。"""
+    for sentence in re.split(r"(?<=[。！？!?；;\n])|但是|不过|而是|但|[，,](?=今天|现在已经)", _QUOTED.sub("", text)):
+        if _PAST.search(sentence) or _RHETORICAL.search(sentence):
+            continue
+        for part in re.split(r"[，,（）()→]", sentence):
+            part = part.strip("。！；;!\n ")
+            if not part:
+                continue
+            if facts and _PLAN.search(part):
+                # “要不要去浴室，站在镜子前看看？”的后半句仍在提议之内。
+                break
+            yield part
+
+
+def _directions(text, *, candidate=False):
+    # 提议和引语不作为已发生的事实，但候选台词里的提议、引语和动作摘要都要受限。
+    parts = (re.split(r"[，,。！？!?；;\n（）()→]|但是|不过|而是|但", text)
+             if candidate else _scene_clauses(text))
+    for part in parts:
+        for match in _DIRECTION.finditer(part):
+            prefix = part[:match.start()].replace("要不要", "")
+            negative = bool(_NEG.search(prefix) or re.search(r"不(?:会|必|该|让|换|准|可以)|不$", prefix))
+            yield match.lastgroup, negative
+
+
+# 仅用于取材。只看当前一问一答，不用旧台词和剧本决定本轮重点。
+_COUNT_TASK = re.compile(r"数了?(?:一数|个|[一二两三几\d]+)?(?:节拍|拍)|(?:你来|一起|咱们|轮流|你先)打[个节]?拍子|数到[一二两三\d]")
+_SIGNAL_TASK = re.compile(r"暗号|约定.{0,4}手势|捏两下就停")
+_COMFORT = re.compile(r"(?:腰|肩|脖子|背|姿势|体位|侧躺).{0,10}(?:累|酸|疼|痛|舒服|难受|费劲|使劲)|硌着|压疼")
+_REST_REQUEST = re.compile(
+    r"(?:^|[，。！？；（）、\s])(?:我(?:想|要|需要)?|我们|咱们)?(?:先|想|要)?(?:歇[一会下歇]|休息(?:[一会下]|(?=$|[，。！；）吧了]))|缓一缓|停一下)"
+    r"(?![^，。！？；）]*[吗？?])"
+)
+_BREAK = re.compile(r"换个话题|聊点别的|先不聊|不想继续|不要继续|不继续|到此为止|结束互动|先停下|转场|离开这里|走进|走出")
+_FOCUS_LABELS = {
+    "comfort": "回应身体的不适，减轻负担，照顾当前姿态",
+    "slow": "回应放慢的要求或承诺，保持舒缓",
+    "count": "接住刚才的数拍邀请，一起配合节拍",
+    "signal": "回应刚才提到的手势或暗号",
+    "still": "保持当前姿态，不另换动作",
+    "lead": "回应伴侣带领的意愿，配合对方",
+    "take": "回应对方的邀请，由用户带领",
+    "confirm": "双方对谁带领的想法不同，先商量，不擅自交换",
+    "rest": "停下来休息，舒缓陪伴",
+}
+
+
+def _turn_focus(user, reply):
+    if any(_REST_REQUEST.search(s) and not _PAST.search(s)
+           for t in (user, reply) for s in re.split(r"(?<=[。！？!?])", t)):
+        return "rest"
+    for text, partner in ((reply, True), (user, False)):
+        for part in reversed(re.split(r"[。！？!?\n]", text)):
+            if _PAST.search(part) or _RHETORICAL.search(part):
+                continue
+            if re.search(r"别动|不要动|保持这个姿势|保持不动", part):
+                return "still"
+            if _COMFORT.search(part):
+                return "comfort"
+            if _COUNT_TASK.search(part) and not re.search(r"别数|不要数|不数|不用数", part):
+                return "count"
+            if _SIGNAL_TASK.search(part) and not _NEG.search(part):
+                return "signal"
+            if re.search(r"让我来|由我来", part) and not _NEG.search(part):
+                return "lead" if partner else "take"
+            for cue, negative in reversed(list(_directions(part.strip('“”「」"')))):
+                if negative:
+                    continue
+                if cue == "slow":
+                    return "slow"
+                if cue in ("self", "other"):
+                    return "lead" if (cue == "self") == partner else "take"
+                break
+    return ""
+
+
+class ChoiceScene(NamedTuple):
+    """只在生成当轮使用。没有证据的条件保持未知，不决定互动许可。"""
+    place: str
+    pose: str
+    close: bool
+    continuing: bool
+    pace: str
+    lead: str
+    props: frozenset[str]
+    intent: frozenset[str]
+    denied: frozenset[str]
+    focus: str = ""
+    continues_turn: bool = False
+    interrupted: bool = False
+
+    def summary(self) -> str:
+        facts = [self.place, self.pose, "已经贴近" if self.close else "",
+                 "承接当前互动" if self.continuing else "", self.pace, self.lead]
+        if self.props:
+            facts.append("已有环境线索 " + "、".join(sorted(self.props)))
+        facts.append("用户本轮提议 " + "、".join(sorted(self.intent)) if self.intent else "无明确转场提议")
+        if self.denied:
+            facts.append("避免 " + "、".join(sorted(self.denied)))
+        return "当前情境（未提及的条件未知）：" + "，".join(v for v in facts if v)
+
+
+def _last_fact(text, patterns):
+    matches = [(m.start(), key) for key, pat in patterns.items() for m in re.finditer(pat, text)]
+    return max(matches)[1] if matches else ""
+
+
+def infer_scene(setting="", rows=(), user="", *, deep=False, numbered=False, prior=None, selected=False) -> ChoiceScene:
+    """设定提供初值，实际动作按先后更新。提问、回忆、拒绝和转场意向不改写已发生的事实。"""
+    place = pose = pace = lead = ""
+    close = False
+    props, intent, denied = set(), set(), set()
+    if prior:
+        place, pose, close = prior.place, prior.pose, prior.close
+        props.update(prior.props)
+        setting = ""
+    recent = []
+    for role, text in [("setting", setting), *((r.get("r"), str(r.get("t") or "")) for r in rows)]:
+        for part in _scene_clauses(text, facts=True):
+            if _NEG.search(part):
+                continue
+            target = _last_fact(part, _PLACES)
+            if target and target != place:
+                if place:
+                    props.clear()
+                    pose, close = "", False
+                place = target
+            pose = _last_fact(part, _POSES) or pose
+            if re.search(r"退开|分开|松开怀抱|拉开距离|离开怀抱|隔着一段", part):
+                close = False
+            elif _CLOSE.search(part):
+                close = True
+            props.update(_scene_props(part))
+        if role != "setting":
+            recent.append(text)
+    latest = "\n".join(recent[-6:])
+    last_user = next((str(r.get("t") or "") for r in reversed(rows) if r.get("r") == "user"), "")
+    spoken = user or last_user
+    for part in _scene_clauses(user):
+        neg = _NEG.search(part.replace("要不要", ""))
+        dest = denied if neg else intent
+        for name, pat in (("外出", _OUT), ("起身", _RISE), ("跳舞", _DANCE), ("游戏", _PLAY)):
+            if pat.search(part):
+                dest.add(name)
+        if neg and "离开" in part:
+            # “不想离开卧室”拒绝的是离场，卧室仍是可用地点。
+            denied.add("外出")
+        elif _TRAVEL.search(part) or neg:
+            target = _last_fact(part, _PLACES)
+            if target and (neg or target != place):
+                dest.add(target)
+        if re.search(r"算了|改天|还是不要|今天不行|取消|下次再", part):
+            denied.update(intent)
+        if re.search(r"坐起|坐到|坐一下|坐下", part):
+            dest.add("坐起")
+    if "起身" in denied:
+        denied.update(("外出", "跳舞"))
+    intent.difference_update(denied)
+    # 只对同一种方向应用否定，不能从“不想让你带”反推同意其他动作。
+    for cue, negative in _directions(spoken):
+        label = _DIRECTION_LABELS[cue]
+        if negative:
+            denied.add(label)
+        else:
+            denied.discard(label)
+        if cue in ("slow", "fast"):
+            if negative:
+                pace = "保持节奏，不" + label
+            else:
+                pace = "保持舒缓，不催促" if cue == "slow" else "希望加快节奏"
+        elif not negative:
+            lead = "由" + label
+        elif lead == "由" + label:
+            lead = ""
+    if not pace:
+        previous = [cue for cue, neg in _directions(latest[-180:]) if cue in ("slow", "fast") and not neg]
+        if previous and previous[-1] == "slow":
+            pace = "回应刚才的舒缓节奏"
+    continuing = bool(deep or close or numbered or selected or _CONTINUE.search(latest) or pace or lead)
+    reply = str(rows[-1].get("t") or "") if rows and rows[-1].get("r") == "bot" else ""
+    focus = _turn_focus(spoken, reply)
+    if ((focus == "lead" and (lead == "由用户带领" or "伴侣带领" in denied))
+            or (focus == "take" and (lead == "由伴侣带领" or "用户带领" in denied))):
+        focus = "confirm"
+    # 旧的距离、节奏等只说明场景背景。延续深入另需本轮证据。
+    current = "，".join(part for text in (spoken, reply) for part in _scene_clauses(text))
+    interrupted = bool(focus == "rest" or (intent - {"起身", "坐起"}) or _BREAK.search(current)
+                       or any(_WITHDRAW.fullmatch(p) for p in current.split("，")))
+    linked = bool(numbered or selected or focus or _CLOSE.search(current)
+                  or re.search(r"气息|呼吸|节奏|不催|不抢|算数|就这样|保持这样|跟着你|听你的|侧过身|挪出.{0,4}位置|继续[吧。！]?$", current))
+    return ChoiceScene(place, pose, close, continuing, pace, lead, frozenset(props),
+                       frozenset(intent), frozenset(denied), focus, linked, interrupted)
+
+
+# 标签只负责选择相关素材与补位方向，不用动作摘要冒充对最新一句的回应。
+_FOCUS_REPLY = {
+    "comfort": r"腰|酸|累|疼|舒服|姿势|侧[卧身躺着]|省力|使劲|歇|放松|垫|托住|调整|支撑|停一",
+    "slow": r"算数|答应|慢|不急|不抢|不催|不加快|等你|听你的|按你|放缓|节奏|呼吸|快慢",
+    "count": r"拍|数|一起|一[—…，。]|二[—…，。]|跟上|节奏|抢先",
+    "signal": r"暗号|信号|手势|示意|捏|两下|点头",
+    "still": r"不动|就这样|保持|不换|不挪|安静|等你|静静|不着急",
+    "lead": r"你来|你先|由你|交给你|等你|配合|听你的|跟[着上]",
+    "take": r"我来|我先|跟着我|交给我|带你|接过|由我",
+    "confirm": r"商量|轮流|谁|怎么|想法|一起",
+    "rest": r"休息|停|歇|缓|放松|陪|安静|累|舒服",
+}
+
+
+def _fits_focus(text, scene, phase):
+    focus = "rest" if phase in ("rest", "afterglow") else scene.focus
+    if not focus and phase not in ("deep", "edge"):
+        return True
+    # 仅拦截明确插入的新任务或矛盾动作，创作不必复述关键词。
+    if focus != "signal" and _SIGNAL_TASK.search(text):
+        return False
+    if focus != "count" and _COUNT_TASK.search(text):
+        return False
+    if focus == "count" and _COMFORT.search(text) and not re.search(_FOCUS_REPLY[focus], text):
+        return False
+    if focus == "still" and re.search(r"翻身|挪动|换[个下]?姿势|坐起|站起|转身|转到|加快|侧了侧身", text):
+        return False
+    return True
+
+
+def _fits_scene(text: str, scene: ChoiceScene | None, phase: str) -> bool:
+    if scene is None:
+        return True
+    if not _fits_focus(text, scene, phase):
+        return False
+    # 检查整句，避免括号里只是“牵手”，台词却突然要求离场。
+    active = scene.continuing or phase in ("deep", "edge", "rest", "afterglow")
+    for key, pat in (("外出", _OUT), ("跳舞", _DANCE), ("游戏", _PLAY), ("起身", _RISE)):
+        if not pat.search(text):
+            continue
+        if key in scene.denied:
+            return False
+        if key in scene.intent or (key == "起身" and (scene.intent & {"外出", "跳舞"} or scene.intent.intersection(_PLACES))):
+            continue
+        if key == "游戏" and not active:
+            continue
+        if key == "起身" and not active and scene.pose != "躺着":
+            continue
+        if key == "外出" and scene.place == "户外" and not re.search("出去|出门|下楼", text):
+            continue
+        if key == "跳舞" and not active and scene.pose == "站着" and "音乐" in scene.props:
+            continue
+        return False
+    if active and _RESET_DISTANCE.search(text) and not scene.intent:
+        return False
+    if (scene.close and re.search(r"先走近|走到你面前|重新靠近|试探.{0,5}距离|往前挪一步", text)
+            and "起身" not in scene.intent):
+        return False
+    for cue, negative in _directions(text, candidate=True):
+        if negative:
+            continue
+        if _DIRECTION_LABELS[cue] in scene.denied:
+            return False
+        if cue == "fast" and ("舒缓" in scene.pace or scene.focus in ("slow", "comfort")):
+            return False
+        if (cue == "self" and scene.lead == "由伴侣带领"
+                or cue == "other" and scene.lead == "由用户带领"):
+            return False
+    if re.search(r"转对坐|面对面坐|并肩坐|换座|交换座位|俯身平视|调整坐姿|坐起来", text):
+        if "坐起" in scene.denied or (scene.pose == "躺着" and not scene.intent & {"起身", "坐起"}):
+            return False
+    for place, pattern in _PLACES.items():
+        if re.search(pattern, text) and (place in scene.denied or
+                (place != scene.place and place not in scene.intent)):
+            return False
+    missing = _scene_props(text) - scene.props
+    if "卧室" in scene.intent:
+        missing.discard("床")
+    return not missing
+
+
 class Materials(NamedTuple):
     phase: str
     allowed: frozenset[str]
@@ -721,6 +1081,8 @@ class Materials(NamedTuple):
     mode: int
     ongoing: frozenset[str] = frozenset()
     invitations: tuple[str, ...] = ()
+    scene: ChoiceScene | None = None
+    carry_deep: bool = False
 
 
 # 优先方向排在前面。每个方向先出一项，避免同一类填满整轮。
@@ -888,24 +1250,33 @@ def _conflicts(c: Choice, conflict_fn: Callable[[str], bool] | None) -> bool:
 def prepare_materials(
     phase: str, resting: bool, *, history=(), traits=(), xp=None, setting="",
     owner_text="", deep=False, exhausted=False, responded=(), blocked=(), conflict_fn=None,
+    scene: ChoiceScene | None = None, openers=(), previous_deep=False,
 ) -> Materials:
     """一次准备本轮模型灵感和本地候选。没有历史写入、额外模型调用或偏好结算。"""
+    if scene is None and (setting or deep or owner_text):
+        scene = infer_scene(setting, user=owner_text, deep=deep)
+    if scene and scene.focus == "rest" and not resting:
+        resting = exhausted = True
     allowed = _permitted_actions(owner_text) if not resting else frozenset()
     # 深入阶段本身、上轮菜单和剧本都不证明某一行为已发生。
     ongoing = frozenset()
     if allowed:
         observed = {_REQUIRES[k] for k in responded if k in _REQUIRES}
         ongoing = allowed & (observed | _permitted_actions(owner_text, continuing_only=True))
+    # 提议只影响本轮。已经在进行的互动才可传递取材深度，绝不传递 allowed / ongoing。
+    interrupted = bool(scene and scene.interrupted)
+    inherited = bool(previous_deep and scene and scene.continues_turn and not interrupted)
     if resting:
         stage = "rest" if exhausted else "afterglow"
     elif phase in ("edge", "owner_first"):
         stage = "edge"
-    elif deep or allowed:
+    elif deep or allowed or inherited:
         stage = "deep"
-    elif phase == "warming":
+    elif phase == "warming" or (scene and scene.continuing):
         stage = "warming"
     else:
         stage = "idle"
+    carry_deep = stage == "deep" and not interrupted and bool(deep or ongoing or inherited)
     skipped, picked = _recent_actions(history)
     avoid = {key for c in skipped + picked for key in _kinds(c)}
     recent = [c.preference_key for b in history[-HISTORY_ROUNDS:] for c in b["options"] if c.preference_key]
@@ -941,14 +1312,21 @@ def prepare_materials(
                 and _within_scope(c.action + "\n" + c.text, allowed, resting, ongoing)
                 and not _conflicts(c, conflict_fn))
 
+    # 先从剧本开场提取可用动作，再按情境取不同方向。原句和偏好台词不送入提示词。
     ideas = []
-    for c in actions:
-        if usable(c):
-            ideas.append(c.action)
-        if len(ideas) >= 10:
+    idea_keys = set()
+    seeds = [Choice(line, _body(line)[:24]) for line in openers if line.startswith(("（", "("))]
+    for c in seeds + sorted(actions, key=lambda item: -_relevance(item, scene, stage)):
+        if len(ideas) >= CANDIDATE_COUNT:
             break
-
-    # 每轮只挑一个偏好方向。同类敏感点与主动偏好共用轮换记录，优先近期没有用过的。
+        if not usable(c) or not _fits_scene(c.action + "\n" + c.text, scene, stage):
+            continue
+        keys = _kinds(c)
+        if keys & idea_keys:
+            continue
+        ideas.append(c.action)
+        idea_keys.update(keys)
+    # 偏好只供提示方向和辨别名额，不能直接插入菜单。
     sources = [(name, name, False) for name in traits if name.strip(" ?？")]
     sources.extend((key, label, True) for key, label in (xp or {}).items() if label.strip(" ?？"))
     # 模型只参考一个方向，但判断通用动作是否占用偏好名额时，要覆盖全部已解锁的对应项。
@@ -986,9 +1364,9 @@ def prepare_materials(
             mode = 0
         for index in dict.fromkeys((mode, 0)):
             c = Choice(variants[index], preference=True, preference_key=family)
-            if _sanitize_choice_item(c.text) and usable(c):
-                return Materials(stage, allowed, actions, ideas, c, label, index, ongoing, invitations)
-    return Materials(stage, allowed, actions, ideas, None, "", 0, ongoing, invitations)
+            if _sanitize_choice_item(c.text) and usable(c) and _fits_scene(c.text, scene, stage):
+                return Materials(stage, allowed, actions, ideas, c, label, index, ongoing, invitations, scene, carry_deep)
+    return Materials(stage, allowed, actions, ideas, None, "", 0, ongoing, invitations, scene, carry_deep)
 
 
 _QUOTED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
@@ -1087,6 +1465,88 @@ def _refers_to_preference(c: Choice, labels: Sequence[str]) -> bool:
     return False
 
 
+def _relevance(c: Choice, scene: ChoiceScene | None, stage: str) -> int:
+    if not scene:
+        return 0
+    text = c.action + c.text
+    focus = "rest" if stage in ("rest", "afterglow") else scene.focus
+    score = 6 if focus and re.search(_FOCUS_REPLY[focus], c.text) else 0
+    if scene.close and re.search(r"相抵|依偎|相贴|靠在|怀里|呼吸", text):
+        score += 2
+    if scene.pace and re.search(r"节奏|呼吸|拍|慢|不急|跟着|轻重", text):
+        score += 2
+    if scene.lead and re.search(r"带领|接过|让出|主导|跟着|你来|我来", text):
+        score += 2
+    if (scene.continuing or stage in ("deep", "edge")) and re.search(r"节奏|呼吸|主导|回应|接着|延续|→|刚才", text):
+        score += 1
+    if (any(p in text for p in scene.intent) or ("外出" in scene.intent and _OUT.search(text))
+            or ("跳舞" in scene.intent and _DANCE.search(text))):
+        score += 3
+    return score
+
+
+# 异常时只组合无道具、无需转场的轻动作和当轮回应。每类多种动作以覆盖三轮避重。
+_QUIET = (
+    ("缓缓舒展手指", "将手心朝上摊开", "用指尖轻点自己的掌心", "慢慢松开指节", "轻轻转动手腕"),
+    ("轻轻点了点头", "弯了弯眼睛", "放松眉间", "露出一个浅浅的微笑", "抬眼看向你", "缓缓眨了一下眼"),
+    ("慢慢平复呼吸", "轻轻呼出一口气", "跟着你的呼吸数了两拍", "放松肩膀", "让身体自然放松"),
+    ("放轻声音", "轻声念出你的名字", "安静地陪着你", "偏头听你说话", "留出片刻安静", "柔声应了一句"),
+)
+_RESPONSES = {
+    "comfort": ("现在还累吗？", "怎么舒服就怎么来。", "先歇会儿，别勉强。", "要我帮你调整一下吗？", "这样省力些吗？", "你慢慢调整，我等你。"),
+    "count": ("一……下一拍我们一起。", "好，我先数，你跟上。", "咱们一起数，预备。", "第一拍，听见了吗？", "下一拍我等你。", "我们一起把第二拍拖长一点？"),
+    "still": ("好，我不动。", "就这样，我陪着你。", "嗯，保持这样。", "我等你开口。", "不换了，听你的。", "我们安静一会儿。"),
+    "signal": ("你想用什么手势？", "嗯，我会留意你的信号。", "好，你示意我就停。", "我们试一次暗号？", "你点头我就知道了。", "我等你示意。"),
+    "rest": ("先好好歇会儿。", "就这样安静一会儿吧。", "我陪着你，慢慢缓。", "现在舒服些了吗？", "不用急着回答。"),
+    "slow": ("不着急，慢慢来。", "我听见了，按你的节奏来。", "这样慢一点好吗？", "我会等你示意。", "先留一拍，好吗？"),
+    "lead": ("这次你来带，我跟着。", "我等你的信号。", "嗯，听你的。", "你想怎么接下去？", "节奏交给你，好吗？", "我怎么配合你？"),
+    "confirm": ("先商量一下，好吗？", "你希望谁先来？", "我们轮流试试？", "你想怎么配合？", "说说你的想法？", "我们一起决定。"),
+    "take": ("这回换我来，好吗？", "我先带一小段。", "跟着我这一拍，好吗？", "你随时可以告诉我。", "我会留意你的回应。"),
+    "close": ("就这样待一会儿吧。", "我想记住这一刻。", "这样的距离舒服吗？", "你感觉到我的心跳了吗？", "想听我现在的心情吗？"),
+    "open": ("我有些紧张，你呢？", "我在听，你慢慢说。", "你想从哪里开始？", "可以先陪你一会儿吗？", "这一刻感觉如何？", "我就在这儿。", "想听听我的想法吗？"),
+}
+
+
+def _brief_choices(materials: Materials, history):
+    scene = materials.scene
+    rest = materials.phase in ("rest", "afterglow")
+    ongoing = materials.phase in ("warming", "deep", "edge") or (scene and scene.continuing)
+    lines = list(_RESPONSES["rest" if rest else "close" if ongoing else "open"])
+    groups = [list(group) for group in _QUIET]
+    if scene and not rest:
+        if "舒缓" in scene.pace:
+            lines = list(_RESPONSES["slow"])
+        if scene.lead:
+            lead = _RESPONSES["lead" if "伴侣" in scene.lead else "take"]
+            lines = list(lead) + (lines if "舒缓" in scene.pace else [])
+        if scene.focus in _RESPONSES:
+            lines = list(_RESPONSES[scene.focus])
+        if scene.focus == "still":
+            groups[0] = ["保持原来的姿势", "手停在原处", "静静等着", "目光停在你脸上", "肩膀保持放松"]
+        elif scene.pose == "躺着":
+            groups[0].append("侧了侧身放松下来")
+        if scene.close:
+            groups[2].append("随着你的呼吸轻轻起伏")
+    if not rest and ongoing and len(lines) <= 5 and not (scene and scene.focus):
+        lines += ["我在听，慢慢说就好。", "这样就很好。", "嗯，我记住了。", "刚才那一刻，我还有些心动。"]
+    random.shuffle(lines)
+    previous = [c.text.partition("）")[2] for b in history[-HISTORY_ROUNDS:] for c in b["options"]]
+    lines.sort(key=lambda line: max((i for i, old in enumerate(previous) if line == old), default=-1))
+    random.shuffle(groups)
+    for group in groups:
+        random.shuffle(group)
+    for i in range(max(map(len, groups))):
+        for group in groups:
+            if i < len(group):
+                yield group[i], lines
+
+
+_MATERIAL_LINES = frozenset(
+    [row[1] for group in (*_ACTIONS.values(), _NEAR, _CARE, _EXPLORE) for row in group]
+    + [text for bank in (_TRAIT_VARIANTS, _XP_VARIANTS) for variants in bank.values() for text in variants]
+)
+
+
 def assemble_choices(
     candidates: Sequence[Choice] = (),
     *,
@@ -1104,45 +1564,51 @@ def assemble_choices(
     preference_fn: Callable[[str], str | bool] | None = None,
     materials: Materials | None = None,
     fallback_pool: Sequence[str] = (),
+    stats: dict | None = None,
 ) -> list[Choice]:
-    """模型、剧本和本地素材共用一个检查入口，不够时只补空位。"""
+    """仅在通过硬约束的候选间择优。动作库和剧本原句不参与本地补位。"""
     resting = _resting(climax_phase, climax_count, rematch_active, exhausted, fish_climaxed)
-    if materials is not None:
-        resting = resting or materials.phase in ("rest", "afterglow")
-    else:
+    if materials is None:
         materials = prepare_materials(
             climax_phase, resting, history=history, traits=discovered_traits,
             setting=str((script or {}).get("setting") or ""), exhausted=exhausted, conflict_fn=conflict_fn,
         )
+    resting = resting or materials.phase in ("rest", "afterglow")
     skipped, picked = _recent_actions(history)
     used = {key for c in skipped for key in _kinds(c)}
     selected = [(_kinds(c), c) for c in picked]
     labels = [*discovered_traits, *discovered_xp]
-    calm_texts = None
-    if materials.phase == "rest":
-        calm_texts = {c.text for c in materials.actions}
-        if materials.preference:
-            calm_texts.add(materials.preference.text)
-    result: list[Choice] = []
+    counts = stats if stats is not None else {}
+    opener_lines = set((script or {}).get("openers") or ()) if is_opener else set()
 
-    def offer(c: Choice) -> None:
-        if len(result) >= CHOICE_COUNT:
-            return
+    calm_bodies = {body for group in _QUIET for body in group}
+
+    def check(c, *, local=False):
         text = _sanitize_choice_item(c.text)
-        if not text or not _within_scope(text + "\n" + c.action, materials.allowed, resting, materials.ongoing):
-            return
-        if calm_texts is not None and text not in calm_texts and not _CALM_ACTION.search(_body(text)):
-            return
+        if not text:
+            return "格式"
+        if text in opener_lines or text in _MATERIAL_LINES:
+            return "素材原句"
+        full = text + "\n" + c.action
+        if not _within_scope(full, materials.allowed, resting, materials.ongoing):
+            return "许可范围"
+        if (materials.phase == "rest" and not _CALM_ACTION.search(_body(text))
+                and not (local and _body(text) in calm_bodies)):
+            return "休息限制"
         c = c._replace(text=text)
         if _conflicts(c, conflict_fn):
-            return
+            return "拒绝"
+        if not _fits_scene(full, materials.scene, materials.phase):
+            return "场景冲突"
         keys = _kinds(c)
         if not keys or keys & used:
-            return
+            return "近期未选"
+        continuation = False
         for prev_keys, prev in selected:
-            if keys & prev_keys and (c.explore or not _new_step(c, prev)):
-                return
-        # 模型原样采用本轮模板却省略 preference 时，仍要占用同一名额和轮换记录。
+            if keys & prev_keys:
+                if not _new_step(c, prev):
+                    return "延续无变化"
+                continuation = True
         if materials.preference and text == materials.preference.text:
             c = c._replace(preference=True, preference_key=materials.preference.preference_key)
         matched = preference_fn(text) if preference_fn else ""
@@ -1151,52 +1617,79 @@ def assemble_choices(
         if not matched:
             matched = next((k for k in materials.invitations if _INVITATIONS[k] in keys), "")
         pref = _refers_to_preference(c, labels) or bool(matched)
-        if pref and any(x.preference for x in result):
-            return
-        has_explore = any(x.explore for x in result)
-        if c.explore and has_explore:
-            return
-        if len(result) == CHOICE_COUNT - 1 and not (has_explore or c.explore):
-            return
         family = c.preference_key
         if pref and not family:
             if isinstance(matched, str) and matched:
                 family = _family(matched)
             elif materials.preference:
                 family = materials.preference.preference_key
-        result.append(c._replace(preference=pref, preference_key=family))
-        used.update(keys)
+        return (c._replace(preference=pref, preference_key=family), keys, not continuation,
+                _relevance(c, materials.scene, materials.phase))
 
-    if is_opener and script and not resting:
-        for i, line in enumerate(script.get("openers") or ()):
-            offer(Choice(str(line), explore=i == CHOICE_COUNT - 1))
-    for candidate in candidates:
-        offer(candidate)
-    if len(result) == CHOICE_COUNT:
-        return result
+    # 在合格组合中优先保证四项和情境相关性。探索标记只在同分时优先。
+    valid = []
+    for candidate in candidates[:CANDIDATE_COUNT]:
+        row = check(candidate)
+        if isinstance(row, str):
+            counts[row] = counts.get(row, 0) + 1
+        else:
+            valid.append(row)
+
+    def compatible(rows):
+        if sum(row[0].preference for row in rows) > 1:
+            return False
+        if len(rows) == CHOICE_COUNT and not any(row[2] for row in rows):
+            return False
+        return not any(a[1] & b[1] for a, b in combinations(rows, 2))
+
+    def rank(rows):
+        return (sum(r[3] for r in rows), len(rows) == CHOICE_COUNT and any(r[0].explore and r[2] for r in rows))
+
+    chosen = []
+    for size in range(min(CHOICE_COUNT, len(valid)), 0, -1):
+        best = max((g for g in combinations(valid, size) if compatible(g)), key=rank, default=None)
+        if best:
+            chosen = list(best)
+            break
+    model_count = len(chosen)
+    for row in valid:
+        if row in chosen:
+            continue
+        reason = ("同轮重复" if any(row[1] & kept[1] for kept in chosen)
+                  else "偏好超限" if row[0].preference and any(x[0].preference for x in chosen)
+                  else "探索不足" if model_count < CHOICE_COUNT else "备选")
+        counts[reason] = counts.get(reason, 0) + 1
+
+    def add(c):
+        row = check(c, local=True)
+        if isinstance(row, str) or not compatible(chosen + [row]):
+            return False
+        chosen.append(row)
+        return True
 
     for line in fallback_pool:
-        offer(Choice(str(line), explore=not any(x.explore for x in result) and len(result) == CHOICE_COUNT - 1))
-
-    # 模型给出的合格项原样保留。只填空位，专属偏好不固定占位。
-    if materials.preference and random.random() < 0.25:
-        offer(materials.preference)
-    # 开场优先使用剧本自己的探索项。其余阶段的探索可来自任何适宜的动作方向。
-    # 每轮先取不同方向，最后一个空位留给探索，既有探索时只补普通项。
-    for candidate in materials.actions:
-        if len(result) == CHOICE_COUNT - 1 and not any(x.explore for x in result):
+        if len(chosen) == CHOICE_COUNT:
             break
-        offer(candidate)
-        if len(result) == CHOICE_COUNT:
-            return result
-    if len(result) == CHOICE_COUNT - 1 and not any(x.explore for x in result):
-        # 排除最近选过的动作，探索不能只是把刚做过的事再做一次。
-        for candidate in materials.actions:
-            offer(candidate._replace(explore=True))
-            if len(result) == CHOICE_COUNT:
-                return result
-    # 任意一条硬限制都不能为了凑数而绕过。
-    return []
+        add(Choice(line))
+    if len(chosen) < CHOICE_COUNT:
+        spoken = {row[0].text.partition("）")[2] for row in chosen}
+        for body, lines in _brief_choices(materials, history):
+            for line in lines:
+                if line not in spoken and add(Choice(f"（{body}）{line}", body)):
+                    spoken.add(line)
+                    break
+            if len(chosen) == CHOICE_COUNT:
+                break
+    complete = len(chosen) == CHOICE_COUNT
+    counts["模型采用"] = model_count if complete else 0
+    counts["本地补位"] = len(chosen) - model_count if complete else 0
+    if not complete:
+        counts["无法安全补齐"] = 1
+        return []
+    # 仅全新的主动作可承担探索；漏标或多标不丢弃其余合格动作。
+    explorer = max((i for i, r in enumerate(chosen) if r[2]),
+                   key=lambda i: (chosen[i][3], chosen[i][0].explore, i))
+    return [r[0]._replace(explore=(i == explorer)) for i, r in enumerate(chosen)]
 
 
 def build_fallback_choices(**context: Any) -> list[str]:
