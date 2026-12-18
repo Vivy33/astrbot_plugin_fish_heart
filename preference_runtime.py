@@ -1687,9 +1687,12 @@ class PreferenceRuntime:
             return []
         if wish["kind"] == "xp" and not self._pref_xp(pref, session, target, now):
             return []
-        text = pg.clue(pref, wish["kind"], wish["key"])
-        return [{"kind": "preference", "kind_cn": "小心愿", "text": self._adapt_ui(text),
-                 "pending": True, "expires": wish["expires"], "ttl_total": 21600}]
+        text, how = pg.wish_card(pref, wish["kind"], wish["key"])
+        row = {"kind": "preference", "kind_cn": "小心愿", "text": self._adapt_ui(text),
+               "pending": True, "expires": wish["expires"], "ttl_total": 21600}
+        if how:
+            row["how"] = self._adapt_ui(how)
+        return [row]
 
     def _pref_lines(self, umo="", *, group=False):
         data = self._pref_display(umo, group=group)

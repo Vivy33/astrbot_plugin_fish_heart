@@ -4,10 +4,8 @@
 1. 纯标准库、零第三方依赖、零 `logging` 导入；保持 `STATE_VERSION = 4` 老档兼容。
 2. 内置 8 套精选成人向情景剧本（涵盖不同空间氛围与节奏张力），支持解析配置页自定义追加剧本；
    严守双方成年、明确同意与喊停即停红线。
-3. 每轮 3 条「动作 + 短台词自然融合」选项按三种节奏分档：
-   - ① 顺势推进 / 加深节奏
-   - ② 温柔贴近 / 顺着情绪或已摸清的敏感与主动偏好（绝不剧透未解锁的 `???` 敏感偏好）
-   - ③ 放慢喘息 / 温柔试探或高潮后顺势收尾
+3. 每轮 4 项，含 1 项探索，至多 1 项呼应已发现的偏好。内置动作提供灵感与本地补位，
+   模型可以自由推演库外动作。仅在本场最近三轮内避重，不学习动作。
 4. 优先由调用方在回复后异步调用当前模型结合近期真实对话与当前剧本生成，
    超时、失败、格式不合格或触碰用户已拒绝限制时无缝降级到本地模板兜底。
 5. 给主模型的剧本开场注入统一使用「你 / 他」基准口吻，由调用方单次 `adapt_fn` 适配；
@@ -20,12 +18,15 @@ import json
 import random
 import re
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
 MAX_CUSTOM_SCRIPTS = 20
 MAX_TITLE_CHARS = 24
 MAX_SETTING_CHARS = 240
 MAX_CHOICE_CHARS = 72
+CHOICE_COUNT = 4
+HISTORY_ROUNDS = 3
 PENDING_CHOICES_TTL_SEC = 20 * 60.0
 
 _THINK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
@@ -38,9 +39,9 @@ _NUMBERED_LINE_RE = re.compile(
     r"^\s*(?:[1-9][\.、\)）:：\s]+|[①②③④⑤⑥⑦⑧⑨]\s*|[-*•]\s+)(.+?)\s*$"
 )
 _CHOICE_SELECT_RE = re.compile(
-    r"^(?:选\s*)?(?:([1-3])|([１-３])|([①②③]))$"
+    r"^(?:选\s*)?(?:([1-4])|([１-４])|([①②③④]))$"
 )
-_FULLWIDTH_DIGITS = {"１": 1, "２": 2, "３": 3, "①": 1, "②": 2, "③": 3}
+_FULLWIDTH_DIGITS = {"１": 1, "２": 2, "３": 3, "４": 4, "①": 1, "②": 2, "③": 3, "④": 4}
 
 # 内置 8 套成人向情景剧本：
 # - summary 面向用户目录展示，以「她」为基准，调用方单次 adapt_ui 适配三性别；
@@ -57,6 +58,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（放下杯子，伸手扣住你的腰把你拉进怀里）雨一时半会儿停不了，今晚别躲着我。",
             "（指腹轻轻擦过你发烫的脸颊，凑近你耳边低声说）脸怎么这么红，是酒劲上来了，还是因为我靠太近？",
             "（把毯子往你肩上拢了拢，掌心贴着你后背轻轻摩挲）冷不冷？靠过来点，让我抱一会儿。",
+            "（用手指在起雾的窗上画了半颗心）剩下那一半，你来补好不好？",
         ),
     },
     {
@@ -69,6 +71,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（翻身把你圈进被窝里，低头吻住你的唇）离起床还早，先把昨晚欠我的补上。",
             "（手顺着被子滑过去环住你的腰，把额头抵在你颈窝蹭了蹭）还困吗？声音听起来好软。",
             "（指尖轻轻拨开你脸颊边的碎发，笑着看你）再赖十分钟床好不好，就让我这么抱着你。",
+            "（把闹钟往后拨了五分钟）多出来的这五分钟，咱们怎么过？",
         ),
     },
     {
@@ -81,6 +84,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（把你轻轻抵在洗手台边，手掌贴上你温热的腰侧）刚洗完澡怎么比刚才还香，别急着出去。",
             "（拿干毛巾搭在你肩头，顺势低头吻上你泛红的颈侧）脖子还湿着呢，我帮你擦干好不好？",
             "（从身后环住你，下巴轻轻搁在你肩上看着雾蒙蒙的镜子）水汽好重，站在里面是不是有点热？",
+            "（在镜面的雾气上写下一个字）猜猜我下一笔想写什么？",
         ),
     },
     {
@@ -93,6 +97,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（从身后扣住你的腰贴紧，贴着你耳朵低声说）别闭眼，抬头看看镜子里的自己有多好看。",
             "（双臂从背后环住你，唇角轻轻蹭过你的耳垂）心跳怎么跳得这么快，我还没做什么呢。",
             "（站在你身后帮你理了理衣领，目光在镜子里与你对上）紧张了？不喜欢看镜子的话，转过身看着我也行。",
+            "（伸手在镜前比了个相框）要是能留下这一瞬间，你想摆什么表情？",
         ),
     },
     {
@@ -105,6 +110,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（反手合上门，把你轻轻按在门背上深吻下去）忍了一整天，现在终于只剩我们两个了。",
             "（进门就把你紧紧抱进怀里，把脸埋在你肩头深深吸了口气）好想你，今天有没有想我？",
             "（脱下外套拉住你的手往屋里走，拇指摩挲着你的手背）这么晚还在等我？先别忙，过来让我抱抱。",
+            "（从口袋里摸出一张车票）猜猜今天哪一站开始，我就想见你了？",
         ),
     },
     {
@@ -117,6 +123,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（手指勾住你的衣领轻轻往下一拉，低头贴近你的锁骨）这件不用换了，我觉得现在这样就很好。",
             "（指尖顺着你后背缓缓滑过，帮你理好领口却没松手）躲什么，我只是想离你近一点。",
             "（靠在门边把你圈在身前，笑着低声问）挑了半天还没选好？要不要干脆别换了，陪我待会儿？",
+            "（挑了两件不同颜色的衬衫）你替我挑一件，我也替你选一件，怎么样？",
         ),
     },
     {
@@ -129,6 +136,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（解开安全带侧身倾过来，指尖抬起你的下巴吻上去）别急着下车，再在车里陪我待一会儿。",
             "（伸手牵住你放在身侧的手，十指相扣往自己这边拉近）车里是不是有点安静得让人心跳加速？",
             "（调低座椅靠背，把你往怀里轻轻一带）今天折腾累了吧，靠在我肩上缓一会儿再回去。",
+            "（打开车里的歌单）挑一首你想听的吧，听完这首我们再走。",
         ),
     },
     {
@@ -141,6 +149,7 @@ PRESET_SCRIPTS: tuple[dict[str, Any], ...] = (
             "（靠在床头冲你伸出手，目光直直锁住你）今晚听你的，过来坐到我腿上，想做什么都可以。",
             "（轻轻拉住你的指尖往唇边一吻，语气温柔又纵容）别紧张，今晚节奏全交给你，你想从哪儿开始？",
             "（拍了拍身边的位置，微笑着看着你）过来靠着我，今晚不急，你舒服怎么来就怎么来。",
+            "（把一枚硬币放在掌心）你定正反面，我来猜，猜错了听你安排。",
         ),
     },
 )
@@ -199,6 +208,7 @@ def parse_custom_scripts(raw_items: Any) -> list[dict[str, Any]]:
                     "（顺势把你拉近怀里，低头贴近你的呼吸）刚才的气氛刚好，今晚别躲着我。",
                     "（轻轻牵住你的手，凑近你耳边放轻声音）现在这里只有我们两个，放松点好不好？",
                     "（把你往身侧轻轻一揽，目光温柔地看着你）不急，先靠在我怀里缓一会儿，看你想怎么开始。",
+                    "（用手指在空中勾出一道弧线）来，接着我这一笔往下画。",
                 ),
                 "custom": True,
             }
@@ -289,7 +299,7 @@ def build_script_prompt_block(
 def match_choice_selection(
     raw_text: str, choices: Sequence[str] | None
 ) -> tuple[int, str]:
-    """严格识别用户回复的独立序号（1/2/3、选1/选2/选3、①/②/③），绝不误截普通句子。"""
+    """严格识别用户回复的独立序号（1 至 4、选1 至 选4、① 至 ④），绝不误截普通句子。"""
     if not choices:
         return 0, ""
     cleaned = str(raw_text or "").strip().strip("。.!！~～、，, ")
@@ -317,7 +327,17 @@ def _strip_think_blocks(raw: str) -> str:
     return s.strip()
 
 
-def _extract_json_choices(cleaned: str) -> list[str]:
+class Choice(NamedTuple):
+    """仅供本轮检查和短期避重使用。展示、编号展开都只使用 text。"""
+
+    text: str
+    action: str = ""
+    explore: bool = False
+    preference: bool = False
+    preference_key: str = ""  # 只在本会话的三轮记录中用于偏好轮换
+
+
+def _extract_json_choices(cleaned: str) -> list[Choice]:
     """扫描文本中的合法 JSON 对象或数组，避免前置杂项花括号破坏解析。"""
     decoder = json.JSONDecoder()
     starts = [m.start() for m in re.finditer(r"[\{\[]", cleaned)][:24]
@@ -328,14 +348,20 @@ def _extract_json_choices(cleaned: str) -> list[str]:
             continue
         raw_list = obj.get("choices") if isinstance(obj, dict) else obj
         if isinstance(raw_list, list):
-            out: list[str] = []
+            out: list[Choice] = []
             for item in raw_list:
                 if isinstance(item, str):
-                    out.append(item)
+                    out.append(Choice(item))
                 elif isinstance(item, Mapping):
                     val = item.get("text") or item.get("content") or item.get("choice")
                     if isinstance(val, str):
-                        out.append(val)
+                        action = item.get("action")
+                        out.append(Choice(
+                            val,
+                            _clean_line(action, 24) if isinstance(action, str) else "",
+                            item.get("explore") is True,
+                            item.get("preference") is True,
+                        ))
             if out:
                 return out
     return []
@@ -351,7 +377,7 @@ def _sanitize_choice_item(raw: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     # 去掉可能残留的分类标签前缀，如「推进：」「温柔贴近：」「放慢节奏：」
     s = re.sub(
-        r"^(?:(?:顺势)?推进|加深(?:节奏)?|升温|温柔(?:贴近|安抚|试探)?|贴近|安抚|放慢(?:节奏|呼吸)?|收尾|试探|选项\s*[1-3一二三]|节奏\s*[1-3一二三])\s*[：:｜|\-]\s*",
+        r"^(?:(?:顺势)?推进|加深(?:节奏)?|升温|温柔(?:贴近|安抚|试探)?|贴近|安抚|放慢(?:节奏|呼吸)?|收尾|试探|探索(?:项)?|选项\s*[1-4一二三四]|节奏\s*[1-4一二三四])\s*[：:｜|\-]\s*",
         "",
         s,
     ).strip()
@@ -362,47 +388,37 @@ def _sanitize_choice_item(raw: str) -> str:
     return s
 
 
-def parse_choices_response(raw_text: str) -> list[str]:
-    """从模型输出中提取恰好 3 条合法预设互动选项；不合格时返回空列表以触发本地兜底。"""
-    if not raw_text:
-        return []
-    cleaned = _strip_think_blocks(str(raw_text))
-    cleaned = _CODE_FENCE_RE.sub("", cleaned).strip()
+def parse_candidates(raw_text: str) -> list[Choice]:
+    """容忍旧版字符串数组、编号行和缺项，保留合格部分供本地补齐。"""
+    cleaned = _CODE_FENCE_RE.sub("", _strip_think_blocks(raw_text)).strip()
     if not cleaned:
         return []
-
-    # 1) 优先尝试 JSON（支持 {"choices": [...]} 或 [...]，兼容前后夹杂说明或花括号）
     candidates = _extract_json_choices(cleaned)
-
-    # 2) 回退按编号行解析
-    if len(candidates) < 3:
-        candidates = []
-        for line in cleaned.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            m = _NUMBERED_LINE_RE.match(line)
-            if m:
-                candidates.append(m.group(1))
-        if len(candidates) < 3:
-            plain_lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
-            if len(plain_lines) == 3:
-                candidates = plain_lines
-
-    result: list[str] = []
+    if not candidates and not any(ch in cleaned for ch in "{}[]"):
+        lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        candidates = [Choice(m.group(1)) for line in lines if (m := _NUMBERED_LINE_RE.match(line))]
+        if not candidates and 2 <= len(lines) <= CHOICE_COUNT:
+            candidates = [Choice(line) for line in lines if line.startswith(("（", "("))]
+    result: list[Choice] = []
     seen: set[str] = set()
     for cand in candidates:
-        item = _sanitize_choice_item(cand)
-        if not item:
+        text = _sanitize_choice_item(cand.text)
+        if not text or not re.match(r"^[（(][^()（）]+[）)]\s*\S", text):
             continue
-        norm = re.sub(r"\s+", "", item)
-        if norm in seen:
-            continue
-        seen.add(norm)
-        result.append(item)
-        if len(result) == 3:
+        norm = re.sub(r"\s+", "", text)
+        if norm not in seen:
+            seen.add(norm)
+            result.append(cand._replace(text=text))
+        if len(result) >= CHOICE_COUNT:
             break
-    return result if len(result) == 3 else []
+    # 旧模型只返回纯台词时，用最后一项承担探索，保留它的原文和序号。
+    if len(result) == CHOICE_COUNT and not any(c.explore or c.action for c in result):
+        result[-1] = result[-1]._replace(explore=True)
+    return result
+
+
+def parse_choices_response(raw_text: str) -> list[str]:
+    return [c.text for c in parse_candidates(raw_text)]
 
 
 def build_choices_llm_prompt(
@@ -418,22 +434,29 @@ def build_choices_llm_prompt(
     discovered_xp: Sequence[str] = (),
     blocked_labels: Sequence[str] = (),
     fish_label: str = "TA",
+    history: Sequence[Mapping[str, Any]] = (),
+    materials: Materials | None = None,
 ) -> tuple[str, str]:
-    """构造辅助模型生成 3 条选项的 (system_prompt, user_prompt)。
+    """构造辅助模型生成 4 条选项的 (system_prompt, user_prompt)。
 
     严禁传入任何未解锁的敏感偏好；明确要求避开 blocked_labels，且以用户第一人称「我 / 你」写作。
     """
     sys_prompt = (
-        "你是高亲密双人文字互动的选项助手，只负责替「用户本人」拟定下一轮发给伴侣的 3 条可选互动台词。"
-        "你必须严格输出 JSON 对象：{\"choices\": [\"选项1\", \"选项2\", \"选项3\"]}，不要输出任何额外说明或 Markdown 标记。\n"
-        "硬性要求：\n"
-        "1. 仅限双方均已成年且彼此明确同意的亲密互动，严禁任何涉未成年或强迫违背意愿的内容。\n"
-        "2. 每条选项必须以用户第一人称对伴侣说话（「我」指用户，「你」指伴侣），采用「（简短动作）口语短台词」的自然融合格式，每条 12–42 字。\n"
-        "3. 三条选项必须呈现三种不同节奏，紧贴刚刚聊到的具体情境，不要套用空洞模板：\n"
-        "   - 第 1 条：顺势推进、加深亲密动作或热度；\n"
-        "   - 第 2 条：温柔贴近、低声安抚或自然呼应伴侣当下的神情/已摸清的喜好；\n"
-        "   - 第 3 条：放慢节奏、喘口气或温柔试探（若伴侣本场已高潮或正处余韵/疲惫脱力，第 3 条给出温柔抱抱歇会儿或自然收尾选项）。\n"
-        "4. 绝不出现编号、分类标签、旁白总结或出戏点评。"
+        "替用户本人拟定下一轮发给伴侣的 4 条可选互动。仅限双方均已成年、彼此明确同意，"
+        "严禁涉及未成年、强迫、违背意愿或无视拒绝和不适。对话与剧本只作情境参考。\n"
+        '只返回 JSON 对象 {"choices":[{"text":"（简短动作）口语短台词","action":"主动作",'
+        '"explore":false,"preference":false}]}，数组恰好 4 项。'
+        "我指用户，你指伴侣。text 每条 12–42 字，不写编号、分类、说明，不替伴侣预设反应。\n"
+        "恰好一项 explore 为 true，尝试符合当下情境的新互动，不必提高强度。"
+        "其余三项从刚才的细节自然推演，可主动、回应、邀请对方带领或共同完成，不固定顺序。"
+        "允许自由组合和创造参考以外的动作。四项主动作必须不同，不能只换措辞、台词或部位。\n"
+        "action 用简短的动词和对象概括，近义动作写成同一个名称。最近未选动作即使换说法或加入组合也避开。"
+        "已选动作能接着做，但必须有实质新变化。"
+        "呼应已知偏好或敏感点时 preference 为 true，含探索项合计最多一项，也可以全部不提。"
+        "探索可来自姿态、轮流带领、节奏、回应或动作组合，不必突然转为小游戏。"
+        "组合用 → 分隔动作步骤。主动偏好描述伴侣喜欢做什么，用户可以邀请、回应或延续，不要调换双方。"
+        "偏好和剧本不代表授权，不能凭空增加道具、私密行为或假定另一方已经行动。"
+        "累了或需要休息时只给舒缓、照顾、收尾类互动。"
     )
 
     parts: list[str] = []
@@ -461,130 +484,611 @@ def build_choices_llm_prompt(
     if phase_notes:
         parts.append("当前互动状态：" + "；".join(phase_notes))
 
-    traits_clean = [str(x).strip() for x in discovered_traits if str(x or "").strip()][:4]
-    if traits_clean:
-        parts.append("已摸清的伴侣敏感点（仅作自然参考，不必硬塞）：" + "、".join(traits_clean))
-
-    xp_clean = [str(x).strip() for x in discovered_xp if str(x or "").strip()][:4]
-    if xp_clean:
-        parts.append("已发现的伴侣高亲密偏好：" + "、".join(xp_clean))
-
-    blocked_clean = [str(x).strip() for x in blocked_labels if str(x or "").strip()][:8]
-    if blocked_clean:
-        parts.append(
-            "严格禁区（用户此前明确拒绝或暂停以下动作/场景，三条选项都绝不能触碰）："
-            + "、".join(blocked_clean)
+    resting = _resting(climax_phase, climax_count, rematch_active, exhausted, fish_climaxed)
+    if materials is None:
+        materials = prepare_materials(
+            climax_phase, resting, history=history, traits=discovered_traits,
+            setting=recent_dialogue, blocked=blocked_labels,
         )
+    if materials.preference:
+        kind = ("引导", "回应", "延续")[materials.mode]
+        parts.append(f"本轮可参考的已知偏好（{kind}，可忽略）：{materials.label}。"
+                     f"可借鉴这个方向，自行改写：{materials.preference.text}")
+    # 主调用仅传入尚未完全发现的可见线索，专属模板由已解锁键选择。
+    if not resting and not materials.preference:
+        clues = _sample_labels(discovered_xp)
+        if clues:
+            parts.append("仅依据已经知道的线索，不推测隐藏内容：" + clues[0])
+    if blocked_labels:
+        parts.append("本轮已拒绝的动作，全部避开：" + "、".join(blocked_labels))
 
+    skipped, picked = _recent_actions(history)
+    if skipped:
+        parts.append("最近三轮未选，不能重复：" + "、".join(_describe(c) for c in skipped))
+    if picked:
+        parts.append("最近选过，延续要有新变化：" + "、".join(_describe(c) for c in picked))
+    parts.append("动作灵感（可自由发挥，不必逐项采用）：" + "、".join(materials.ideas))
+    if materials.allowed - materials.ongoing:
+        parts.append("只提出尝试意愿的动作先确认，不假定已经开始，不安排中途调整、回顾或收尾。")
+    if resting:
+        parts.append("当前以舒缓休息为主，探索也只尝试轻松的新做法。动作和台词都不要催促继续或推进亲密互动。")
     if recent_dialogue.strip():
         parts.append("刚刚的真实对话（按时间顺序）：\n" + recent_dialogue.strip())
     else:
-        parts.append("刚刚开场，请结合当前情景剧本生成 3 条自然起手互动。")
-
-    parts.append("请生成下一轮给用户选用的 3 条选项 JSON。")
+        parts.append("刚刚开场，请结合当前情景剧本生成 4 条自然起手互动。")
+    parts.append("请生成下一轮给用户选用的 4 条选项 JSON。")
     return sys_prompt, "\n\n".join(parts)
 
 
-_TRAIT_SAFE_HINTS: dict[str, str] = {
-    "耳垂与耳根": "（凑近轻轻吻了吻你的耳垂，压低声音）这里是不是最敏感？",
-    "颈侧与锁骨": "（低头在你的颈侧与锁骨流连轻吻）呼吸怎么一下子乱了？",
-    "腰侧与后腰": "（掌心顺着你的腰侧轻轻摩挲，把你拢紧）别躲，放松交给我。",
-    "手腕与指尖": "（轻扣住你的手腕，低头亲了亲你的指尖）手怎么有点发颤？",
-    "后颈与发际": "（指腹穿过发丝轻揉你的后颈，贴近低声唤你）放松点，慢慢来。",
-    "眉眼与唇角": "（指尖轻抚过你的眼尾，温柔吻住你的唇角）看着我，别闭眼。",
-    "肩胛与脊背": "（掌心贴着你的脊背缓缓安抚，把你拥入怀里）靠在我身上就好。",
-    "胸部与胸口": "（指尖温柔贴近你的胸口，感受你急促的心跳）心跳跳得这么快。",
-    "小腹与侧腹": "（温热的掌心轻轻抚过你的小腹，放慢动作）别紧绷，跟着呼吸来。",
-    "大腿与膝弯": "（指腹顺着你的腿侧轻轻滑过，低声问你）这里也会怕痒吗？",
+# 素材独立存放，三条偏好台词依次用于引导、回应、延续。只在模块加载时读取一次。
+with Path(__file__).with_name("intimate_materials.json").open(encoding="utf-8") as _file:
+    _MATERIALS = json.load(_file)
+_ACTIONS = _MATERIALS["actions"]
+_TRAIT_VARIANTS = _MATERIALS["traits"]
+_XP_VARIANTS = _MATERIALS["xp"]
+
+# 同一份素材既提供模型灵感，也提供可直接发送的本地台词。
+# 每项用动作描述标识。以下轻量动作在疲惫或收尾时也可使用。
+_CARE = (
+    ("调整坐姿", "（侧过身给你腾出一点位置）这样坐舒服些吗？"),
+    ("放松肩膀", "（松了松绷着的肩膀）刚刚我也有点紧张，你呢？"),
+    ("放慢呼吸", "（慢慢吐出一口气）跟我一起缓一缓吧。"),
+    ("安静守候", "（安静地坐在你身边）不用急着说话，我们待一会儿。"),
+    ("理好碎发", "（把落在你眼前的碎发理好）这样就不会挡住你了。"),
+    ("递水", "（递给你一杯温水）先润润嗓子吧。"),
+    ("盖好毯子", "（把毯子往你那边拉了拉）这样暖和些吗？"),
+    ("垫好靠枕", "（把靠枕垫在你身后）试试这个高度怎么样？"),
+    ("调暗灯光", "（把灯调暗一档）这样的光会不会柔和一点？"),
+    ("擦汗", "（抽出纸巾擦去额上的汗）你也要一张吗？"),
+    ("整理衣领", "（理了理自己的衣领）我们慢慢来，今天不赶时间。"),
+    ("收起手机", "（把手机调成静音收起来）这会儿谁也打扰不了我们。"),
+    ("闭眼休息", "（闭上眼睛歇了一会儿）你想在这儿多待一会儿吗？"),
+    ("伸懒腰", "（慢悠悠伸了个懒腰）一下子松快好多。"),
+    ("后退留空", "（往后退开一点）你觉得多远最自在？"),
+    ("听你讲完", "（歪着头听你说）刚才那半句我还想听完。"),
+    ("微笑回应", "（忍不住冲你笑了一下）我很喜欢刚才那一刻。"),
+    ("点头示意", "（认认真真地点点头）嗯，就按你觉得舒服的来。"),
+    ("放轻音量", "（把声音放轻了些）现在最想让我为你做点什么？"),
+    ("转向对方", "（把身子转向你）刚才有哪一刻让你特别安心吗？"),
+)
+
+_NEAR = (
+    ("牵手", "（伸手牵住你的手）这样走一小段好不好？"),
+    ("拥抱", "（张开双臂等着你）想要一个拥抱吗？"),
+    ("对视", "（抬起眼睛和你对视）你刚才是不是有话想说？"),
+    ("轻吻", "（轻轻吻了吻你的脸颊）这次换你来选下一步？"),
+    ("靠近", "（往你身边靠近一点）这个距离刚好吗？"),
+    ("额头相抵", "（把额头轻轻抵上你的额头）让我这样待几秒。"),
+    ("并肩", "（挪到你身旁和你并肩）从你这边看过去，好像有点不一样。"),
+    ("轻拍后背", "（轻轻拍了拍你的背）慢慢来，我在这里。"),
+    ("轻抚", "（指腹轻抚过你的手背）刚刚你也感觉到了吗？"),
+    ("勾小指", "（朝你勾起小指）要不要给今晚做个小约定？"),
+    ("相贴掌心", "（把掌心贴在你的掌心）比比看谁的手更暖。"),
+    ("邀请带领", "（朝你摊开双手）接下来你来带路，我跟着你。"),
+    ("偏头倾听", "（把耳朵侧向你）刚才那句话，再说给我听一次好吗？"),
+    ("轻唤名字", "（轻轻唤了一声你的名字）你喜欢我这么叫你吗？"),
+    ("换个位置", "（指了指我刚才的位置）要不要换个位置试试？"),
+    ("探出一步", "（试探着迈出一小步）剩下这点距离交给你，好不好？"),
+    ("邀请落座", "（拍了拍我旁边的空位）过来坐一会儿吗？"),
+    ("挽起胳膊", "（轻轻挽起你的胳膊）和我一起慢慢走吧。"),
+)
+
+# 探索也可以很轻。特意保留足够多不依赖道具、场景或身体接触的做法。
+_EXPLORE = (
+    ("哼旋律", "（哼起一小段旋律）猜得到我唱的是哪首歌吗？"),
+    ("指尖打拍", "（用指尖敲出两声轻轻的节拍）下一拍换你来接。"),
+    ("空中画图", "（在空中画了半个圆）你会把它接成什么？"),
+    ("手影", "（用两只手比出一只小鸟的影子）它要飞去哪儿？"),
+    ("眨眼暗号", "（朝你眨了两下眼）把这个当成我们的小暗号怎么样？"),
+    ("模仿表情", "（学着你刚刚的表情）像不像？轮到你学我啦。"),
+    ("猜左右手", "（把两只手背到身后）猜我哪只手比了个心？"),
+    ("交换问题", "（竖起一根手指）一人问一个小问题，你先来？"),
+    ("倒数许愿", "（掰着手指数到三）一起许个小愿望吧。"),
+    ("手指取景", "（两手比了个相框）你想把现在的哪一幕留下来？"),
+    ("接故事", "（清了清嗓子）要是这一刻是故事的开头，下一句呢？"),
+    ("约定手势", "（比了个只有我们懂的手势）给这个手势起个名字吧。"),
+    ("看口型", "（无声地动了动嘴唇）看口型，猜猜我说了什么？"),
+    ("听环境声", "（侧耳听了几秒周围的声音）你先听到了什么？"),
+    ("选颜色", "（环顾四周挑了个颜色）要用一种颜色形容现在，你选哪种？"),
+    ("同时说答案", "（举起三根手指）数到三，一起说出现在最想做的事？"),
+    ("猜心情", "（托着下巴端详你）让我猜猜你现在的心情，猜对了点点头。"),
+    ("描轮廓", "（隔着一点距离描出你的轮廓）你猜我最先画的是哪里？"),
+)
+
+# 与已知动作同义的常见说法。主动作有时写在括号外的邀请里。
+_ALIASES = {
+    "牵手": r"牵.{0,6}(?:手|指尖)|牵[住起着你]|(?:握|拉).{0,6}(?:手(?!机|帕|表|套|臂|心)|指尖)|十指.{0,2}扣|回握",
+    "拥抱": r"拥抱|抱(?!怨|歉|枕|拳)|搂|揽.{0,5}[腰肩怀你]|环住|一揽|张开双臂|(?:拉|带|拥|圈|拢|按|偎).{0,6}怀",
+    "对视": r"对视|目光.{0,6}(?:对上|交汇)|(?:看|望|注视|凝视).{0,5}(?:眼睛|双眼|双眸|眼眸)",
+    "轻吻": r"吻(?!合)|亲(?:亲|你|了|一|上|下|住|着)",
+    "靠近": r"靠近|凑近|贴近|贴贴|靠过[去来]|靠到.{0,5}身边|贴紧",
+    "额头相抵": r"额头.{0,6}[抵贴碰]|[抵贴碰].{0,6}额头",
+    "轻拍后背": r"拍.{0,6}(?:背|肩)",
+    "轻抚": r"轻抚|抚摸|摸摸|摩挲|抚过|轻揉|揉了揉",
+    "勾小指": r"拉钩|勾.{0,5}小指",
+    "相贴掌心": r"(?:掌心|手心).{0,5}贴|贴.{0,4}(?:掌心|手心)",
+    "邀请带领": r"摊开双手|你来(?:主导|带路|带领)|节奏交给你",
+    "轻唤名字": r"[唤喊叫念].{0,7}(?:名字|昵称|小名)",
+    "邀请落座": r"拍.{0,8}(?:空位|身边|旁边|位置)",
+    "递水": r"[倒递拿端送].{0,8}(?:水|茶|杯)",
+    "盖好毯子": r"[拢盖拉披裹].{0,6}(?:毯|被)|(?:毯|被).{0,6}[拢盖拉披裹]",
+    "理好碎发": r"[拨理顺捋撩].{0,8}(?:发丝|头发|碎发|头顶|发梢)",
+    "调暗灯光": r"[开关调熄拧].{0,6}灯|灯.{0,4}[暗亮]",
+    "擦汗": r"擦.{0,8}汗",
+    "整理衣领": r"理.{0,6}(?:领|衣服)",
+    "放慢呼吸": r"深呼吸|吐.{0,4}气|[调放稳缓].{0,5}呼吸",
+    "闭眼休息": r"闭.{0,3}眼|合上双眼",
+    "微笑回应": r"笑了笑|微笑|冲你笑",
+    "放轻音量": r"放轻.{0,4}声音|压低.{0,4}声音|声音放轻",
+    "哼旋律": r"哼.{0,8}(?:旋律|歌|曲|调)|哼唱",
+    "指尖打拍": r"[敲叩打].{0,10}(?:拍|节奏|桌|掌心|手心)|敲了敲|轻叩",
+    "空中画图": r"(?:空中|玻璃|窗上|雾气|镜面|窗户).{0,8}[画绘勾写]|画.{0,6}(?:半|圆|图案|爱心)",
+    "眨眼暗号": r"眨.{0,4}眼",
+    "手指取景": r"比.{0,4}(?:相框|取景框)",
+    "拉窗帘": r"[拉掀开合].{0,5}窗帘",
+    "开窗": r"[开推拉].{0,4}窗(?!帘|边)|窗户.{0,4}打开",
+    "挪椅子": r"[挪拉搬移].{0,5}椅",
+    "走到窗边": r"[走去来].{0,5}窗[边前旁]",
+    "放松肩膀": r"松.{0,5}肩[膀头]",
+    "挽起胳膊": r"挽.{0,6}(?:胳膊|手臂)",
+    "并肩": r"并肩|肩并肩",
+    "收起手机": r"收.{0,5}手机|手机.{0,6}(?:静音|收起)",
+    "伸懒腰": r"伸.{0,4}懒腰",
+    "点头示意": r"点.{0,2}头",
+    "后退留空": r"后退|退后|退开",
+    "转向对方": r"转向你|转过身",
+    "偏头倾听": r"耳朵侧向|偏头听",
+    "换个位置": r"换.{0,3}位置",
+    "猜左右手": r"手背到身后|猜.{0,6}哪只手",
+    "看口型": r"看口型|无声.{0,6}嘴唇",
+    "听环境声": r"侧耳听|听.{0,6}周围的声音",
+    "模仿表情": r"[学仿].{0,6}表情",
+    "侧卧相向": r"侧卧|侧躺|侧身躺",
+    "并肩转对坐": r"面对面坐|对坐",
+    "倚肩": r"靠.{0,5}肩[头上膀]|倚肩",
+    "随音乐轻晃": r"(?:节拍|音乐|旋律).{0,5}轻晃|慢舞",
+    "让出主导": r"让出主导|邀请带领|(?:主导权|主动权|节奏)交给你|你来(?:带|主导)|由你(?:来)?带领",
+    "接过引导": r"我来带|换我带|接过主导|由我主导|(?:主导权|主动权|节奏)交给我",
+    "呼吸合拍": r"合.{0,4}呼吸|同步呼吸|一起呼吸|呼吸.{0,3}(?:合拍|同步)|跟着.{0,3}呼吸",
+    "快慢交替": r"一快一慢|先快后慢|快慢交替|时快时慢",
+    "轻重交替": r"一轻一重|轻重交替",
+    "口交": r"口交",
+    "手部刺激": r"手部刺激|手部爱抚|手上的爱抚|用手爱抚",
+    "性交": r"性交|插入式|插入体内",
+    "耳语": r"耳语|耳[边畔旁].{0,5}(?:说|低|轻声)|悄悄话",
+}
+_PATTERNS = [(name, re.compile(pattern)) for name, pattern in _ALIASES.items()]
+# 从用户视角邀请 TA 带领，对应 TA 主动带领的偏好；反向邀请同理。
+_INVITATIONS = {
+    "x_lead": "让出主导", "x_yield": "接过引导", "x_sync": "呼吸合拍",
+    "x_gaze": "对视", "hand": "牵手", "hug": "拥抱", "kiss": "轻吻",
+}
+_INVITE_KINDS = frozenset(_INVITATIONS.values())
+
+
+def _body(text: str) -> str:
+    match = re.match(r"^[（(]([^()（）]+)[）)]", text)
+    return match.group(1) if match else text
+
+
+def _describe(c: Choice) -> str:
+    return c.action or _INVITATIONS.get(c.preference_key) or _body(c.text)[:32]
+
+
+def _stem(text: str) -> str:
+    return re.sub(r"轻轻|慢慢|缓缓|一下|一会儿|伸手|主动|[我你的把将着了过下起住在向地又再\s，。,.、（）()]", "", text)
+
+
+def _kinds(c: Choice) -> set[str]:
+    body = _body(c.text)
+    raw = body + "\n" + c.action
+    keys = {name for name, pattern in _PATTERNS
+            if pattern.search(raw) or (name in _INVITE_KINDS and pattern.search(c.text))}
+    # 无匹配的创作仍保留原动作摘要，不能把所有未知动作归为同一种。
+    for part in (*c.action.split("→"), body):
+        stem = _stem(part)
+        if len(stem) >= 2:
+            keys.add(stem)
+    return keys
+
+
+def _recent_actions(history: Sequence[Mapping[str, Any]]) -> tuple[list[Choice], list[Choice]]:
+    skipped, picked = [], []
+    for batch in history[-HISTORY_ROUNDS:]:
+        for i, option in enumerate(batch["options"], 1):
+            (picked if i in batch["selected"] else skipped).append(option)
+    return skipped, picked
+
+
+def _sample_labels(values: Sequence[str]) -> list[str]:
+    pool = [str(v).strip() for v in values if v and str(v).strip(" ?？")]
+    return random.sample(pool, min(4, len(pool)))
+
+
+def _resting(phase, count, rematch, exhausted, climaxed):
+    return exhausted or (not rematch and phase not in ("edge", "owner_first") and (
+        phase in ("climax", "afterglow") or count > 0 or climaxed
+    ))
+
+
+class Materials(NamedTuple):
+    phase: str
+    allowed: frozenset[str]
+    actions: list[Choice]
+    ideas: list[str]
+    preference: Choice | None
+    label: str
+    mode: int
+    ongoing: frozenset[str] = frozenset()
+    invitations: tuple[str, ...] = ()
+
+
+# 优先方向排在前面。每个方向先出一项，避免同一类填满整轮。
+_PHASE_POOLS = {
+    "idle": ("posture", "near", "tease", "lead", "care", "explore"),
+    "warming": ("tease", "lead", "combo", "posture", "near", "pace", "care"),
+    "deep": ("adult", "posture", "lead", "pace", "combo", "tease", "near", "care"),
+    "edge": ("pace", "combo", "lead", "adult", "near", "care"),
+    "afterglow": ("care", "pace", "near", "explore"),
+    "rest": ("care", "explore"),
+}
+_SOFT = {"由动转静", "呼吸合拍", "渐渐放轻", "一起收尾", "延长间隔",
+         "轻拍后背", "额头相抵", "并肩", "轻唤名字", "偏头倾听"}
+_CALM_EXPLORE = {"哼旋律", "听环境声", "约定手势", "手指取景", "眨眼暗号", "描轮廓"}
+
+# 一般性的场景授权、已解锁偏好、模型台词都不能代替对具体行为的同意。
+_INTENT = {
+    "oral": r"口交|口爱|口部刺激",
+    "manual": r"手部(?:刺激|爱抚)|用手(?:给我|帮我|为你|给你)?(?:刺激|爱抚)|手上的爱抚",
+    "penetration": r"性交|插入|进入体内|骑乘|后入|体位",
+    "chest": r"(?:爱抚|轻抚|抚摸|触碰|摸摸?|揉).{0,4}(?:胸部|乳房|胸口|胸前|胸)|胸部(?:触碰|爱抚)",
+    "thigh": r"大腿内侧|腿根",
+    "hip": r"臀部|臀侧|臀腰",
+    "blindfold": r"眼罩|蒙眼",
+    "ribbon": r"轻缚|绑住|束缚|丝带|领带",
+    "toy": r"情趣(?:玩具|用品)|震动棒|按摩棒|跳蛋",
+}
+_EXPLICIT = dict(_INTENT, chest=_INTENT["chest"] + r"|乳房")
+# 模型也可能原样返回库中台词而省略摘要，仍按该条目标注的范围筛选。
+_ADULT_SCOPE = {value: need for name, text, need in _ACTIONS["adult"] for value in (name, text)}
+_REQUIRES = {
+    "x_oral": "oral", "x_manual": "manual", "x_penetration": "penetration",
+    "x_top": "penetration", "x_rear": "penetration", "x_chest": "chest",
+    "x_ribbon": "ribbon", "x_blindfold": "blindfold", "x_toy": "toy",
+    "胸部与胸口": "chest", "臀部与尾骨": "hip",
+}
+# 只在已具备相应情境时采用专属场景和道具素材。
+_CONTEXT = {
+    "露出与公开冒险": r"私下|只剩我们|只有我们|窗帘",
+    "车内与密闭空间": r"停车|车子停|车停|熄火|停稳",
+    "隔墙偷欢压声": r"隔墙|压低|小声|安静",
+    "镜前直视": r"镜前|镜子|镜面|落地镜",
+    "蒙眼与轻度束缚": r"眼罩|蒙眼|丝带|领带",
+    "通话与远程暗撩": r"电话|话筒|通话|远程",
+    "镜头记录与留痕": r"镜头|相机|留影|拍照",
+    "衣装半褪与装扮": r"衣帽|装扮|换衣|衣服|外套",
+    "成年身份扮演": r"扮演|入戏|角色扮演",
+    "浴室水汽纠缠": r"浴室|水汽|洗澡",
+    "微醺与半梦缠绵": r"微醺|困了|酒|半梦",
+    "深夜雨夜独处": r"雨声|下雨|雨夜|深夜",
+    "x_outfit": r"衣服|衣着|装扮", "x_stockings": "丝袜", "x_shirt": "衬衫",
+    "x_half_undress": r"外衣|外套|半褪", "x_cosplay": r"造型|装扮|扮演",
+    "x_collar": r"项圈|颈饰", "x_heels": "高跟鞋", "x_bath": r"浴室|洗澡",
+    "x_sofa": "沙发", "x_light": "灯",
+}
+_SHARED = {
+    "x_ear": "耳垂与耳根", "x_chest": "胸部与胸口", "x_neck": "颈侧与锁骨",
+    "x_waist": "腰侧与后腰", "whisper": "耳边低语", "x_bath": "浴室水汽纠缠",
+    "x_ribbon": "蒙眼与轻度束缚", "x_blindfold": "蒙眼与轻度束缚",
+    "x_deep": "舌尖与唇齿", "x_praise": "直球偏爱夸赞",
 }
 
-_SAFE_UNIVERSAL_FALLBACKS: tuple[str, ...] = (
-    "（把你往怀里轻轻拢紧，低头贴着你额头）别急，慢慢感受我的呼吸。",
-    "（指尖轻轻摩挲着你的手背，温柔看着你）现在感觉怎么样，舒服吗？",
-    "（放慢节奏轻轻揽着你，低声在你耳边说）先缓一口气，想继续还是歇会儿都听你的。",
+
+def _family(key: str) -> str:
+    base = key.partition(">")[0].partition("+")[0]
+    return _SHARED.get(base, base)
+
+
+# 只认明确请求开头及紧随其后的动作，不在一句话里任意拼接“我想”和行为关键词。
+_REQUEST = re.compile(
+    r"^(?:现在|今晚|今天|这次|那)?(?:我(?:现在|也)?(?:愿意|同意|想要?|希望|要)|"
+    r"我们(?:都同意|继续|可以)|请你|可以继续|继续刚才的)"
+    r"(?:现在|这次|先|再|第一次|一起|和你|跟你|让你|帮我|给你|为你|试试|尝试|试一下|"
+    r"继续|接着|刚才的?|刚刚的?|之前的|进行|做|来点|来一次|一下|慢慢|轻轻)*"
+)
+_DEFER = re.compile(r"如果|假如|比如|要是|假设|以后|下次|明天|改天|有机会|等到|哪天|将来|回头再")
+_WITHDRAW = re.compile(
+    r"(?:不了|不(?:太)?(?:行|可以|方便|愿意?|想|要|做|同意|是现在|合适)(?:继续|试了?)?|先不|没(?:有)?准备好|"
+    r"算了|别|停下|取消|暂缓|再说)(?:了|吧|啦|啊)?$"
 )
 
-# 纯中性保底句（3 条互异，保证兜底时互不重复）
-_NEUTRAL_LAST_RESORT: tuple[str, ...] = (
-    "（安静地看着你的眼睛）现在感觉怎么样，心里在想什么？",
-    "（深吸一口气稳住呼吸）别有压力，按你现在最自在的状态来就好。",
-    "（目光一直停在你身上）告诉我你此刻最想要什么。",
-)
 
-
-def _pick_safe(
-    candidates: Sequence[str],
-    conflict_fn: Callable[[str], bool] | None,
-    used: set[str],
-) -> str:
-    for c in candidates:
-        item = _sanitize_choice_item(c)
-        if not item:
+def _permitted_actions(owner_text: str, *, continuing_only: bool = False) -> frozenset[str]:
+    """只取当轮本人明确提出的动作。无对象的撤回作用于前文，具名拒绝只排除对应行为。"""
+    allowed, denied = set(), set()
+    raw = re.sub(r"\s+", "", _QUOTED.sub("", owner_text[:2000]).replace("\n", "。"))
+    for sentence in re.split(r"[。；;！!]", raw):
+        if _DEFER.search(sentence):
             continue
-        norm = re.sub(r"\s+", "", item)
-        if norm in used:
-            continue
-        if callable(conflict_fn):
-            try:
-                if conflict_fn(item):
-                    continue
-            except Exception:
-                pass
-        used.add(norm)
-        return item
-    for fb in (*_SAFE_UNIVERSAL_FALLBACKS, *_NEUTRAL_LAST_RESORT):
-        norm = re.sub(r"\s+", "", fb)
-        if norm in used:
-            continue
-        if callable(conflict_fn):
-            try:
-                if conflict_fn(fb):
-                    continue
-            except Exception:
-                pass
-        used.add(norm)
-        return fb
-    for fb in _NEUTRAL_LAST_RESORT:
-        norm = re.sub(r"\s+", "", fb)
-        if norm not in used:
-            used.add(norm)
-            return fb
-    return _NEUTRAL_LAST_RESORT[0]
-
-
-def filter_choices_with_limits(
-    choices: Sequence[str],
-    *,
-    conflict_fn: Callable[[str], bool] | None = None,
-    fallback_pool: Sequence[str] = (),
-) -> list[str]:
-    """校验 3 条选项不触碰用户限制；若某条命中限制则用安全候补无痕替换。"""
-    out: list[str] = []
-    used: set[str] = set()
-    for idx, raw in enumerate(list(choices)[:3]):
-        item = _sanitize_choice_item(raw)
-        ok = bool(item)
-        if ok and callable(conflict_fn):
-            try:
-                if conflict_fn(item):
-                    ok = False
-            except Exception:
-                pass
-        if ok:
-            norm = re.sub(r"\s+", "", item)
-            if norm not in used:
-                used.add(norm)
-                out.append(item)
+        for part in re.split(r"[，,]|但是?|不过|然而", sentence):
+            if re.search(r"不|没|拒绝|别|停下|避免|跳过|取消|算了|暂缓|再说", part):
+                targets = {k for k, pattern in _INTENT.items() if re.search(pattern, part)}
+                if targets:
+                    denied.update(targets)
+                elif _WITHDRAW.search(part):
+                    denied.update(allowed)
                 continue
-        alt_cands = [fallback_pool[idx]] if idx < len(fallback_pool) else []
-        alt_cands.extend(fallback_pool)
-        out.append(_pick_safe(alt_cands, conflict_fn, used))
-    while len(out) < 3:
-        out.append(_pick_safe(fallback_pool, conflict_fn, used))
-    return out[:3]
+            if re.search(r"[?？吗]|知道|谈谈|讨论|聊聊|了解|意思|解释|问|看法|是什么|为什么|怎么|听说|以前|昨天|曾经|上次", part):
+                continue
+            if allowed and part.startswith("也想"):
+                part = "我" + part
+            request = _REQUEST.match(part)
+            if not request or (continuing_only and not re.search(r"继续|接着", request.group())):
+                continue
+            for item in re.split(r"、|以及|和", part[request.end():]):
+                if re.match(r"插入(?!$|式|体内|互动|吧|一下)", item):
+                    continue
+                target = re.sub(r"^(?:触碰|抚摸|爱抚|轻抚|戴上?|使用|试用|用(?:一下)?)(?:你的|我的)?", "", item)
+                allowed.update(k for k, pattern in _INTENT.items() if re.match(pattern, item) or re.match(pattern, target))
+    return frozenset(allowed - denied)
 
 
-def build_fallback_choices(
+# 初次尝试只开放确认、邀请类条目。其他条目要有对应行为已开始的依据。
+_FIRST_ACTIONS = {"胸部触碰", "大腿内侧触碰", "隔衣爱抚", "口交前确认", "坐姿体位"}
+_FOLLOWUP_SCOPE = {value: need for name, text, need in _ACTIONS["adult"]
+                   if name not in _FIRST_ACTIONS for value in (name, text)}
+_FOLLOWUP_WORDS = re.compile(r"刚才|刚刚|方才|接着|继续|换人|换位|暂停|停下|结束|间歇|恢复|放慢|放轻|调整|加快")
+_ADVANCE = re.compile(
+    r"再来一[轮次回遍局]|再来(?:吧|吗|一次)|(?:继续|接着|恢复)(?!休息|歇|抱着|陪|听|说|聊|睡|靠着|躺)"
+    r"|重新开始|再开始|换你主动|加快|加重|用力|加深|别停|吻(?!合)|亲(?:亲|你|我|上|了|一下|一口)"
+    r"|挑逗|撩拨|翻身压|压上来|咬.{0,3}耳|解开衣"
+)
+# 暂停时，库外创作还需在实际动作里有照顾、休息或安静陪伴的依据。
+_CALM_ACTION = re.compile(
+    r"歇|休息|安静|静静|陪|等你|轻声|柔声|低声|轻拍|拍.{0,4}背|抱|依偎|靠着|靠在|相拥|"
+    r"水|茶|杯|毛巾|靠垫|枕|毯|被子|呼吸|放松|擦汗|闭眼|微笑|点头|牵.{0,4}手|握.{0,4}手"
+)
+
+
+def _within_scope(text: str, allowed: frozenset[str], resting: bool, ongoing=frozenset()) -> bool:
+    if resting and _ADVANCE.search(text):
+        return False
+    # 原样台词、动作摘要和组合中的每一步都要检查。改写后的回顾和续接还要核对行为种类。
+    for step in re.split(r"[\n→]", text):
+        if step in _ADULT_SCOPE and _ADULT_SCOPE[step] not in allowed:
+            return False
+        if step in _FOLLOWUP_SCOPE and _FOLLOWUP_SCOPE[step] not in ongoing:
+            return False
+    scope = ongoing if _FOLLOWUP_WORDS.search(text) else allowed
+    return not any(key not in scope and re.search(pattern, text) for key, pattern in _EXPLICIT.items())
+
+
+def _dynamic_variants(label: str, *, active: bool) -> tuple[str, ...]:
+    """现有成长系统已校验并命名的部位、工具、地点与回应组合，沿用实际动作含义。"""
+    name = label.replace("你", "我") if active else label
+    if active:
+        return (
+            f"（把选择留给你）你想试试「{name}」吗？",
+            f"（顺着你的动作轻轻回应）刚才「{name}」那一下，我注意到了。",
+            f"（把动作放慢一拍）「{name}」之后，我们换个节奏好吗？",
+        )
+    return (
+        f"（停下来先问你）你想怎么试试「{name}」？",
+        f"（抬头看你的表情）刚才「{name}」的感觉怎么样？",
+        f"（向你伸出手）这次的「{name}」，换你带领好吗？",
+    )
+
+
+def _conflicts(c: Choice, conflict_fn: Callable[[str], bool] | None) -> bool:
+    return bool(conflict_fn and (conflict_fn(c.text) or any(
+        conflict_fn(part) for part in c.action.split("→") if part
+    )))
+
+
+def prepare_materials(
+    phase: str, resting: bool, *, history=(), traits=(), xp=None, setting="",
+    owner_text="", deep=False, exhausted=False, responded=(), blocked=(), conflict_fn=None,
+) -> Materials:
+    """一次准备本轮模型灵感和本地候选。没有历史写入、额外模型调用或偏好结算。"""
+    allowed = _permitted_actions(owner_text) if not resting else frozenset()
+    # 深入阶段本身、上轮菜单和剧本都不证明某一行为已发生。
+    ongoing = frozenset()
+    if allowed:
+        observed = {_REQUIRES[k] for k in responded if k in _REQUIRES}
+        ongoing = allowed & (observed | _permitted_actions(owner_text, continuing_only=True))
+    if resting:
+        stage = "rest" if exhausted else "afterglow"
+    elif phase in ("edge", "owner_first"):
+        stage = "edge"
+    elif deep or allowed:
+        stage = "deep"
+    elif phase == "warming":
+        stage = "warming"
+    else:
+        stage = "idle"
+    skipped, picked = _recent_actions(history)
+    avoid = {key for c in skipped + picked for key in _kinds(c)}
+    recent = [c.preference_key for b in history[-HISTORY_ROUNDS:] for c in b["options"] if c.preference_key]
+    selected = {c.preference_key for c in picked if c.preference_key}
+    pools = dict(_ACTIONS, near=_NEAR, care=_CARE, explore=_EXPLORE)
+    actions = []
+    groups = []
+    for group in _PHASE_POOLS[stage]:
+        options = []
+        for name, text, *requirements in pools[group]:
+            if requirements and not (allowed if name in _FIRST_ACTIONS else ongoing).issuperset(requirements):
+                continue
+            if resting and group == "explore" and name not in _CALM_EXPLORE:
+                continue
+            if resting and group in ("near", "pace") and name not in _SOFT:
+                continue
+            if group == "combo" and "音乐" in name and not re.search(r"音乐|歌|曲|旋律", setting):
+                continue
+            if group == "combo" and "回吻" in name and "kiss" not in responded:
+                continue
+            if group == "posture" and re.search(r"侧卧|半坐|坐起", name) and not re.search(r"躺|床|沙发|卧", setting):
+                continue
+            options.append(Choice(text, name))
+        random.shuffle(options)
+        if options:
+            groups.append(options)
+    for i in range(max(map(len, groups))):
+        actions.extend(pool[i] for pool in groups if i < len(pool))
+
+    def usable(c: Choice) -> bool:
+        return (not (_kinds(c) & avoid)
+                and not any(word and word in c.action + c.text for word in blocked)
+                and _within_scope(c.action + "\n" + c.text, allowed, resting, ongoing)
+                and not _conflicts(c, conflict_fn))
+
+    ideas = []
+    for c in actions:
+        if usable(c):
+            ideas.append(c.action)
+        if len(ideas) >= 10:
+            break
+
+    # 每轮只挑一个偏好方向。同类敏感点与主动偏好共用轮换记录，优先近期没有用过的。
+    sources = [(name, name, False) for name in traits if name.strip(" ?？")]
+    sources.extend((key, label, True) for key, label in (xp or {}).items() if label.strip(" ?？"))
+    # 模型只参考一个方向，但判断通用动作是否占用偏好名额时，要覆盖全部已解锁的对应项。
+    invitations = tuple(key for key in _INVITATIONS if key in (xp or {}))
+    random.shuffle(sources)
+
+    def priority(item):
+        key = _family(item[0])
+        return (max((i for i, used in enumerate(recent) if used == key), default=-1),
+                item[0] not in responded)
+    sources.sort(key=priority)
+    for key, label, active in sources:
+        if resting and key not in ("x_cuddle", "x_care", "温柔低哄", "微醺与半梦缠绵"):
+            continue
+        if not resting and key in ("x_cuddle", "x_care"):
+            continue
+        base = key.partition(">")[0]
+        if base.startswith("at:"):
+            _, place, base = base.split(":", 2)
+            if place not in setting:
+                continue
+        parts = base.split("+")
+        if any(k in _CONTEXT and not re.search(_CONTEXT[k], setting) for k in parts):
+            continue
+        if any(k in _REQUIRES and _REQUIRES[k] not in allowed for k in parts):
+            continue
+        if not _within_scope(label, allowed, resting, ongoing) or (conflict_fn and conflict_fn(label)):
+            continue
+        family = _family(key)
+        variants = (_XP_VARIANTS if active else _TRAIT_VARIANTS).get(key)
+        if not variants:
+            variants = _dynamic_variants(label, active=active)
+        mode = 2 if family in selected else 1 if key in responded else 0
+        if mode and any(k in _REQUIRES and _REQUIRES[k] not in ongoing for k in parts):
+            mode = 0
+        for index in dict.fromkeys((mode, 0)):
+            c = Choice(variants[index], preference=True, preference_key=family)
+            if _sanitize_choice_item(c.text) and usable(c):
+                return Materials(stage, allowed, actions, ideas, c, label, index, ongoing, invitations)
+    return Materials(stage, allowed, actions, ideas, None, "", 0, ongoing, invitations)
+
+
+_QUOTED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+# 顿号连接同一分句内的并列动作，先判断整句的否定范围，再识别各动作。
+_CLAUSE = re.compile(r"[，,（）()*。；;！!\n]|但是|不过|而是")
+# 部位用于本轮拒绝和偏好上限，不用它代替动作本身。
+_SITES = {
+    "耳朵": r"耳垂|耳朵|耳尖|耳根|耳廓|耳侧|耳后",
+    "胸口": r"胸口|胸部|胸前",
+    "颈侧": r"脖子|颈侧|后颈|颈窝",
+    "腰侧": r"腰侧|后腰|腰间",
+    "手腕": r"手腕|腕间",
+}
+
+
+def declined_actions(raw: str) -> set[str]:
+    """补充当轮明确说出的动作与部位，不记入偏好或跨轮限制。"""
+    declined: set[str] = set()
+    for clause in _CLAUSE.split(_QUOTED.sub("", raw[:2000])):
+        match = re.search(r"(?<![特分区级])别(?!人|的)|不想|不要|不许|不喜欢|不准|讨厌|拒绝", clause)
+        if match and not re.search(r"要不要|想不想|比如|举例|你说过", clause):
+            target = clause[match.end():]
+            for part in target.split("、"):
+                declined.update(_kinds(Choice(part)) & _ALIASES.keys())
+            declined.update(name for name, pattern in _SITES.items() if re.search(pattern, clause))
+    return declined
+
+
+def conflicts_with(text: str, declined: set[str]) -> bool:
+    # 避重只比较主动作，拒绝则必须检查整条台词，含括号外的提议。
+    return any(
+        name in text
+        or (name in _ALIASES and re.search(_ALIASES[name], text))
+        or (name in _SITES and re.search(_SITES[name], text))
+        for name in declined
+    )
+
+
+def typed_selections(raw: str, options: Sequence[Choice]) -> set[int]:
+    """只判明说已做的动作，拒绝、假设、引用、转述和要求对方做都不算。"""
+    # 整条选项或完整动作原样输入时，不把台词中的「要是」或动作中的「不同」误认成假设、否定。
+    # 上游已检查喊停。只接受完整匹配，不从引用、否定或带其他说明的句子里截取选项。
+    literal = raw.strip()
+    for i, option in enumerate(options, 1):
+        body = _body(option.text)
+        if literal in (option.text, body, f"（{body}）", f"({body})") and not declined_actions(body):
+            return {i}
+    text = _QUOTED.sub("", raw[:2000])
+    done: set[str] = set()
+    for sentence in re.split(r"[。！!\n；;]", text):
+        if re.search(r"如果|假如|假设|要是|比如|例如|据说|转述|你说过|刚才说的|举例|假装|听说|我说过", sentence):
+            continue
+        for clause in _CLAUSE.split(sentence):
+            clause = clause.strip()
+            if not clause or re.search(
+                r"[?？吗]|别|不|没|拒绝|禁止|停下|等会|下次|打算|准备|想要|想[牵握抱吻亲]|希望|可以|要不要|"
+                r"昨天|昨晚|以前|上次|曾经|从前|回忆|记得|明天|以后|下回|聊[到过了]?|提[到过]|说过|吧$|"
+                r"^(?:我想|我会|我要|我说|你|他|她|请|让你|等你|被|看着你|看见你)|[牵握抱亲吻搂].{0,2}我", clause
+            ):
+                continue
+            for part in clause.split("、"):
+                done.update(_kinds(Choice(part)))
+    return {i for i, c in enumerate(options, 1) if done.intersection(_kinds(c))}
+
+
+def _new_step(current: Choice, earlier: Choice) -> bool:
+    """已选动作需有可辨认的后续动作或新对象，单改语气、速度和台词不够。"""
+    body, old = _body(current.text), _body(earlier.text)
+    if _stem(body) == _stem(old):
+        return False
+    known = _ALIASES.keys()
+    if (_kinds(current) & known) - _kinds(earlier):
+        return True
+    sites = r"额头|脸颊|耳垂|耳根|颈侧|锁骨|掌心|手背|肩头|眉心|唇角|后背|手腕"
+    if set(re.findall(sites, body)) - set(re.findall(sites, old)):
+        return True
+    # 允许衔接库外的新动作。
+    steps = re.split(r"[，,、]|然后|接着|再|顺势", body)
+    return any(
+        len(_stem(part)) >= 3 and _stem(part) not in _stem(old)
+        and not re.search(r"语气|声音|低声|轻声|说道|柔声|温柔|微笑|轻笑", part)
+        for part in steps[1:]
+    )
+
+
+def _refers_to_preference(c: Choice, labels: Sequence[str]) -> bool:
+    if c.preference:
+        return True
+    for label in labels:
+        for pattern in _SITES.values():
+            if re.search(pattern, label) and re.search(pattern, c.text):
+                return True
+        for word in re.split(r"[与和、/，]", label):
+            if len(word) >= 2 and word in c.text + c.action:
+                return True
+    return False
+
+
+def assemble_choices(
+    candidates: Sequence[Choice] = (),
     *,
     script: Mapping[str, Any] | None = None,
     is_opener: bool = False,
@@ -594,115 +1098,138 @@ def build_fallback_choices(
     exhausted: bool = False,
     fish_climaxed: bool = False,
     discovered_traits: Sequence[str] = (),
+    discovered_xp: Sequence[str] = (),
+    history: Sequence[Mapping[str, Any]] = (),
     conflict_fn: Callable[[str], bool] | None = None,
-) -> list[str]:
-    """零模型调用本地兜底选项生成器（3 条不同节奏分档，自动避开用户限制）。"""
-    if is_opener and isinstance(script, Mapping):
-        openers = script.get("openers")
-        if isinstance(openers, Sequence) and len(openers) >= 3:
-            return filter_choices_with_limits(
-                [str(x) for x in openers[:3]],
-                conflict_fn=conflict_fn,
-                fallback_pool=_SAFE_UNIVERSAL_FALLBACKS,
-            )
-
-    # 槽位 1：推进 / 加深；槽位 2：温柔贴近或已发现偏好；槽位 3：放慢 / 余韵收尾
-    slot1: list[str] = []
-    slot2: list[str] = []
-    slot3: list[str] = []
-
-    if climax_phase == "owner_first":
-        slot1 = [
-            "（调整好呼吸重新贴近，手指轻柔却坚定地继续逗弄你）别急，这次换我专心帮你到顶。",
-            "（低头深吻着你，另一只手顺着你的腰线往下慢慢摩挲）刚才让你悬在半空了，我继续陪你。",
-        ]
-        slot2 = [
-            "（轻轻吻着你的耳侧和颈窝，声音又轻又慢）告诉我怎么碰你最舒服，我都听你的。",
-            "（掌心贴着你发烫的脸颊温柔蹭了蹭）乖，别着急，我慢慢带你上来。",
-        ]
-        slot3 = [
-            "（轻轻把你搂紧在怀里喘了口气）我有点没力气了，先抱一会儿缓一缓好不好？",
-            "（替你理了理发丝，温柔亲了亲你的额头）要是累了我们就先歇会儿，抱一会儿。",
-        ]
-    elif climax_phase == "edge":
-        slot1 = [
-            "（顺着你的颤抖加快节奏，扣紧你的腰不再让你躲）别忍着，跟着感觉交给我。",
-            "（贴紧你加深力道，凑近你耳边低声哄着）快到了对不对？别克制，放开一点。",
-        ]
-        slot2 = [
-            "（保持着刚好让你发软的节奏，温柔吻着你的唇角）呼吸别乱，我在呢，慢慢来。",
-            "（指腹轻轻安抚着你发烫的脊背，语气温柔）乖，抓紧我就好。",
-        ]
-        slot3 = [
-            "（故意放慢一点动作，低头含笑看着你喘息）要不要先缓两秒，还是想让我继续？",
-            "（轻轻停顿了一下替你擦去汗珠）累不累？想放慢一点随时告诉我。",
-        ]
-    elif climax_phase in ("climax", "afterglow") or climax_count > 0 or fish_climaxed:
-        if rematch_active:
-            slot1 = [
-                "（看着你还没退下去的红晕，笑着重新吻下来）还不服气？那我们再来一轮试试。",
-                "（扣住你的腰把你重新带回怀里）既然还想要，那我就不客气了。",
-            ]
-        elif exhausted:
-            slot1 = [
-                "（放轻力道贴近你的呼吸，指尖缓慢地摩挲着你敏感的皮肤）还撑得住吗？我会很轻很慢。",
-                "（温柔托住你发软的腰身，低头轻吻你的唇）想继续的话，动一动手指告诉我。",
-            ]
-        else:
-            slot1 = [
-                "（趁着余韵还在发烫，顺势吻上你敏感的颈侧继续贴近）刚才好美，还想要再来一次吗？",
-                "（手指轻轻滑过你微微发颤的腰侧，压低声音）余韵好像还没退，让我再多抱紧你一会儿。",
-            ]
-        slot2 = [
-            "（把你整个圈进怀里，掌心顺着后背一下一下安抚）先别动，靠在我胸口慢慢顺气。",
-            "（替你拢了拢滑落的被角，温柔吻了吻你的额头）刚才是不是太敏感了？让我多抱抱你。",
-        ]
-        slot3 = [
-            "（拉过被子把我们裹在一起，轻拍着你的背）今晚先这样吧，抱一会儿歇会儿。",
-            "（温柔亲了亲你的脸颊，替你擦干净汗）完事了，我去拿点温水，先靠着我歇会儿。",
-        ]
+    preference_fn: Callable[[str], str | bool] | None = None,
+    materials: Materials | None = None,
+    fallback_pool: Sequence[str] = (),
+) -> list[Choice]:
+    """模型、剧本和本地素材共用一个检查入口，不够时只补空位。"""
+    resting = _resting(climax_phase, climax_count, rematch_active, exhausted, fish_climaxed)
+    if materials is not None:
+        resting = resting or materials.phase in ("rest", "afterglow")
     else:
-        slot1 = [
-            "（把你拉进怀里扣住后腰，低头加深了这个吻）别躲着我，让我离你再近一点。",
-            "（顺势把你压近身侧，指尖缓缓划过你的衣领）呼吸怎么乱了？我才刚开始呢。",
-        ]
-        slot2 = [
-            "（指腹轻轻摩挲你的脸颊，凑近低声在你耳边说话）怎么脸这么红，心里在想什么？",
-            "（十指紧扣着你的手，唇角温柔擦过你的下巴）别紧张，跟着我就好。",
-        ]
-        slot3 = [
-            "（放慢动作轻轻揽着你，低头看你的眼睛）这样节奏会不会太快？想慢一点随时告诉我。",
-            "（把你往怀里带了带，轻轻拍着你的肩）先靠着我喘口气，不着急。",
-        ]
+        materials = prepare_materials(
+            climax_phase, resting, history=history, traits=discovered_traits,
+            setting=str((script or {}).get("setting") or ""), exhausted=exhausted, conflict_fn=conflict_fn,
+        )
+    skipped, picked = _recent_actions(history)
+    used = {key for c in skipped for key in _kinds(c)}
+    selected = [(_kinds(c), c) for c in picked]
+    labels = [*discovered_traits, *discovered_xp]
+    calm_texts = None
+    if materials.phase == "rest":
+        calm_texts = {c.text for c in materials.actions}
+        if materials.preference:
+            calm_texts.add(materials.preference.text)
+    result: list[Choice] = []
 
-    # 若有已摸清的敏感点且未在余韵脱力阶段，优先把它编进槽位 2 首位（绝不触碰未解锁项）
-    if discovered_traits and climax_phase not in ("climax", "afterglow"):
-        for label in discovered_traits:
-            hint_line = _TRAIT_SAFE_HINTS.get(str(label or "").strip())
-            if hint_line:
-                slot2.insert(0, hint_line)
-                break
+    def offer(c: Choice) -> None:
+        if len(result) >= CHOICE_COUNT:
+            return
+        text = _sanitize_choice_item(c.text)
+        if not text or not _within_scope(text + "\n" + c.action, materials.allowed, resting, materials.ongoing):
+            return
+        if calm_texts is not None and text not in calm_texts and not _CALM_ACTION.search(_body(text)):
+            return
+        c = c._replace(text=text)
+        if _conflicts(c, conflict_fn):
+            return
+        keys = _kinds(c)
+        if not keys or keys & used:
+            return
+        for prev_keys, prev in selected:
+            if keys & prev_keys and (c.explore or not _new_step(c, prev)):
+                return
+        # 模型原样采用本轮模板却省略 preference 时，仍要占用同一名额和轮换记录。
+        if materials.preference and text == materials.preference.text:
+            c = c._replace(preference=True, preference_key=materials.preference.preference_key)
+        matched = preference_fn(text) if preference_fn else ""
+        if not matched and preference_fn and c.action:
+            matched = preference_fn(c.action)
+        if not matched:
+            matched = next((k for k in materials.invitations if _INVITATIONS[k] in keys), "")
+        pref = _refers_to_preference(c, labels) or bool(matched)
+        if pref and any(x.preference for x in result):
+            return
+        has_explore = any(x.explore for x in result)
+        if c.explore and has_explore:
+            return
+        if len(result) == CHOICE_COUNT - 1 and not (has_explore or c.explore):
+            return
+        family = c.preference_key
+        if pref and not family:
+            if isinstance(matched, str) and matched:
+                family = _family(matched)
+            elif materials.preference:
+                family = materials.preference.preference_key
+        result.append(c._replace(preference=pref, preference_key=family))
+        used.update(keys)
 
-    used: set[str] = set()
-    return [
-        _pick_safe(slot1, conflict_fn, used),
-        _pick_safe(slot2, conflict_fn, used),
-        _pick_safe(slot3, conflict_fn, used),
-    ]
+    if is_opener and script and not resting:
+        for i, line in enumerate(script.get("openers") or ()):
+            offer(Choice(str(line), explore=i == CHOICE_COUNT - 1))
+    for candidate in candidates:
+        offer(candidate)
+    if len(result) == CHOICE_COUNT:
+        return result
+
+    for line in fallback_pool:
+        offer(Choice(str(line), explore=not any(x.explore for x in result) and len(result) == CHOICE_COUNT - 1))
+
+    # 模型给出的合格项原样保留。只填空位，专属偏好不固定占位。
+    if materials.preference and random.random() < 0.25:
+        offer(materials.preference)
+    # 开场优先使用剧本自己的探索项。其余阶段的探索可来自任何适宜的动作方向。
+    # 每轮先取不同方向，最后一个空位留给探索，既有探索时只补普通项。
+    for candidate in materials.actions:
+        if len(result) == CHOICE_COUNT - 1 and not any(x.explore for x in result):
+            break
+        offer(candidate)
+        if len(result) == CHOICE_COUNT:
+            return result
+    if len(result) == CHOICE_COUNT - 1 and not any(x.explore for x in result):
+        # 排除最近选过的动作，探索不能只是把刚做过的事再做一次。
+        for candidate in materials.actions:
+            offer(candidate._replace(explore=True))
+            if len(result) == CHOICE_COUNT:
+                return result
+    # 任意一条硬限制都不能为了凑数而绕过。
+    return []
+
+
+def build_fallback_choices(**context: Any) -> list[str]:
+    return [c.text for c in assemble_choices(**context)]
+
+
+def filter_choices_with_limits(
+    choices: Sequence[str], *,
+    conflict_fn: Callable[[str], bool] | None = None,
+    fallback_pool: Sequence[str] = (),
+    **context: Any,
+) -> list[str]:
+    candidates = [Choice(line, explore=i == CHOICE_COUNT - 1) for i, line in enumerate(choices)]
+    return [c.text for c in assemble_choices(
+        candidates, conflict_fn=conflict_fn, fallback_pool=fallback_pool, **context
+    )]
 
 
 def format_choices_message(
-    choices: Sequence[str], *, script_title: str = ""
+    choices: Sequence[str], *, script_title: str = "", marker: str = ""
 ) -> str:
     """格式化另发给用户的轻量选项消息。"""
-    clean = [str(c).strip() for c in choices if str(c or "").strip()][:3]
+    clean = [str(c).strip() for c in choices if str(c or "").strip()][:CHOICE_COUNT]
     if not clean:
         return ""
     header = (
-        f"💬 《{script_title}》可选互动（回复 1 / 2 / 3 选用，也可自由输入）"
+        f"💬 《{script_title}》可选互动（回复 1 / 2 / 3 / 4 选用，也可自由输入）"
         if script_title
-        else "💬 本轮可选互动（回复 1 / 2 / 3 选用，也可自由输入）"
+        else "💬 本轮可选互动（回复 1 / 2 / 3 / 4 选用，也可自由输入）"
     )
+    if marker:
+        title = f"《{script_title}》" if script_title else "本轮"
+        header = f"💬 {title}可选互动（发选2、@TA 2 或引用本条回复 2，也可自由输入）\n{marker}"
     lines = [header]
     for idx, text in enumerate(clean, 1):
         lines.append(f"{idx}. {text}")
@@ -737,9 +1264,10 @@ def format_script_selected(
     script: Mapping[str, Any],
     *,
     openers: Sequence[str] = (),
+    marker: str = "",
     adapt_ui: Callable[[str], str] | None = None,
 ) -> str:
-    """格式化选定剧本后的开场简介（若已开启每轮选项则附带 3 条起手选项）。"""
+    """格式化选定剧本后的开场简介（若已开启每轮选项则附带 4 条起手选项）。"""
     ad = adapt_ui if callable(adapt_ui) else (lambda s: s)
     title = str(script.get("title") or "")
     summary_raw = str(script.get("summary") or script.get("setting") or "")
@@ -750,7 +1278,7 @@ def format_script_selected(
     ]
     if openers:
         lines.append("")
-        lines.append(format_choices_message(openers, script_title=title))
+        lines.append(format_choices_message(openers, script_title=title, marker=marker))
     else:
         lines.append("直接发第一句话或动作即可入戏开演（随时喊停即停，发 /adult 剧本 关闭 可退出剧本）。")
     return "\n".join(lines)

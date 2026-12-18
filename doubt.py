@@ -235,6 +235,13 @@ def prune_doubt_log(
                 "private": bool(row.get("private", False)),
             }
         )
+        pid = row.get("promise_id")
+        if out[-1]["code"] == "promise_deferred" and isinstance(pid, str) and pid:
+            try:
+                share = float(row.get("remaining", 0.0))
+            except (TypeError, ValueError):
+                share = 0.0
+            out[-1].update(promise_id=pid, remaining=max(0.0, min(share, delta)))
     out.sort(key=lambda r: float(r["ts"]))
     return out[-DOUBT_LOG_CAP:]
 
@@ -293,6 +300,14 @@ def decay_doubt(value: Any, n: int = 1) -> float:
     return 0.0 if nxt < 1.0 else round(nxt, 2)
 
 
+def scale_promise_doubt(rows: list[dict], before: float, after: float) -> None:
+    """怀疑是共享总值。自然衰减和普通安抚按相同比例缩小仍可归属的份额。"""
+    if before > 0 and after < before:
+        for row in rows:
+            if row.get("promise_id"):
+                row["remaining"] *= after / before
+
+
 def add_doubt(
     cur_value: Any,
     log: list[Any] | None,
@@ -306,6 +321,7 @@ def add_doubt(
     private: bool = False,
     cooldown_sec: float = 0.0,
     cooldown_key: str = "",
+    promise_id: str = "",
 ) -> tuple[float, list[dict[str, Any]], bool]:
     """累加怀疑值并记一条客观起因；命中冷却时不重复叠加。"""
     now = float(now_ts if now_ts is not None else time.time())
@@ -349,6 +365,8 @@ def add_doubt(
                 "private": bool(private),
             }
         )
+        if code == "promise_deferred" and promise_id:
+            clean_log[-1].update(promise_id=promise_id, remaining=max(0.0, nxt - cur))
         clean_log = clean_log[-DOUBT_LOG_CAP:]
     return nxt, clean_log, True
 
@@ -360,18 +378,29 @@ def relieve_doubt(
     amount: float,
     now_ts: float | None = None,
     drop_codes: tuple[str, ...] = (),
+    promise_id: str | None = None,
 ) -> tuple[float, list[dict[str, Any]], float]:
     """按真诚解释 / 道歉 / 哄 / 兑现约定等正向动作消解怀疑值。"""
     now = float(now_ts if now_ts is not None else time.time())
     cur = clamp_doubt(cur_value)
     clean_log = prune_doubt_log(log, now_ts=now)
     dec = max(0.0, float(amount or 0.0))
+    if promise_id is not None:
+        # 仅消解有确切归属的记录。旧档、已淘汰的记录以及其他原因均不抵扣。
+        matched = [r for r in clean_log if promise_id and r.get("promise_id") == promise_id]
+        if not matched:
+            return cur, clean_log, 0.0
+        dec = min(dec, sum(r["remaining"] for r in matched))
+        nxt = round(max(0.0, cur - dec), 2)
+        kept = [r for r in clean_log if r.get("promise_id") != promise_id]
+        return nxt, kept, round(cur - nxt, 2)
     if cur <= 0.0 or dec <= 0.0:
         return cur, clean_log, 0.0
     nxt = cur - dec
     if nxt < 1.0:
         return 0.0, [], round(cur, 2)
     nxt = round(nxt, 2)
+    scale_promise_doubt(clean_log, cur, nxt)
     if drop_codes:
         drop_set = set(drop_codes)
         kept = [r for r in clean_log if str(r.get("code") or "") not in drop_set]

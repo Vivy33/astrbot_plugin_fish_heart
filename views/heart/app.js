@@ -668,9 +668,10 @@
       const remain = Math.max(0, Number(t.expires) - now);
       const pct = Math.min(100, (remain / life) * 100);
       const kindCn = toYou(t.kind_cn || KIND_CN[t.kind] || t.kind);
+      const isWish = t.kind === "preference";
       const how = toYou(t.how || "");
       const moodText = t.pending
-        ? (how ? `还没被满足 · ${how}` : "还没被满足")
+        ? (!isWish && how ? `还没被满足 · ${how}` : "还没被满足")
         : toYou(t.mood || "已经放下");
 
       const topEl = document.createElement("div");
@@ -697,7 +698,15 @@
       ttlEl.appendChild(ttlFill);
       metaEl.append(moodEl, ttlEl);
 
-      li.append(topEl, metaEl);
+      li.appendChild(topEl);
+      if (isWish && t.pending && t.text && t.text !== "???" && how) {
+        li.classList.add("has-wish-hint");
+        const hintEl = document.createElement("div");
+        hintEl.className = "wish-hint";
+        hintEl.textContent = how;
+        li.appendChild(hintEl);
+      }
+      li.appendChild(metaEl);
       ul.appendChild(li);
     });
   }
@@ -2098,7 +2107,19 @@
     });
   }
 
+  // 在等候新人格的数据时，先撤下旧心愿，保留普通念头和小约定。
+  function clearPreferenceWishes() {
+    const data = LAST_RENDER_DATA;
+    if (!data || !Array.isArray(data.thoughts)) return;
+    const thoughts = data.thoughts.filter(t => t.kind !== "preference");
+    if (thoughts.length === data.thoughts.length) return;
+    LAST_RENDER_DATA = { ...data, thoughts };
+    renderThoughts(thoughts, data.recent_rewards || [], data.settle_cooldown_left, data.last_let_go);
+    syncThoughtsCardState(LAST_RENDER_DATA);
+  }
+
   function fail(msg) {
+    clearPreferenceWishes();
     renderActivePreferences(null);
     renderInject(null, true);
     $("errorText").textContent = msg;
@@ -2155,6 +2176,7 @@
     const uiPrefsSeqAtStart = { ...UI_PREFS_KEY_SEQ };
     const switching = !!(opts && opts.switching);
     if (switching) {
+      clearPreferenceWishes();
       renderActivePreferences(null);
       renderInject(null, true);
     }

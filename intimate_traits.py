@@ -623,11 +623,11 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "ambient_cue": "随时可能被人看见的公开禁忌感仍压在心口，羞耻与燥热交织让你比平时更紧绷敏感",
         "pattern": re.compile(
             r"(?:去|玩|试试|想玩|想试试|带(?:着)?你(?:去)?|一起(?:去)?|喜欢|爱玩|在(?:野外|户外|室外|公园|阳台|楼道|走廊|天台|路边)?)"
-            r"(?:野外|户外|室外|公开|当众)?露出(?:play|玩法|体验|调教)?|"
+            r"(?:野外|户外|室外|公开|当众)?露出(?!笑|微笑|表情|破绽|马脚|水面|脑袋|头来)(?:play|玩法|体验|调教)?|"
             r"(?:野外|户外)(?:做爱|欢爱|亲热|亲密|纠缠|缠绵|要你|弄你|做到|高潮)|(?:去|想|一起)?(?:打)?野战|"
             r"(?:野外|户外|室外|公开|当众|公共场所|公园(?:角落|树林|长椅|偏僻处)?|小树林|天台|楼顶|楼梯间|安全通道|楼道|走廊|电梯(?:里|间)?|试衣间|更衣室|阳台|窗台|落地窗(?:边|前)?|窗边)"
             r"[^，,。！？!?；;\n不没别吗么]{0,10}"
-            r"(?:露出|裸露|真空|不穿(?:内衣|内裤|打底)|脱(?:衣|光|掉|下|裤|裙)|褪下|掀(?:开|起)?(?:裙子|衣摆|衣服|裙摆)|"
+            r"(?:露出(?!笑|微笑|表情|破绽|马脚|水面|脑袋|头来)|裸露|真空|不穿(?:内衣|内裤|打底)|脱(?:衣|光|掉|下|裤|裙)|褪下|掀(?:开|起)?(?:裙子|衣摆|衣服|裙摆)|"
             r"被(?:别人|路人|外面|人)看(?:见|到)|被撞见|偷情|偷欢|亲热|做爱|欢爱|纠缠|缠绵|深吻|激吻|拥吻|吻住|轻吻|爱抚|抚弄|"
             r"揉捏|轻揉|揉你(?:的)?|摸你(?:的)?|按在(?:墙|玻璃|门|栏杆)|压在(?:墙|玻璃|门|栏杆)|抵在(?:墙|玻璃|门|栏杆)|顶着|要你|弄你|做到|高潮)|"
             r"(?:不拉窗帘|没拉窗帘|拉开窗帘|敞开窗帘|窗帘(?:没拉|不拉|敞开着)|隔着(?:落地)?玻璃)"
@@ -643,7 +643,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         ),
         "exit_pattern": re.compile(
             r"(?:把)?窗帘(?:拉上|拉好|合上|关上)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|屋里|家里|床上)|"
-            r"离开(?:阳台|窗边|落地窗|试衣间|更衣室|楼梯间|楼道|电梯|公园|野外|户外)|"
+            r"(?:离开|走出|走下)(?:了)?(?:阳台|窗边|落地窗|试衣间|更衣室|楼梯间|楼道|电梯|公园|野外|户外|天台)|"
             r"走出(?:试衣间|更衣室|楼梯间|安全通道|电梯)"
         ),
     },
@@ -661,7 +661,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"停在(?:路边|偏僻处|地下车库|停车场|树荫下)(?:的车里)?)"
             r"[^，,。！？!?；;\n不没别吗么]{0,10}"
             r"(?:亲热|做爱|欢爱|纠缠|缠绵|深吻|激吻|拥吻|吻住|轻吻|吻你|亲你|抱紧|搂紧|按住|压住|按倒|压倒|"
-            r"跨坐|坐(?:在|到)我腿上|脱(?:衣|掉|下|裤|裙)|褪下|掀(?:裙|衣)|爱抚|抚弄|揉|摸你(?:的)?|顶着|要你|弄你|做到|高潮|起雾|车窗起雾)|"
+            r"跨坐|坐(?:在|到)我腿上|脱(?:衣|掉|下|裤|裙)|褪下|掀(?:裙|衣)|爱抚|抚弄|揉|摸你(?:的)?|顶着|要你|弄你|做到|高潮)|"
             r"(?:拉(?:着)?你|带(?:着)?你|拽(?:着)?你|把你(?:拉|带|拽|按|压))(?:进|到|在)?"
             r"(?:后座|车里|车内|杂物间|储物间|衣柜(?:里)?|狭窄(?:的)?(?:隔间|空间|角落)|小隔间)"
             r"[^，,。！？!?；;\n不没别吗么]{0,8}"
@@ -670,7 +670,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:亲热|做爱|深吻|吻住|抱紧|按住|压住|脱|摸|揉|纠缠|缠绵|要你|弄你)"
         ),
         "exit_pattern": re.compile(
-            r"(?:下车|推开车门|走出车|开车回家)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|屋里|家里|床上)|"
+            r"(?:下车|推开车门|走出车|离开车|(?:从)?车(?:里|内)(?:走|钻)?出来|开车回家)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|屋里|家里|床上)|"
             r"走出(?:杂物间|储物间|小隔间|隔间|衣柜)"
         ),
     },
@@ -688,8 +688,8 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"隔壁(?:有人|住着人)|隔着(?:一扇)?(?:门|墙|帘子|布帘|屏风|窗帘)|旁边(?:还)?有人)"
             r"(?:[^。！？!?；;\n]{0,12})"
             r"(?:压低喘息|憋住(?:喘息|声音|别叫|别喘)|忍住(?:别叫|别喘|声音)|"
-            r"捂(?:着|住)(?:你(?:的)?)?嘴|咬(?:着|住)(?:唇|衣角|枕头|手指|肩膀)|"
-            r"别叫出声|别喘出声|不许叫出声|怕被听见|"
+            r"捂(?:着|住)你(?:的)?嘴|咬(?:着|住)(?:唇|衣角|枕头|手指|肩膀)|"
+            r"别叫出声|别喘出声|不许叫出声|"
             r"亲热|吻住|深吻|轻吻|吻你|亲你|抱紧|按住|压住|摸你(?:的)?|揉你(?:的)?|做爱|要你|弄你|纠缠|缠绵|偷欢|偷情)|"
             r"(?:捂(?:着|住)(?:你(?:的)?)?嘴|堵住你(?:的)?(?:嘴|声音)|让你咬(?:着|住)(?:衣角|手指|被角|嘴唇))"
             r"[^。！？!?；;\n]{0,10}"
@@ -699,7 +699,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"偷欢|隔墙(?:亲热|缠绵|纠缠|做爱|吻)"
         ),
         "exit_pattern": re.compile(
-            r"(?:反锁|锁好|锁上)(?:了)?(?:房)?门|外面(?:没人了|走远了|走了)|隔壁(?:没人了|走了)|不用再(?:压低声音|小声|捂嘴)"
+            r"(?:反锁|锁好|锁上)(?:了)?(?:房)?门|(?:外面|门外|隔壁)(?:没人了|走远了|走了)|脚步声走远|不用再(?:压低声音|小声|捂嘴)"
         ),
     },
     {
@@ -724,7 +724,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:看着|看看|睁眼看|不许闭眼看)镜子里(?:的)?(?:自己|你|我们)(?:这副样子|泛红|脸红|潮红|动情|喘|哭|软|被)"
         ),
         "exit_pattern": re.compile(
-            r"(?:离开|退离|远离|转过身背对)(?:落地镜|穿衣镜|全身镜|镜子|镜前)|(?:回|走回|退回|回到|抱回)(?:床上|卧室)"
+            r"(?:离开|走出|走离|退离|远离|转过身背对)(?:了)?(?:落地镜|穿衣镜|全身镜|镜子|镜前)|(?:镜子?前|镜子面前)走开|(?:回|走回|退回|回到|抱回)(?:床上|卧室)"
         ),
     },
     {
@@ -737,12 +737,12 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "ambient_cue": "被蒙住视线或轻缚手腕带来的失控与依赖感仍在持续，黑暗与约束让每一丝触碰和气息都被成倍放大",
         "pattern": re.compile(
             r"(?:蒙(?:住|上|着)|遮(?:住|上|着)|绑上)(?:你(?:的)?)?(?:眼睛|双眼|视线)|"
-            r"(?:给你|帮你|替你)(?:戴上|系上|蒙上)眼罩|"
+            r"(?:给你|帮你|替你)(?:戴上|戴好|系上|蒙上)眼罩|"
             r"(?:用|拿)(?:丝带|领带|发带|布条|围巾|黑布|眼罩)[^，,。！？!?；;\n]{0,6}(?:蒙(?:住|上|着)|遮(?:住|上|着))(?:你(?:的)?)?(?:眼睛|双眼|视线)?|"
             r"(?:用|拿)?(?:丝带|领带|发带|红绳|绳子|手铐|毛绒手铐|皮带|束缚带|衣带)[^，,。！？!?；;\n]{0,6}"
             r"(?:绑(?:住|紧|起|在)|捆(?:住|紧|起)|缚(?:住|紧)|拴(?:住|在)|铐(?:住|紧|在)|缠(?:住|紧))(?:你(?:的)?)?(?:手腕|双手|双腕|脚踝|在床头|到床头|在头顶|在身后)|"
             r"(?:把|将)(?:你(?:的)?)?(?:手腕|双手)(?:绑(?:住|紧|在|到)|捆(?:住|紧)|缚(?:住|紧)|铐(?:住|紧|在)|固定(?:在|住)|按在头顶(?:绑|捆|铐))|"
-            r"(?:轻度)?(?:束缚|捆绑)(?:play|玩法|体验|着你)?|"
+            r"轻度(?:束缚|捆绑)|(?:束缚|捆绑)(?:play|玩法|体验|着你)|"
             r"(?:不许|不要|别)(?:摘(?:掉|下)|扯掉|挣开)(?:眼罩|丝带|领带|手铐|绳子)[^，,。！？!?；;\n]{0,6}(?:吻|亲|摸|揉|喘|感受|乖|别动|继续|做|要你|弄你)|"
             r"(?:蒙着眼|戴着眼罩|绑着手腕|被绑着)[^，,。！？!?；;\n]{0,8}(?:感受|猜|听|吻|亲|摸|揉|喘|抖|颤|乖|别动)",
             re.IGNORECASE,
@@ -760,20 +760,20 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "scene_cue": "一边强装镇定维持正常语调、一边隔着声音或远程指令被他步步撩拨，生怕喘息露馅的焦灼感让你心慌又发软",
         "ambient_cue": "隔着声音或远程指令强装镇定、生怕泄出异样喘息的紧张感仍缭绕在耳边，让你每一句回应都更易发颤",
         "pattern": re.compile(
-            r"(?:远程|手机|app|隔着屏幕|偷偷|故意)?(?:遥控|调高|调大|打开|开启|按下|切换)(?:了|着|到)?(?:跳蛋|震动棒|震动玩具|最高档|强档|频率)|"
+            r"(?:远程|手机|app|隔着屏幕|偷偷|故意)?(?:遥控|调高|调大|打开|开启|按下|切换)(?:了|着|到)?(?:跳蛋|震动棒|震动玩具)|"
             r"(?:塞着|戴着|夹着)(?:跳蛋|震动棒|震动玩具)(?:出门|逛街|说话|聊天|打电话|开语音)?|"
             r"(?:跳蛋|震动棒|远程玩具)(?:打开|开了|震动|调大|调高|遥控)|"
             r"(?:打着电话|通着话|连着麦|开着语音|开着视频|电话没挂|语音没挂|别挂电话|别挂语音)"
             r"[^，,。！？!?；;\n]{0,12}"
-            r"(?:吻|亲|摸|揉|舔|咬|弄你|欺负你|逗你|喘|别出声|别露馅|装(?:作)?正常|装(?:作)?镇定|听你(?:喘|叫|哼)|继续|高潮)|"
+            r"(?:吻|亲|摸|揉|舔|咬|弄你|欺负你|逗你|喘|别出声|别露馅|装(?:作)?正常|装(?:作)?镇定|听你(?:喘|叫|哼)|高潮)|"
             r"(?:一边|边)(?:打电话|通话|开语音|连麦|发语音)[^，,。！？!?；;\n]{0,10}(?:一边|边)?"
-            r"(?:吻|亲|摸|揉|舔|弄你|喘|发抖|忍住|憋住|亲热|缠绵|做|高潮)|"
+            r"(?:吻|亲|摸|揉|舔|弄你|喘|发抖|忍住|憋住|亲热|缠绵|做爱|高潮)|"
             r"(?:隔着屏幕|远程|在语音里|在电话里)(?:听我指挥|按我说的做|命令你|指挥你|一步步教你怎么)"
             r"[^，,。！？!?；;\n]{0,10}(?:脱|摸|揉|碰|喘|叫|自慰|弄自己|给我听|发给我)",
             re.IGNORECASE,
         ),
         "exit_pattern": re.compile(
-            r"(?:挂断|挂掉|关掉)(?:了)?(?:电话|语音|视频|连麦)|(?:关掉|关闭|取出|拿出来)(?:了)?(?:跳蛋|震动棒|遥控|震动)"
+            r"(?:挂断|挂掉|关掉|结束|断开)(?:了)?(?:电话|通话|语音|视频|连麦)|挂了电话|(?:关掉|关闭|取出|拿出来)(?:了)?(?:跳蛋|震动棒|遥控|震动)"
         ),
     },
     {
@@ -788,10 +788,10 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:拿(?:起|出)?(?:手机|相机|镜头)|打开(?:相机|录像|摄像|镜头)|架好(?:相机|手机|镜头)|对着镜头)"
             r"[^，,。！？!?；;\n不没别吗么]{0,10}"
             r"(?:拍(?:下|着|你)|录(?:下|着|视频|下来)|记录)(?:你(?:的)?)?"
-            r"(?:动情|潮红|泛红|脸红|发抖|喘|哭|迷离|高潮|裸|脱|亲热|缠绵|这副样子|现在的样子|被|身上)|"
-            r"(?:拍下|录下|拍下来|录下来)(?:你)?(?:这副样子|现在的样子|动情|潮红|喘息|高潮|脸红|迷离|失控|被我)|"
+            r"(?:动情|潮红|泛红|脸红|发抖|喘|迷离|高潮|裸|脱|亲热|缠绵)|"
+            r"(?:拍下|录下|拍下来|录下来)(?:你)?(?:动情|潮红|喘息|高潮|脸红|迷离|失控)|"
             r"(?:看着镜头|对着镜头)(?:喘|轻喘|娇喘|叫出声|亲我|吻我|脱|褪|掀|动情|潮红|发抖|高潮|露)|"
-            r"(?:给你|帮你|在你(?:颈侧|脖子|锁骨|胸口|肩头|大腿|身上)?)"
+            r"(?:(?:给你|帮你)(?=留)|在你(?:的)?(?:颈侧|脖子|锁骨|胸口|肩头|大腿|身上))"
             r"(?:种(?:颗|个|满|下)?草莓|留(?:下|个|满)?(?:一片|一排|鲜红(?:的)?|深深(?:的)?)?(?:吻痕|红痕|红印|牙印|咬痕|专属印记))|"
             r"(?:故意|特意|偏要)(?:在你[^，,。！？!?；;\n]{0,6})?(?:吸出|吮出|咬出|啃出)(?:一片|一排|鲜红(?:的)?|深深(?:的)?)?(?:吻痕|红痕|红印|草莓|牙印|咬痕)|"
             r"(?:颈侧|锁骨|胸口|肩头|身上)(?:种满|留满|布满)(?:吻痕|草莓|红痕|牙印)"
@@ -809,13 +809,13 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "scene_cue": "衣衫半褪未脱尽的若隐若现、或专门换上他偏爱的薄料装扮，那种刻意迎合又半遮半掩的羞涩感让你一碰就心跳加速",
         "ambient_cue": "衣衫半褪与贴身薄料带来的若隐若现羞涩感仍缠在身上，隔着布料或半敞的肌肤反而更敏感觉察",
         "pattern": re.compile(
-            r"(?:只穿|光着腿穿|套上|穿着)(?:我(?:的)?)?(?:白)?衬衫|"
+            r"(?:只穿|光着腿穿)(?:我(?:的)?)?(?:白)?衬衫|"
             r"(?:衣衫|衣服|睡衣|衬衫|裙子)(?:半褪|半敞|半解|滑落(?:肩头)?|松松垮垮)|"
             r"(?:解开|扯开|拉低|褪下|退到)(?:一半|几颗扣子|领口|肩带|腰间)(?:不脱|别脱|留着)|"
             r"(?:隔着|透过)(?:丝袜|黑丝|白丝|蕾丝|薄纱|睡裙|情趣内衣|内衣|内裤|薄料|衬衫)"
             r"[^，,。！？!?；;\n]{0,8}(?:摸|揉|捏|吻|亲|舔|蹭|爱抚|抚弄|顶|碰|滑过|划过)|"
             r"(?:穿(?:上|着)?|换(?:上|成)?|给我穿)(?:黑丝|白丝|渔网袜|吊带袜|丝袜|蕾丝(?:睡裙|内衣|吊带)?|情趣(?:内衣|睡衣|装)|透视装|兔女郎|女仆装|猫耳|旗袍|制服诱惑)"
-            r"(?:[^，,。！？!?；;\n]{0,8}(?:给我看|让我看|别脱|不许脱|吻|亲|摸|揉|撕|扯|拉|抱|按|压|亲热|缠绵|做|要你|弄你))?|"
+            r"[^，,。！？!?；;\n]{0,8}(?:给我看|让我看|别脱|不许脱|吻|亲|摸|揉|撕|扯|拉|抱|按|压|亲热|缠绵|做爱|要你|弄你)|"
             r"(?:撕(?:开|破)|扯(?:破|开)|褪下|脱下)(?:你(?:的)?)?(?:黑丝|白丝|丝袜|渔网袜|吊带袜|蕾丝|情趣内衣|内裤|内衣)"
         ),
         "exit_pattern": re.compile(
@@ -832,7 +832,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "scene_cue": "带入截然不同的成年身份反差里，平时端着的理智悄悄让位于角色心境，那种既熟悉又陌生的违和刺激让你格外容易沉溺",
         "ambient_cue": "眼下这层角色反差带来的新鲜与违和感仍在发酵，让你比平时更容易顺着设定流露羞意与动情",
         "pattern": re.compile(
-            r"(?:玩|来玩|试试|开始)(?:一场|一次)?(?:角色扮演|身份扮演|情景扮演|主仆(?:play|扮演)?|主奴(?:play|扮演)?|搭讪(?:play|扮演)?|制服扮演)|"
+            r"(?:(?:玩|来玩|试试|开始)(?:一场|一次)?|来一场|来一次)(?:角色扮演|身份扮演|情景扮演|主仆(?:play|扮演)?|主奴(?:play|扮演)?|搭讪(?:play|扮演)?|制服扮演)|"
             r"(?:假装|扮演|演成)(?:我们)?(?:陌生人|上司和下属|总裁和秘书|主人和(?:女仆|执事|管家|小宠物))"
             r"[^，,。！？!?；;\n]{0,8}(?:亲|吻|抱|摸|揉|撩|搭讪|调情|亲热|缠绵|做|要你|命令|服从|听话|第一次见面)|"
             r"(?:今晚|现在)(?:叫|喊|唤)我(?:主人|长官|大人)(?:吧|哦|喔)?(?=[，,。！？!?~～\s）\)\*]|$)|"
@@ -852,7 +852,7 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "scene_cue": "满室热气与水流顺着肌肤滑落，湿漉漉的体温贴得严丝合缝，水声遮掩着急促呼吸，让你整个人软在水汽里无力抗拒",
         "ambient_cue": "浴室里氤氲的热气与湿漉漉紧贴的体温仍裹着你，温热的水雾让感官与呼吸都变得格外柔软迷离",
         "pattern": re.compile(
-            r"(?:一起(?:洗澡|冲澡|淋浴|泡澡|进浴室)|共浴|鸳鸯浴)|"
+            r"(?:一起(?:洗澡|冲澡|淋浴|泡澡)|共浴|鸳鸯浴)|"
             r"(?:抱(?:着)?你|按(?:着)?你|压(?:着)?你|把你(?:抱|按|压))(?:进|到|在)(?:浴室|淋浴间|浴缸|花洒下)|"
             r"(?:拉(?:着)?你|带(?:着)?你|把你(?:拉|带))(?:进|到)(?:浴室|淋浴间|浴缸|花洒下)"
             r"[^，,。！？!?；;\n不没别吗么]{0,8}"
@@ -862,8 +862,8 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|贴紧|湿身|湿漉漉|按在(?:瓷砖|墙|玻璃)|压在(?:瓷砖|墙|玻璃)|摸|揉|舔|洗遍|爱抚|抚弄|亲热|缠绵|纠缠|做爱|要你|弄你|高潮)"
         ),
         "exit_pattern": re.compile(
-            r"(?:洗完(?:澡)?|冲完(?:澡)?|泡完(?:澡)?)(?:擦干|出来|回房间|回卧室|上床)|(?:裹上|披上)浴巾|"
-            r"走出(?:浴室|淋浴间)|(?:回|走回|退回|回到|抱回)(?:卧室|房间|床上)"
+            r"(?:洗|冲|泡)完(?:了?澡|擦干|出来|回房间|回卧室|上床)|洗完了(?=[，,。！!；;]|$)|(?:裹上|披上)浴巾|"
+            r"(?:走出|离开|迈出|出)(?:了)?(?:浴室|淋浴间|浴缸)|(?:浴室|淋浴间|浴缸)里?出来|走出来|(?:回|走回|退回|回到|抱回)(?:卧室|房间|床上)"
         ),
     },
     {
@@ -902,13 +902,13 @@ SCENE_POOL: tuple[dict[str, Any], ...] = (
         "pattern": re.compile(
             r"(?:暴雨夜|雨夜|外面(?:下着大雨|倾盆大雨|电闪雷鸣|雨声)|停电(?:了|的夜里)?|点(?:起|着|了)蜡烛|烛光(?:下|里)?|反锁(?:好|上)?房门|只剩我们两个(?:人)?)"
             r"[^，,。！？!?；;\n不没别吗么]{0,10}"
-            r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|贴紧|缩进被窝|钻进被窝|窝在被窝|摸|揉|爱抚|亲热|缠绵|纠缠|做爱|要你|弄你|取暖|贴着体温|高潮)|"
+            r"(?:吻|亲|拥吻|深吻|抱紧|搂紧|贴紧|摸|揉|爱抚|亲热|缠绵|纠缠|做爱|要你|弄你|贴着体温|高潮)|"
             r"(?:被窝里|昏暗(?:的)?(?:房间|卧室|灯光)里|关了灯(?:在黑暗里)?)"
             r"[^，,。！？!?；;\n不没别吗么]{0,8}"
-            r"(?:听着雨声|只有我们|贴紧|深吻|拥吻|亲热|缠绵|纠缠|脱|摸|揉|爱抚|做爱|要你|弄你)"
+            r"(?:贴紧|深吻|拥吻|亲热|缠绵|纠缠|脱|摸|揉|爱抚|做爱|要你|弄你)"
         ),
         "exit_pattern": re.compile(
-            r"天亮了|雨停了出门|来电了开灯|打开大灯"
+            r"天亮了|雨停了|来电了|打开大灯"
         ),
     },
 )
@@ -946,7 +946,7 @@ _GENERAL_SCENE_EXIT_RE = re.compile(
     r"换个(?:安全|隐蔽)?地方|不玩这个了|结束这个玩法"
 )
 _SCENE_EXIT_NEG_HEAD_RE = re.compile(
-    r"(?:不|不要|别|不许|不准|不想|没|还没|先别|先不|才不)(?:想|要|去|把)?$"
+    r"(?:不|不要|别|不许|不准|不想|没|没有|还没|并未|先别|先不|才不)(?:想|要|去|把)?$"
 )
 
 # 自定义规格解析辅助
@@ -1846,31 +1846,32 @@ _PRESET_NEG_SAY_HEAD_RE = re.compile(
 )
 # 未满 18 岁零容忍与非自愿/失能硬护栏（命中任何场景都直接拦截）
 _SCENE_MINOR_GUARD_RE = re.compile(
-    r"校服|学生服|水手服|jk|学生|老师|校园|高中|初中|小学|学妹|学姐|学弟|学长|未成年|幼女|幼童|萝莉|正太|童装|小孩|儿童",
+    r"校服|学生服|水手服|jk|学生|老师|校园|高中|初中|小学|学妹|学姐|学弟|学长|未成年|幼女|幼童|萝莉|正太|童装|小孩|儿童|"
+    r"(?<!\d)(?:[0-9]|1[0-7])(?:周)?岁",
     re.IGNORECASE,
 )
 _SCENE_COERCION_GUARD_RE = re.compile(
-    r"下药|迷药|迷晕|昏迷|不省人事|断片|晕倒|睡死|灌醉|强暴|强奸|强行侵犯|绑架|人质|歹徒"
+    r"下药|迷药|迷晕|昏迷|不省人事|断片|晕倒|睡死|熟睡|睡着了|沉睡|醉倒|醉得不醒|烂醉|灌醉|强迫|强行|不同意|不愿意|强暴|强奸|绑架|人质|歹徒"
 )
 _SCENE_NON_INTIMATE_RE: dict[str, re.Pattern[str]] = {
     "s_exhibition": re.compile(
         r"晾衣服|收衣服|晒被子|买衣服|试衣服|合身|尺码|换码|退货|快递|外卖|物业|装修|擦玻璃|通风|晒太阳|"
-        r"看风景|拍风景|逛公园拍照|遛弯|新闻|报道|警方|违法|变态|偷拍狂|扫黄"
+        r"看风景|拍风景|逛公园拍照|遛弯|露出.{0,4}(?:笑|表情|破绽|马脚|脑袋)|新闻|报道|警方|违法|变态|偷拍狂|扫黄"
     ),
     "s_car_confined": re.compile(
         r"堵车|红灯|红绿灯|加油|洗车|修车|驾照|科目|打车|网约车|滴滴|出租车|公交车|地铁|高铁|火车|"
-        r"晕车|安全带|后备箱|年检|车险|违章|导航|4s店|保养",
+        r"晕车|安全带|后备箱|年检|车险|违章|导航|4s店|保养|刹车|油门|方向盘|变速杆",
         re.IGNORECASE,
     ),
     "s_eavesdrop": re.compile(
-        r"邻居装修|电钻|物业|投诉|房东|隔音差|隔音不好|吵死了|开会|上课|自习|图书馆安静|孩子睡了|宝宝睡了|吵醒"
+        r"邻居装修|电钻|物业|投诉|房东|隔音差|隔音不好|吵死了|开会|上课|自习|图书馆安静|孩子睡了|宝宝睡了|吵醒|打喷嚏|打了个喷嚏|咳嗽"
     ),
     "s_mirror": re.compile(
         r"化妆|卸妆|护肤|洗脸|刷牙|梳头|吹头发|整理头发|穿搭|试穿|买镜子|擦镜子|镜子碎了|镜子脏了|长痘|胖了"
     ),
     "s_bondage_blind": re.compile(
-        r"睡觉戴眼罩|午睡眼罩|蒸汽眼罩|遮光眼罩|失眠|打领带|系领带上班|系鞋带|绑头发|扎头发|绑鞋带|"
-        r"快递绳|捆箱子|警察|抓捕|新闻|绑架|歹徒|人质"
+        r"睡觉戴眼罩|眼罩(?:准备)?(?:睡觉|午睡)|午睡眼罩|蒸汽眼罩|遮光眼罩|失眠|打领带|系领带上班|系鞋带|绑头发|扎头发|绑鞋带|"
+        r"快递绳|捆箱子|礼盒|礼物盒|警察|抓捕|新闻|绑架|歹徒|人质"
     ),
     "s_remote_call": re.compile(
         r"开会|上班|老板打电话|客服|外卖电话|快递电话|电视遥控|空调遥控|遥控器|玩具车|手办|猫玩具|狗玩具|"
@@ -1878,14 +1879,14 @@ _SCENE_NON_INTIMATE_RE: dict[str, re.Pattern[str]] = {
     ),
     "s_camera_mark": re.compile(
         r"拍风景|风景照|美食|发朋友圈|证件照|拍合照|旅游拍照|拍猫|拍狗|拍作业|拍屏幕|截图|"
-        r"草莓蛋糕|草莓奶昔|吃草莓|买草莓|洗草莓|草莓味|蚊子咬|磕青|过敏红印|皮肤过敏"
+        r"花盆|菜园|果园|种植|草莓苗|草莓蛋糕|草莓奶昔|吃草莓|买草莓|洗草莓|草莓味|蚊子咬|磕青|过敏红印|皮肤过敏"
     ),
     "s_costume": re.compile(
         r"网购|淘宝|拼多多|京东|下单|快递|洗衣服|晒衣服|晾衣服|熨衬衫|买衬衫|买丝袜|买内衣|"
         r"日常穿搭|天气冷多穿|上班穿衬衫|面试穿衬衫|干洗|缩水|起球"
     ),
     "s_roleplay": re.compile(
-        r"上班|加班|开会|发工资|辞职|职场|同事|老板骂|KPI|项目|游戏角色|npc|剧本杀|话剧|舞台剧|"
+        r"上班|加班|开会|发工资|辞职|职场|同事|老板骂|KPI|项目|游戏角色|扮演类?游戏|扮演桌游|npc|剧本杀|话剧|舞台剧|"
         r"漫展|cos展|真猫|真狗|养猫|养狗|猫粮|狗粮|猫砂|铲屎",
         re.IGNORECASE,
     ),
@@ -2070,6 +2071,227 @@ def _preset_false_positive(tid: str, text: str, m: re.Match[str]) -> bool:
     return False
 
 
+# 场景可以分开描述。只有对应的动作才补全线索，不能用一个拥抱补全道具、留痕等场景。
+_SCENE_CLOSE = (
+    r"(?:抱住|抱紧|搂住|搂紧|环住|抱着|搂着|拥抱|贴近|贴紧|依偎|紧贴|亲了亲|亲了|亲吻|亲一下|亲亲|"
+    r"吻了吻|吻住|吻了|轻吻|深吻|吻上|亲|吻)(?:了)?(?:你|我|彼此|对方)(?!的?(?:照片|相片|抱枕|玩偶|衣服|手机|猫|狗))|"
+    r"(?:把|将)(?:你|我)(?:轻轻|紧紧|一把|慢慢)?(?:抱住|搂住|抱紧|拥入怀中|揽入怀里|揽进怀里|抱在怀里)|"
+    r"相拥|拥吻|接吻|相吻|相互依偎|依偎在一起|彼此贴近|靠在一起|亲热|缠绵|爱抚|"
+    r"(?:抱紧|抱住|拥抱|搂紧|亲一下|贴近|依偎|抱在一起|贴在一起|吻在一起)(?=[）)*，,。！？!?；;\s]|$)"
+)
+_SCENE_LINKS = {
+    "s_exhibition": ((
+        r"阳台|落地窗(?:前|边)|窗台|窗边|天台|楼顶|楼梯间|试衣间|更衣室|电梯里|小树林|公园角落|野外|户外|(?:没拉|拉开)窗帘",
+        _SCENE_CLOSE,
+    ),),
+    "s_car_confined": ((
+        r"车里|车内|车厢里|后座|后排座椅|副驾|驾驶座|上了?车|钻进车|杂物间|储物间|衣柜里|小隔间",
+        _SCENE_CLOSE,
+    ),),
+    "s_eavesdrop": ((
+        r"(?:门外|外面|隔壁|旁边)(?:还)?(?:有人|住着人|传来(?:了)?脚步声|听到脚步声|有脚步声)|门没锁|隔着一扇门",
+        r"压低(?:了)?喘息|(?:憋住|忍住)喘息|捂(?:着|住)你(?:的)?嘴.{0,6}别出声|"
+        r"(?:压低声音|小声|轻声|屏住呼吸).{0,6}(?:亲你|吻你|亲吻|拥吻|抱紧你)",
+    ),),
+    "s_mirror": ((
+        r"(?:落地镜|穿衣镜|全身镜|镜子)(?:面?前|旁|边|里)|镜前|对着镜子",
+        _SCENE_CLOSE + r"|注视镜中(?:的)?彼此",
+    ),),
+    "s_bondage_blind": ((
+        r"(?:拿起|拿出|用|拿着)(?:一条|一根)?(?:丝带|领带|发带|布条|眼罩|红绳|绳子|手铐|束缚带)",
+        r"(?:(?:给你|帮你)(?:系|绑|缠|捆|铐)(?:紧|住|上)|(?:系|绑|缠|捆|铐)(?:紧|住|上)(?:了)?你(?:的)?)(?:手腕|双手|双腕|脚踝)|(?:蒙|遮)(?:住|上)你(?:的)?(?:双眼|眼睛)",
+    ),),
+    "s_remote_call": (
+        (r"打着?电话|通着?电话|通着?话|连着?麦|语音聊天|接通(?:了)?电话|开着语音|电话没挂|在电话里",
+         r"逗你|撩你|撩拨你|调情|轻喘|吻你|亲你|亲吻你|听你喘"),
+        (r"(?:拿起|拿着|戴好|拿出)(?:了)?(?:跳蛋|震动棒|震动玩具)", r"调高频率|调到最高档|切换到强档"),
+    ),
+    "s_camera_mark": (
+        (r"(?:在|吻上|贴近|凑到)你(?:的)?(?:颈侧|脖子|锁骨|胸口|肩头|肩膀|大腿|身上)",
+         r"(?:留(?:下|了)?|种(?:下|了)?|吮出|吸出)(?:一?[个枚片排颗]|深深的|浅浅的)?(?:吻痕|咬痕|草莓)"),
+        (r"(?:拿起|架好|打开|对着)(?:了)?(?:相机|镜头|摄像机|手机)",
+         r"(?:拍下|录下|记录下)(?:了)?(?:我们|你我|彼此|你)(?:的)?(?:拥吻|接吻|亲吻|亲热|动情|潮红|喘息)"),
+    ),
+    "s_costume": ((
+        r"(?:隔着|透过|只穿着?|穿着|换上)(?:[你我]的?)?(?:一层)?(?:薄薄的)?(?:白衬衫|衬衫|黑丝|白丝|丝袜|蕾丝|薄纱|睡裙|内衣|女仆装|旗袍)",
+        _SCENE_CLOSE + r"|轻轻揉捏|抚弄你",
+    ),),
+    "s_roleplay": ((
+        r"(?:假装|扮演|装作)(?:我们)?(?:是|成)?(?:陌生人|上司和下属|总裁和秘书|主人和女仆)",
+        r"搭讪|调情|第一次见面|向你要联系方式|" + _SCENE_CLOSE,
+    ),),
+    "s_bath": ((
+        # “进入”只是地点前缀，校验地点本身，避免被通用动作过滤器当作独立动作拦下。
+        r"(?:在|进|到|一起去|(?<=进入))(?:了)?(?:浴室|浴缸|淋浴间|浴房|浴池)|"
+        r"(?:浴室|淋浴间|浴缸|浴池)(?:里|中|内)|花洒下|(?:洗澡|淋浴|泡澡)(?:中|的?时候|时)|一起泡在水里",
+        _SCENE_CLOSE + r"|互相搓背|帮你洗背|替你擦背",
+    ),),
+    "s_tipsy_drowsy": ((
+        r"微醺|喝了点酒|带着酒气|刚(?:刚)?醒来?|睡眼惺忪|半梦半醒|清晨醒来|清晨.{0,4}被窝里",
+        _SCENE_CLOSE + r"|吻醒|亲醒|赖在你怀里",
+    ),),
+    "s_rainy_night": ((
+        r"雨夜|下雨的夜里|窗外(?:的)?雨声|听着雨声|外面下着大雨|深夜.{0,6}(?:独处|只剩我们|只有我们)|停电了|烛光下",
+        _SCENE_CLOSE,
+    ),),
+}
+_SCENE_PAIRS = {
+    sid: tuple((re.compile(cue), re.compile(action)) for cue, action in pairs)
+    for sid, pairs in _SCENE_LINKS.items()
+}
+# 直接命中、同轮配对和跨轮补全共用否定判定，避免只检查紧挨动作的几个字。
+_SCENE_DENIAL = re.compile(
+    r"不允许|不应该|不该|不准备|不必|没(?:有)?(?:打算|准备|来得及|机会|要|想过)|"
+    r"(?:没(?:有)?|不是)(?:和你|跟你|与你|陪你)?(?:一起|在|要|想)"
+)
+_SCENE_BREAK = re.compile(
+    r"换个?话题|说正事|先不聊|聊点别的|先去?忙|上班|工作|开会|写代码|做饭|买菜|打游戏|查攻略|"
+    r"(?<!一起)去浴室洗澡|新装的花洒|修(?:了)?花洒|浴室(?:门外|门口|外面|外边)|"
+    r"(?:揉|摸)(?:了?[揉摸]|搓)?(?:眼睛|肩膀?|脖子|水温|头发|毛巾|键盘|口袋)|"
+    r"停一下|停下|暂停|住手|到此为止|不继续|别继续|不想|不愿|不许我|不喜欢|讨厌|反感|不打算|"
+    r"不可以|拒绝|别这样|不要这样|开玩笑|"
+    r"(?:别|不要|不能|没(?:有)?|不会|不曾|从未|不)(?:再|和你|跟你|去|想|让你|轻轻)?"
+    r"(?:在|进|走进|去|到|用|拿|玩|抱|搂|吻|亲|贴|靠|拥|扮演|假装|戴|蒙|系|绑|留下|拍下|逗|压低)|"
+    r"(?<!其)[他她它](?!人)|室友|同事|(?<![男女小])朋友|群友|"
+    r"(?:抱|吻|亲|搂)(?:着|住|紧)?了?(?:[你我]的?)?(?:抱枕|枕头|玩偶|小?猫|小?狗|爸|妈|朋友|别人)|"
+    r"亲(?:戚|人|自|友|情|属)|吻合"
+)
+_SCENE_REPORTED = re.compile(
+    r"(?<![对跟向和])(?:你|他|她|朋友|别人|室友)们?说|听说|据说|小说|电影|电视剧|剧情介绍|台词|转述|举例|比如说|"
+    r"假如|假设|如果|要是|万一|想象|梦到|聊聊|讨论"
+)
+_SCENE_CLAUSE = re.compile(r"[^，,。！？!?；;\n]+")
+_SCENE_MOVE = re.compile(
+    r"上了?车|(?:走进|坐进|走到|来到|转到|换到|回到|回|进|进入|去|在|到)(?:了)?"
+    r"(?:卧室|房间|客厅|厨房|书房|餐厅|阳台|浴室|淋浴间|(?:停好的)?车里|车内|后座|床上)"
+)
+_SCENE_LOCATIONS = frozenset(("s_bath", "s_car_confined", "s_exhibition", "s_mirror"))
+# 物品的存放位置既不能建立场景，也不能让人物离场。
+_SCENE_OBJECT_LOCATION = re.compile(
+    r"(?<![你我])(?:放|搁|摆|落|忘|丢|挂|扔)(?:了)?(?:在|到|进|回)|"
+    r"(?:钥匙|手机|衣服|衣物|外套|毛巾|浴巾|洗漱用品|牙刷|包|书|杯子|东西|物品|花盆)"
+    r"(?:还|就|已经)?(?:放|摆|落|留|忘|丢|挂|扔|收|拿|送)?(?:了)?(?:在|到|进|回)|"
+    r"(?:阳台|窗台|车里|后座|浴室|镜子前)(?:上|里|边)?(?:放|摆|挂|晾|堆)着"
+)
+_SCENE_PENDING_SEC = 300.0
+_SCENE_PENDING_TURNS = 3
+
+
+def _scene_question(text: str, clause: str, end: int) -> bool:
+    return bool(
+        text[end:end + 1] in ("?", "？")
+        or _STANDALONE_A_NOT_A_RE.search(clause)
+        or _STANDALONE_Q_END_RE.search(clause)
+    )
+
+
+def _scene_exit_matches(text: str, pat: re.Pattern[str], *, location: bool = False):
+    for m in pat.finditer(text):
+        clause, head = _clause_slice_for_match(text, m.start())
+        if _SCENE_EXIT_NEG_HEAD_RE.search(head) or _SCENE_DENIAL.search(head):
+            continue
+        if location and (
+            _SCENE_OBJECT_LOCATION.search(clause) or _SCENE_REPORTED.search(clause)
+            or _STANDALONE_THIRD_PARTY_RE.search(head)
+        ):
+            continue
+        if _PRESET_CHEST_HYPOTHETICAL_RE.search(head):
+            continue
+        end = m.start() + len(clause) - len(head)
+        if _scene_question(text, clause, end):
+            continue
+        yield m
+
+
+def _scene_departures(pid: str, text: str):
+    """候选与已发现的场景共用离场判定。镜前可与浴室共存，道具不随换房间消失。"""
+    is_location = pid in _SCENE_LOCATIONS
+    yield from _scene_exit_matches(text, PRESET_BY_ID[pid]["exit_pattern"], location=is_location)
+    if is_location:
+        location = _SCENE_PAIRS[pid][0][0]
+        for move in _scene_exit_matches(text, _SCENE_MOVE, location=True):
+            if pid == "s_mirror" and move.group() in ("在浴室", "在淋浴间"):
+                continue
+            if not location.search(move.group()):
+                yield move
+
+
+def _scene_match(
+    pid: str,
+    text: str,
+    accept: Callable[[str, re.Match[str]], bool],
+    previous: tuple[float, int, int] | None,
+    now: float,
+) -> tuple[bool, bool, tuple[float, int, int] | None]:
+    """按叙述顺序处理线索、动作和离场。候选只含时间、剩余轮数、配对编号。"""
+    if _SCENE_MINOR_GUARD_RE.search(text) or _SCENE_COERCION_GUARD_RE.search(text):
+        return False, False, None
+    meta = PRESET_BY_ID[pid]
+    pairs = _SCENE_PAIRS[pid]
+    if previous and not (0 <= now - previous[0] < _SCENE_PENDING_SEC and previous[1] > 0):
+        previous = None
+    pending = (previous[0], previous[1] - 1, previous[2]) if previous and previous[1] > 1 else None
+    reported = _SCENE_REPORTED.search(text)
+    anchor = None
+    hit = ended = False
+
+    def valid(m: re.Match[str]) -> bool:
+        try:
+            return not _preset_false_positive(pid, text, m) and accept(text, m)
+        except Exception:
+            return False
+
+    # 先切开离场词，防止「走出浴室后抱住你」把离场词本身当成新线索。
+    exits = [(m.start(), m.end()) for m in _scene_departures(pid, text)]
+    exits.extend((m.start(), m.end()) for m in _scene_exit_matches(text, _GENERAL_SCENE_EXIT_RE))
+    exits.sort()
+    start = 0
+    for stop, resume in [*exits, (len(text), len(text))]:
+        if stop < start:
+            start = max(start, resume)
+            continue
+        for n, clause in enumerate(_SCENE_CLAUSE.finditer(text, start, stop)):
+            lo, hi = clause.span()
+            part = clause.group()
+            question = _scene_question(text, part, hi)
+            if reported and not question:
+                return False, False, None
+            # “要不要抱”中的“不要”不是拒绝。真正的拒绝、喊停与转话题仍然优先。
+            guard = _STANDALONE_A_NOT_A_RE.sub("", part) if question else part
+            if _SCENE_DENIAL.search(guard) or _SCENE_BREAK.search(guard):
+                previous = pending = anchor = None
+                continue
+            if question or (pid in _SCENE_LOCATIONS and _SCENE_OBJECT_LOCATION.search(part)):
+                continue
+            if _SCENE_NON_INTIMATE_RE[pid].search(part):
+                previous = pending = anchor = None
+                continue
+            if any(valid(m) for m in meta["pattern"].finditer(text, lo, hi)):
+                hit, ended = True, False
+            for kind, (cue, action) in enumerate(pairs):
+                signal = next((m for m in cue.finditer(text, lo, hi) if valid(m)), None)
+                if signal:
+                    anchor = (n, signal.start(), kind)
+                    pending = (now, _SCENE_PENDING_TURNS, kind)
+                    previous = None
+                if anchor and anchor[2] == kind and n - anchor[0] < 3:
+                    left = max(lo, anchor[1])
+                elif previous and previous[2] == kind:
+                    left = lo
+                else:
+                    continue
+                if any(
+                    (not anchor or m.end() - anchor[1] <= 60) and valid(m)
+                    for m in action.finditer(text, left, hi)
+                ):
+                    hit, ended = True, False
+        if resume > stop:
+            previous = pending = anchor = None
+            ended = True
+        start = resume
+    return hit, ended, None if hit else pending
+
+
 def match_traits(
     traits: list[dict[str, Any]],
     norm_raw: str,
@@ -2077,12 +2299,18 @@ def match_traits(
     *,
     match_filter: Callable[[str, re.Match[str]], bool] | None = None,
     limit: int | None = None,
+    scene_pending: dict[str, tuple[float, int, int]] | None = None,
+    now_ts: float = 0.0,
+    ended_scenes: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """按预置正则（含绑定预置的自定义项）/ 自定义转义正则匹配命中的敏感偏好，经 `match_filter` 过滤并按 `id` 去重。
 
     `limit` 非空时最多保留 N 个命中（优先跨大类各保 1 项，按触碰 → 场景 → 语气顺序再补满并保持原序，
     避免 2 处触碰把场景项挤出局导致丢掉跨轮「场景余韵」）。
     """
+    previous = scene_pending.copy() if scene_pending else {}
+    if scene_pending is not None:
+        scene_pending.clear()
     if not traits:
         return []
     n_txt = str(norm_raw or "")
@@ -2098,6 +2326,7 @@ def match_traits(
     matched_list: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
+    effective_filter = match_filter if match_filter is not None else _standalone_match_filter
     for tr in traits:
         if not isinstance(tr, dict):
             continue
@@ -2111,6 +2340,20 @@ def match_traits(
             if (not tr.get("custom") and tid in PRESET_BY_ID)
             else (bound_pid if bound_pid in PRESET_BY_ID else "")
         )
+        if eff_preset_id in _SCENE_IDS:
+            remember = scene_pending is not None and not tr.get("discovered")
+            hit, ended, candidate = _scene_match(
+                eff_preset_id, texts[0], effective_filter,
+                previous.get(tid) if remember else None, now_ts,
+            )
+            if hit:
+                seen_ids.add(tid)
+                matched_list.append(tr)
+                if ended and ended_scenes is not None:
+                    ended_scenes.add(tid)
+            elif remember and candidate and len(scene_pending) < MAX_ACTIVE_SCENES:
+                scene_pending[tid] = candidate
+            continue
         if eff_preset_id:
             pat: re.Pattern[str] | None = PRESET_BY_ID[eff_preset_id]["pattern"]
         else:
@@ -2119,7 +2362,6 @@ def match_traits(
             continue
 
         hit = False
-        effective_filter = match_filter if match_filter is not None else _standalone_match_filter
         for txt in texts:
             for m in pat.finditer(txt):
                 if eff_preset_id and _preset_false_positive(eff_preset_id, txt, m):
@@ -2212,16 +2454,7 @@ def update_active_scenes(
 
 
 def _is_affirmative_exit(text: str, pat: re.Pattern[str]) -> bool:
-    for m in pat.finditer(text):
-        clause, head = _clause_slice_for_match(text, m.start())
-        if _SCENE_EXIT_NEG_HEAD_RE.search(head):
-            continue
-        if _STANDALONE_Q_END_RE.search(clause) or _STANDALONE_A_NOT_A_RE.search(clause):
-            continue
-        if _PRESET_CHEST_HYPOTHETICAL_RE.search(head):
-            continue
-        return True
-    return False
+    return next(_scene_exit_matches(text, pat), None) is not None
 
 
 def check_scene_exit(
@@ -2253,9 +2486,7 @@ def check_scene_exit(
     exited = []
     for sc in cur:
         pid = sc.get("preset_id") or (sc["id"] if not sc.get("custom") else "")
-        meta = PRESET_BY_ID.get(pid) if pid else None
-        ep = meta.get("exit_pattern") if isinstance(meta, Mapping) else None
-        if ep is not None and any(_is_affirmative_exit(t, ep) for t in texts):
+        if pid in _SCENE_IDS and any(next(_scene_departures(pid, t), None) for t in texts):
             exited.append(sc["label"])
         else:
             kept.append(sc)

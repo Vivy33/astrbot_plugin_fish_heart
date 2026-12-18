@@ -401,7 +401,7 @@ def can_use_meme_only(
         return False
     if special_item is not None:
         return False
-    if source_kind == "chat_checkin":
+    if source_kind in ("chat_checkin", "friend"):
         return True
     if source_kind != "regular":
         return False
@@ -447,6 +447,8 @@ def build_meme_query(meta: Mapping[str, Any] | None) -> tuple[str, list[str], st
     text = str(m.get("text") or "").strip()
     fatigue = float(m.get("fatigue", 0.0) or 0.0)
 
+    if source_kind == "friend":
+        return ("朋友日常问候 开心挥手打招呼", ["问候", "打招呼", "挥手", "日常"], "打招呼")
     if meme_only:
         if is_group:
             return (

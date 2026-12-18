@@ -555,8 +555,131 @@ def display(pref, kind):
     return [card for _, card in _cards(pref, kind)]
 
 
+def _card(pref, kind, key):
+    return next((card for k, card in _cards(pref, kind) if k == key), {'stage': 0, 'text': '???'})
+
+
 def clue(pref, kind, key):
-    return next((card['text'] for k, card in _cards(pref, kind) if k == key), '???')
+    return _card(pref, kind, key)['text']
+
+
+# 小心愿只在面板上给出建议。描述她本轮实际做的事，把你的回应写成可选项。
+_DAILY_WISH_HINTS = {
+    'hand': '散步时把手伸向她，等她牵住你的手。',
+    'hug': '告诉她你想要一个拥抱，等她把你抱进怀里。',
+    'back_hug': '背对着她坐下，请她从背后抱住你。',
+    'front_hug': '转过身向她张开双臂，等她面对面抱住你。',
+    'pat': '说说今天受的委屈，请她轻轻拍一拍你的背。',
+    'head': '把脑袋凑过去，问她能不能摸摸你的头。',
+    'whisper': '凑近一点，请她在你耳边说句悄悄话。',
+    'name': '选个你喜欢的昵称，请她用这个昵称叫你一声。',
+    'company': '告诉她你想有个人陪，请她坐在身边陪你一会儿。',
+    'listen': '和她聊聊最近的心事，请她安静地听你说完。',
+    'goodnight': '睡前告诉她你准备休息了，等她向你道晚安。',
+    'praise': '分享一件你努力做成的事，问她能不能夸夸你。',
+    'lean': '给她留个身旁的位置，邀请她靠在你肩上。',
+    'caress': '把脸凑近一点，请她轻轻抚摸你的脸颊。',
+    'comfort': '心情低落时告诉她你的感受，让她哄哄你。',
+    'lull': '睡前请她陪你放松下来，轻声哄你入睡。',
+    'tease': '和她开个小玩笑，看看她会怎么逗你。',
+    'kiss': '问问她愿不愿意在你脸上轻轻亲一下。',
+}
+
+# 同一短语也用于有地点、先后次序或双方回应的心愿，主语始终是她。
+_XP_WISH_ACTIONS = {
+    'whisper': '贴近你耳边说句悄悄话',
+    'name': '轻轻叫一遍你的昵称',
+    'pace': '放慢亲近的节奏',
+    'tease': '凑到你耳边俏皮地逗你',
+    'kiss': '主动亲吻你',
+    'hand': '牵住你的手，和你十指相扣',
+    'hug': '把你抱进怀里',
+    'back_hug': '从背后环抱住你',
+    'front_hug': '面对面抱住你',
+    'caress': '用指尖轻抚你的脸颊',
+    'lean': '贴近你，靠着你撒个娇',
+    'x_oral': '在双方都明确同意后主动为你口交',
+    'x_manual': '在你同意的范围内用手爱抚你的私处',
+    'x_penetration': '在彼此明确同意后和你进行插入式互动',
+    'x_deep': '在你同意后主动深吻你',
+    'x_side': '侧身躺到你身旁，和你依偎在一起',
+    'x_face': '和你面对面坐下',
+    'x_top': '在彼此舒适时跨坐到你腿上，由她掌握节奏',
+    'x_rear': '转身从身后贴合你',
+    'x_faster': '在你觉得舒适时稍微加快节奏',
+    'x_vary': '试着变换节奏，让动作快慢交替',
+    'x_soft': '把手上的力度放轻一点',
+    'x_firm': '确认你感到舒适后稍微加重一点力道',
+    'x_lead': '接过主导权，带着你调整节奏',
+    'x_yield': '把主导权交给你，跟着你的节奏',
+    'x_neck': '轻吻你的颈侧',
+    'x_ear': '轻吻你的耳垂',
+    'x_waist': '用手轻抚你的腰侧',
+    'x_chest': '在你同意后轻抚你的胸口',
+    'x_praise': '亲口夸奖你，说说她欣赏你的地方',
+    'x_pet': '轻轻唤你的专属爱称',
+    'x_talk': '对你说大胆的情话',
+    'x_outfit': '换上一件真丝睡裙',
+    'x_stockings': '穿上一双丝袜',
+    'x_shirt': '穿上你的衬衫，靠到你身边',
+    'x_half_undress': '衣领半敞地靠近你',
+    'x_cosplay': '换上一套主题装扮',
+    'x_collar': '戴上一条颈饰',
+    'x_ribbon': '在双方明确同意后用丝带轻轻系住你的手腕',
+    'x_heels': '穿上高跟鞋靠近你',
+    'x_blindfold': '和你商量好后戴上眼罩',
+    'x_toy': '在双方都明确同意后和你一起使用情趣用品',
+    'x_bath': '在浴室里和你相拥',
+    'x_sofa': '在沙发上和你相拥',
+    'x_light': '调暗房间的灯光',
+    'x_gaze': '抬起眼睛与你对视',
+    'x_sync': '慢慢和你同步呼吸',
+    'x_warmup': '慢慢开始前戏，多留些时间让彼此放松',
+    'x_massage': '在亲密开始前帮你按摩肩膀',
+    'x_cuddle': '在亲密结束后抱着你待一会儿',
+    'x_care': '在亲密结束后给你递杯水或盖好毯子',
+}
+
+_WISH_REPLIES = {
+    'name': '轻声叫回她的昵称', 'hand': '回握她的手', 'hug': '回抱她',
+    'kiss': '回吻她', 'whisper': '在她耳边回应一句', 'lean': '主动靠得更近一点',
+    'rhythm': '跟着她的节拍轻轻敲回去', 'follow': '跟上她的节奏',
+    'lead': '接过主导权', 'gaze': '轻轻回望她',
+}
+
+
+def _wish_hint(kind, key):
+    if kind == 'daily':
+        return _DAILY_WISH_HINTS.get(key, '')
+    place, action = ix.setting_parts(key)
+    own, _, reply = (action or key).partition('>')
+    steps = []
+    for part in own.split('+'):
+        # 变化和新动作也只用受控词表里的描述，不拼接原始对话或未知键名。
+        if _valid_novel(part):
+            _, site, motion, pattern = part.split(':')
+            step = f'在你{site}{motion}{pattern}'
+        else:
+            step = _XP_WISH_ACTIONS.get(part) or label('xp', part)
+        if not step:
+            return ''
+        steps.append(step)
+    if key == 'whisper>name':
+        steps = ['在你耳边轻声叫你的昵称']
+    # 地点和目标动作要在同一分句，避免把地点误挂到前面的情境说明上。
+    context = '' if place or own.startswith(('x_warmup', 'x_massage', 'x_cuddle', 'x_care')) else '亲密时，'
+    where = f'在{place}' if place else ''
+    sequence = ('先' if len(steps) > 1 else '') + '，再'.join(steps)
+    hint = f'{context}请她{where}{sequence}。'
+    if reply in _WISH_REPLIES:
+        hint += f'你也可以{_WISH_REPLIES[reply]}。'
+    return hint
+
+
+def wish_card(pref, kind, key):
+    """未察觉时连提示也不生成，展示阶段和偏好卡共用同一判定。"""
+    card = _card(pref, kind, key)
+    return card['text'], _wish_hint(kind, key) if card['stage'] > 0 else ''
 
 
 def describes_action(text):

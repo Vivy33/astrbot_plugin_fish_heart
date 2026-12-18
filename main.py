@@ -460,7 +460,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -4062,6 +4062,8 @@ def new_state() -> dict:
         # 本场景选定的开场情景剧本（离场/收尾/喊停时清零）与聊天命令临时选项开关覆写（None=跟随配置）
         "adult_scene_script": {},
         "adult_choices_override": None,
+        "adult_choices_by_umo": {},
+        "adult_scene_umo": "",
         # 确已进过亲密互动但未进贤者期便停手的时间戳（非身体不适/非吵架，4h 内可触发睡前翻来覆去）
         "desire_interrupted_ts": 0.0,
         # 贤者模式：不应期结束时间 / 上次贤者时间
@@ -4369,7 +4371,7 @@ GROUP_CFG_DEFAULTS = {
     "dm_umo": "",
 }
 
-def _preference_module(name, **bindings):
+def _local_module(name, **bindings):
     # 兼容 AstrBot 和按路径载入 main.py 的离线环境。
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
@@ -4380,15 +4382,18 @@ def _preference_module(name, **bindings):
     return module
 
 
-_pref_intimacy = _preference_module("preference_intimacy")
-pg = _preference_module("preference_growth", ix=_pref_intimacy)
-pref_runtime = _preference_module("preference_runtime")
+_pref_intimacy = _local_module("preference_intimacy")
+pg = _local_module("preference_growth", ix=_pref_intimacy)
+pref_runtime = _local_module("preference_runtime")
 pref_runtime.pg = pg
+friend_chat = _local_module("friend_chat", personas=persona_store_mod, media=proactive_media_mod)
 pref_runtime.owner_mood = _owner_sad_clause_status
+group_scenes = _local_module("group_scenes", sc=intimate_scripts_mod, pg=pg, traits=intimate_traits_mod,
+                             invites=ADULT_NATURAL_INVITE)
 
 
 @register(PLUGIN_NAME, "LLL", "让角色拥有会慢慢变化的心境：九维驱动、委屈/生气/害怕/回避、主动说话与语音", VERSION)
-class EmotionCore(pref_runtime.PreferenceRuntime, Star):
+class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star):
     def _pref_switches(self):
         daily = bool(self._cfg("preferences.active", True))
         # 旧配置缺少独立项时沿用原选择，显式设置后两项互不影响。
@@ -4431,12 +4436,19 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         self._adult_scene_closed_umos: dict[str, float] = {}
         # 本轮是否触发场内短暂停顿（动作停、场景保留；仅当轮瞬态，不落盘）
         self._adult_short_pause_turn: bool = False
-        # 高亲密私聊每轮互动选项（纯内存，按 persona+umo 隔离，不落入对话历史与外部记忆）
+        # 高亲密每轮互动选项（纯内存，按人格和会话隔离，群里共用本轮菜单）
+        # 未发现的场景线索只在内存中短暂保留，不进人格存档或面板。
+        self._trait_scene_pending: dict[str, tuple[str, str, dict[str, tuple[float, int, int]]]] = {}
         self._intimate_pending_choices: dict[str, dict[str, Any]] = {}
+        self._intimate_choice_history: dict[str, list[dict[str, Any]]] = {}
+        self._intimate_choice_ids: dict[str, dict[str, float]] = {}
         self._intimate_choice_tasks: dict[str, asyncio.Task] = {}
         self._intimate_choice_rev: dict[str, int] = {}
-        self._intimate_pre_expanded: dict[int, tuple[str, int, str, bool]] = {}
+        self._intimate_pre_expanded: dict[int, tuple[str, int, str, bool, str, int]] = {}
         self._intimate_choice_min_delay_sec: float = 0.6
+        self._group_public = {}
+        self._group_actors = {}
+        self._group_turn = ContextVar("fish_group_turn", default=None)
         # 主动发过的表情包近期去重窗口（纯内存，按人格隔离）
         self._proactive_meme_recent: dict[str, list[str]] = {}
         self._proactive_meme_attach_delay_sec: float = 0.35
@@ -4450,6 +4462,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
         os.makedirs(data_dir, exist_ok=True)
         self.data_dir = data_dir
+        self._friends = friend_chat.FriendChat(self)
         try:
             self._schedule_seed = schedule_mod.installation_seed(data_dir)
         except (OSError, ValueError) as exc:
@@ -6367,7 +6380,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     @staticmethod
     def _is_group(umo: str) -> bool:
         """判断会话是不是群聊（UMO 形如 platform:GroupMessage:xxx）。"""
-        return "GroupMessage" in (umo or "")
+        parts = (umo or "").split(":")
+        return len(parts) == 3 and parts[1] == "GroupMessage"
 
     @staticmethod
     def _valid_umo(umo: str) -> bool:
@@ -6387,10 +6401,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """把“只填了末段 ID”的旧配置接回最近会话；其它畸形值不猜。"""
         raw = str(umo or "").strip()
         if self._valid_umo(raw):
-            return raw
+            return "" if self._friend_umo(raw) else raw
         last = str(self.state.get("umo") or "").strip()
         if raw and self._valid_umo(last) and raw == last.rsplit(":", 1)[-1]:
-            return last
+            return "" if self._friend_umo(last) else last
         return ""
 
     def _channel_weight(self, is_group: bool) -> float:
@@ -6430,14 +6444,50 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         return max(0.0, min(1.0, base * factor))
 
-    def _owner_ids(self) -> set[str]:
-        """谁是"他"：优先读 perception.owner_ids，没配就从 target_umo 末段反推。"""
+    def _configured_owner_ids(self) -> set[str]:
+        """管理权限只认手填名单，不能由聊天记录推断。"""
         raw = self._cfg("perception.owner_ids", []) or []
         ids: set[str] = set()
         if isinstance(raw, (list, tuple)):
             ids = {str(x).strip() for x in raw if str(x).strip()}
         elif isinstance(raw, str):
             ids = {x.strip() for x in raw.replace("，", ",").split(",") if x.strip()}
+        return ids
+
+    def _private_manager(self, event, umo: str) -> bool:
+        sid = self._sender_id(event)
+        platform = getattr(event, "get_platform_name", None)
+        if self._is_agent_wakeup_event(event) or (callable(platform) and platform() != "aiocqhttp"):
+            return False
+        return bool(
+            sid.isascii() and sid.isdigit() and sid.strip("0")
+            and sid in self._configured_owner_ids()
+            and self._valid_umo(umo) and umo.split(":")[1:] == ["FriendMessage", sid]
+        )
+
+    def _friend_ids(self) -> set[str]:
+        return friend_chat.qq_ids(self._cfg("friends.qq_ids", [])) - self._configured_owner_ids()
+
+    def _friend_umo(self, umo: str, *, listed: bool = False) -> bool:
+        """移出名单也不能因下一次私聊自动获得鱼主身份。显式鱼主始终优先。"""
+        if not self._valid_umo(umo):
+            return False
+        _, channel, qq = umo.split(":")
+        if channel != "FriendMessage" or qq in self._configured_owner_ids():
+            return False
+        return qq in self._friend_ids() or (not listed and self._friends.known(umo))
+
+    def _friend_options(self):
+        return friend_chat.options(
+            self._cfg("friends.daily_limit", 2),
+            self._cfg("friends.interval_hours", 24),
+            self._cfg("friends.unanswered_hours", 72),
+            self._cfg("friends.unanswered_twice_hours", 168),
+        )
+
+    def _owner_ids(self) -> set[str]:
+        """聊天沿用旧档推断，列为朋友的私聊不参与。"""
+        ids = self._configured_owner_ids()
         if ids:
             return ids
         # 只从私聊 UMO 反推：群聊 UMO 的末段是群号不是人，推出来只会把她的人和话全挡在外面。
@@ -6455,7 +6505,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if not self._valid_umo(cand) and not cand.isdigit():
                 continue
             tail = cand.rsplit(":", 1)[-1].strip()
-            if tail:
+            if tail and tail not in self._friend_ids() and not self._friend_umo(cand):
                 return {tail}
         return ids
 
@@ -6676,6 +6726,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         ):
             return True
 
+        if self._friend_umo(umo):
+            return False
         ids = self._owner_ids()
         if not ids:
             # 白名单还没建立（owner_ids 与 target_umo 都为空）。
@@ -6757,8 +6809,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not allow_ids:
             return True
         raw = str(umo or "").strip()
-        tail = raw.rsplit(":", 1)[-1].strip() if ":" in raw else raw
-        return raw in allow_ids or (bool(tail) and tail in allow_ids)
+        scope = group_scenes.scene_scope(raw)
+        return raw in allow_ids or scope in allow_ids or scope.rsplit(":", 1)[-1] in allow_ids
 
     def _adult_group_allowed(self, umo: str) -> bool:
         """指定群会话是否允许启用高亲密阶段扩展（要求总开关 + 群聊扩展开关 + 命中白名单）。"""
@@ -6785,9 +6837,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """当前会话 UMO 是否允许走欲/成人层：
         - 私聊：命中当前会话 st['umo']、已验证鱼主私聊 st['last_owner_dm_umo']，
           或（当 st['umo'] 为群聊/空时）命中 _owner_dm_umo()
-        - 群聊：要求 _adult_group_allowed(umo)（不要求等于 st['umo']，避免多群与非鱼主互卡）
+        - 群聊：放行且与本场归属一致。
         """
-        if not umo:
+        if not umo or self._scene_elsewhere(umo) or (self._group_turn.get() or {}).get("muted"):
             return False
         if self._is_group(umo):
             return self._adult_group_allowed(umo)
@@ -6816,17 +6868,16 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         """成人向命令与鱼主权限：私聊或放行群聊里的严格鱼主；没配 owner_ids 时一律不开。"""
         if self._is_group(umo) and not self._adult_group_allowed(umo):
             return False
-        ids = self._owner_ids()
+        ids = self._configured_owner_ids() if self._is_group(umo) else self._owner_ids()
         sid = self._sender_id(event)
         return bool(ids and sid and sid in ids)
 
+    def _group_members_allowed(self) -> bool:
+        return bool(self._cfg("desire.adult_group_members", False))
+
     def _adult_chat_participant_ok(self, event: AstrMessageEvent, umo: str) -> bool:
-        """对话里能否触发成人向自然同意/暂停/收尾：
-        - 私聊：严格鱼主（_adult_owner_ok）
-        - 放行群聊：鱼主与非鱼主均可
-        """
         if self._is_group(umo):
-            return self._adult_group_allowed(umo)
+            return self._group_participant(event, umo)
         return self._adult_owner_ok(event, umo)
 
     def _adult_enabled(self) -> bool:
@@ -6925,7 +6976,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             read_only=read_only,
         )
 
+    def _forget_trait_scene_pending(self) -> None:
+        if self._peek_state_ctx.get() is None:
+            self._trait_scene_pending.pop(self._current_persona_id(), None)
+
     def _reset_desire_traits_scene(self) -> None:
+        self._forget_trait_scene_pending()
         if intimate_traits_mod is None:
             return
         raw_ts = self.state.get(intimate_traits_mod.STATE_KEY)
@@ -7259,13 +7315,13 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if live_cnt <= 0:
             st["adult_scene_fish_climaxed"] = False
 
-    def _interactive_choices_enabled(self) -> bool:
-        """当前人格是否开启「高亲密阶段每轮提供互动选项」（支持 /adult 选项 临时覆写，否则跟随配置）。"""
+    def _interactive_choices_enabled(self, umo: str = "") -> bool:
+        """当前群或私聊的独立选项开关，未设置时跟随配置。"""
         if intimate_scripts_mod is None:
             return False
         if not self._adult_enabled() or not bool(self._cfg("desire.enabled", True)):
             return False
-        ov = self.state.get("adult_choices_override")
+        ov = self._choice_setting(umo)
         if isinstance(ov, bool):
             return ov
         return bool(self._cfg("desire.interactive_choices_enabled", False))
@@ -7282,11 +7338,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not title or not setting:
             return None
         sc_umo = str(raw.get("umo") or "").strip()
-        if umo and sc_umo and sc_umo != umo:
+        if umo and (self._scene_elsewhere(umo) or (sc_umo and group_scenes.scene_scope(sc_umo) != group_scenes.scene_scope(umo))
+                    or (self._is_group(umo) and not sc_umo)):
             return None
         return raw
 
-    def _invalidate_pending_intimate_choices(self, umo: str = "") -> None:
+    def _invalidate_pending_intimate_choices(self, umo: str = "", *, clear_history: bool = False) -> None:
         """作废当前待选选项并取消在途异步选项任务（防止插话、收尾、喊停、切人格后序号错位）。"""
         if (
             getattr(self, "_peek_state_ctx", None) is not None
@@ -7299,11 +7356,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not isinstance(pending, dict) or not isinstance(tasks, dict) or not isinstance(revs, dict):
             return
         if umo:
-            tkey = self._adult_track_key(umo)
+            tkey = self._choice_key(umo)
             if not tkey:
                 return
             revs[tkey] = int(revs.get(tkey, 0) or 0) + 1
             pending.pop(tkey, None)
+            if clear_history:
+                self._intimate_choice_history.pop(tkey, None)
+                if not self._is_group(umo):
+                    self._intimate_choice_ids.pop(tkey, None)
             task = tasks.pop(tkey, None)
             if task is not None and not task.done():
                 try:
@@ -7323,6 +7384,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         for k in target_keys:
             revs[k] = int(revs.get(k, 0) or 0) + 1
             pending.pop(k, None)
+            self._intimate_choice_history.pop(k, None)
+            if not self._is_group(k):
+                self._intimate_choice_ids.pop(k, None)
             task = tasks.pop(k, None)
             if task is not None and not task.done():
                 try:
@@ -7331,36 +7395,67 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 except RuntimeError:
                     task.cancel()
 
+    def _seen_choice_message(self, tkey: str, msg_id: str) -> bool:
+        """已投递过菜单的消息不能再次消费新编号。无可靠消息 ID 时不按文字猜重。"""
+        return bool(msg_id and self._intimate_choice_ids.get(tkey, {}).get(msg_id, 0.0) > time.time())
+
     def _set_pending_intimate_choices(
-        self, umo: str, choices: list[str], *, script_title: str = "", msg_id: str = ""
+        self, umo: str, choices: list, *, script_title: str = "", msg_id: str = "",
+        delivered_rev: int | None = None, marker: str = "",
     ) -> int:
-        tkey = self._adult_track_key(umo)
+        """送达后才记一轮。待选失效只取消编号，最近三轮留到本场结束。"""
+        tkey = self._choice_key(umo)
         if not tkey or not choices:
             return 0
-        self._invalidate_pending_intimate_choices(umo)
         revs = self._intimate_choice_rev
-        rev = int(revs.get(tkey, 0) or 0) + 1
-        revs[tkey] = rev
-        self._intimate_pending_choices[tkey] = {
-            "choices": list(choices[:3]),
+        if delivered_rev is None:
+            self._invalidate_pending_intimate_choices(umo)
+            delivered_rev = revs[tkey]
+        elif revs.get(tkey) != delivered_rev:
+            return 0
+        sc = intimate_scripts_mod
+        options = [
+            c if isinstance(c, sc.Choice) else sc.Choice(str(c))
+            for c in choices[:sc.CHOICE_COUNT]
+        ]
+        batch = {
+            "choices": [c.text for c in options],
+            "options": options,
+            "selected": set(),
             "ts": time.time(),
             "umo": umo,
             "script_title": str(script_title or ""),
             "msg_id": str(msg_id or ""),
-            "rev": rev,
+            "rev": delivered_rev,
+            "marker": marker,
         }
-        return rev
+        self._intimate_pending_choices[tkey] = batch
+        history = self._intimate_choice_history.setdefault(tkey, [])
+        # 只留消息 ID 到待选有效期，不受三轮动作窗口滚动影响。部分平台的回复事件不带原消息 ID。
+        # 在下一批送达后才登记，避免把同一条自输消息的预处理与正式请求误判为重复。
+        ids = self._intimate_choice_ids.setdefault(tkey, {})
+        for old_id, expires in list(ids.items()):
+            if expires <= batch["ts"]:
+                del ids[old_id]
+        for mid in (batch["msg_id"], history[-1].get("reply_id") if history else ""):
+            if mid:
+                ids[mid] = batch["ts"] + sc.PENDING_CHOICES_TTL_SEC
+        history.append(batch)
+        del history[:-sc.HISTORY_ROUNDS]
+        return delivered_rev
 
     def _adult_scene_in_progress_for_choices(self, umo: str) -> bool:
-        """严格门控：仅鱼主私聊且真正处于活跃高亲密情景互动或已选定剧本时允许选项，纯日常待命与跨鱼主会话绝不乱弹。"""
-        if intimate_scripts_mod is None or not umo or self._is_group(umo):
+        """只向本场所属会话展示，纯日常待命不触发。"""
+        if intimate_scripts_mod is None or not umo or self._scene_elsewhere(umo):
+            return False
+        if self._is_group(umo) and not self.state.get("adult_scene_umo"):
             return False
         if not self._adult_layer_allowed(umo):
             return False
         active_sc = self._active_adult_script(umo)
         if active_sc is not None:
             return True
-        if len(self._owner_ids()) > 1:
+        if not self._is_group(umo) and len(self._owner_ids()) > 1:
             pref = self.state.get("preferences")
             if isinstance(pref, dict) and pref.get("scoped_consent"):
                 session = self._pref_session(umo)
@@ -7376,7 +7471,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             or bool(self.state.get("adult_scene_intimate"))
         )
 
-    def _collect_intimate_choice_context(self, umo: str) -> dict[str, Any]:
+    def _collect_intimate_choice_context(self, umo: str, *, is_opener: bool = False) -> dict[str, Any]:
         """汇集选项生成上下文：仅读取已摸清的敏感偏好与已发现主动偏好（绝不剧透 ???），并挂载用户限制过滤。"""
         st = self.state
         now_ts = time.time()
@@ -7384,11 +7479,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         fish_label = self._fish_display_name() or self._fish_pronoun()
         # 明确以「用户 / 伴侣」标示最近 6 条私聊，避免 _recent_transcript 将伴侣标为「我」导致人称视角反转
         bot_tag = "伴侣" if fish_label == "伴侣" else f"伴侣（{fish_label}）"
-        recent_rows = (
-            self._clean_recent_rows(self._scope_recent(umo))[-6:]
-            if not self._is_group(umo)
-            else []
-        )
+        tkey = self._choice_key(umo)
+        group = self._is_group(umo)
+        public = self._group_public.get(tkey, {}) if group else {}
+        recent_rows = (public.get("rows", []) if group else self._clean_recent_rows(self._scope_recent(umo)))[-6:]
         dialogue_lines: list[str] = []
         for row in recent_rows:
             if not isinstance(row, dict):
@@ -7421,26 +7515,97 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         # 仅收集已发现（discovered=True）的敏感偏好，绝不泄露未摸清的 ??? 条目
         discovered_traits: list[str] = []
-        if intimate_traits_mod is not None and self._traits_enabled():
+        visible_traits = []
+        if group:
+            discovered_traits = list(public.get("traits", {}))
+            visible_traits = list(public.get("traits", {}).values())
+        elif intimate_traits_mod is not None and self._traits_enabled():
             tstate_ro = self._desire_traits_readonly_view()
             for tr in (tstate_ro.get("traits") or []):
                 if isinstance(tr, dict) and bool(tr.get("discovered")):
                     lbl = str(tr.get("label") or "").strip()
+                    visible_traits.append(tr)
                     if lbl and lbl not in discovered_traits:
                         discovered_traits.append(lbl)
 
-        # 仅收集已发现的高亲密主动偏好
+        # 先沿用私聊可见性门控。1/2 阶段只能给模型已公开的线索，3 阶段才解锁专属模板。
         discovered_xp: list[str] = []
-        try:
-            disp = self._pref_display(umo, group=False)
-            for row in (disp.get("xp") or []):
-                txt = str((row or {}).get("text") or "").strip()
-                if txt and txt not in discovered_xp:
+        unlocked_xp: dict[str, str] = {}
+        xp_keys: list[str] = []
+        if group:
+            unlocked_xp = dict(public.get("xp", {}))
+            xp_keys = list(unlocked_xp)
+        rows = [] if group else self._pref_display(umo, group=False).get("xp") or []
+        if rows:
+            for (key, card), row in zip(pg._cards(st["preferences"], "xp"), rows):
+                txt = str(row.get("text") or "").strip()
+                if not card["stage"] or not txt.strip(" ?？"):
+                    continue
+                xp_keys.append(key)
+                if card["stage"] == 3:
+                    unlocked_xp[key] = txt
+                elif txt not in discovered_xp:
                     discovered_xp.append(txt)
-        except Exception:
-            pass
+
+        turn = {} if group else (self._llm_turn_cache.get(tkey) or {})
+        token = turn.get("preference") or {}
+        refused = set(public.get("refused", ()) if group else token.get("rejected") or ())
+        raw_action = "" if turn.get("raw_choice_text") else str(token.get("user") or turn.get("text") or "")
+        if group:
+            raw_action = public.get("action", "")
+        declined = intimate_scripts_mod.declined_actions(raw_action)
+        blocked = {label for k in refused if (label := pg.label("xp", k) or pg.label("daily", k))}
+
+        def conflicts(text: str) -> bool:
+            if "*" in refused or (declined and intimate_scripts_mod.conflicts_with(text, declined)):
+                return True
+            for key in pg._boundary_keys(text, True, limit=True):
+                if any(pg._matches(part, refused) for part in pg.elements(key)):
+                    return True
+            return False
+
+        def uses_preference(text: str) -> str:
+            if visible_traits:
+                hits = intimate_traits_mod.match_traits(visible_traits, text, text)
+                if hits:
+                    return str(hits[0].get("label") or "")
+            if xp_keys:
+                keys = set(pg.invitation_keys(text, True))
+                return next((k for k in xp_keys if pg.offered(k, keys)), "")
+            return ""
+
+        # 只以本会话最后一条实际回复判断是否可回应，不能把用户提议当成 TA 已做。
+        last = recent_rows[-1] if recent_rows else {}
+        reply = str(last.get("t") or "") if last.get("r") == "bot" else ""
+        responded = set()
+        if reply:
+            # 自创花样用实际识别值，地点组合须在同一句动作里出现对应地点。
+            places = {}
+            found = pg._observed(reply, "xp", settings=places)
+            observed = set(found.values())
+            observed.update(f"at:{place}:{key}" for key, names in places.items() for place in names)
+            responded.update(k for k in unlocked_xp if pg.offered(k, observed))
+            responded.update(observed)
+            if visible_traits:
+                responded.update(hit["label"] for hit in intimate_traits_mod.match_traits(visible_traits, reply, reply))
+        exhausted = exhausted or bool(token.get("short_pause"))
+        history = tuple(self._intimate_choice_history.get(tkey, ()))
+        blocked = sorted(blocked | declined)
+        resting = intimate_scripts_mod._resting(
+            climax_phase, climax_count, rematch_active, exhausted, fish_climaxed
+        )
+        materials = intimate_scripts_mod.prepare_materials(
+            climax_phase, resting, history=history, traits=discovered_traits, xp=unlocked_xp,
+            setting=str((script or {}).get("setting") or "") + "\n" + recent_dialogue,
+            owner_text=raw_action if not is_opener else "",
+            deep=bool(st.get("adult_scene_deep")) and not is_opener,
+            exhausted=exhausted, responded=responded if not is_opener else (),
+            blocked=blocked, conflict_fn=conflicts if refused or declined else None,
+        )
 
         return {
+            "history": history,
+            "materials": materials,
             "recent_dialogue": recent_dialogue,
             "script": script,
             "climax_phase": climax_phase,
@@ -7450,78 +7615,59 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             "fish_climaxed": fish_climaxed,
             "discovered_traits": discovered_traits,
             "discovered_xp": discovered_xp,
-            "blocked_labels": [],
-            "conflict_fn": None,
+            "blocked_labels": blocked,
+            "conflict_fn": conflicts if refused or declined else None,
+            "preference_fn": uses_preference if visible_traits or xp_keys else None,
             "fish_label": fish_label,
         }
 
     async def _generate_intimate_choices(
-        self, umo: str, *, allow_llm: bool = True
-    ) -> tuple[list[str], str]:
-        """生成下一轮 3 条预设互动选项（模型优先，超时/失败/不合格自动无缝降级到本地模板）。"""
-        if intimate_scripts_mod is None:
+        self, umo: str, *, allow_llm: bool = True, is_opener: bool = False
+    ) -> tuple[list, str]:
+        """每轮至多一次辅助调用，剧本起手与失败补位共用本地动作库。"""
+        sc = intimate_scripts_mod
+        if sc is None:
             return [], ""
-        ctx = self._collect_intimate_choice_context(umo)
-        script = ctx["script"]
-        script_title = str((script or {}).get("title") or "")
-        fallback = intimate_scripts_mod.build_fallback_choices(
-            script=script,
-            is_opener=False,
-            climax_phase=ctx["climax_phase"],
-            climax_count=ctx["climax_count"],
-            rematch_active=ctx["rematch_active"],
-            exhausted=ctx["exhausted"],
-            fish_climaxed=ctx["fish_climaxed"],
-            discovered_traits=ctx["discovered_traits"],
-            conflict_fn=ctx["conflict_fn"],
+        ctx = self._collect_intimate_choice_context(umo, is_opener=is_opener)
+        script_title = str((ctx["script"] or {}).get("title") or "")
+        dialogue = ctx.pop("recent_dialogue")
+        fish_label = ctx.pop("fish_label")
+        blocked = ctx.pop("blocked_labels")
+        conflict_fn = ctx.pop("conflict_fn")
+        preference_fn = ctx.pop("preference_fn")
+        parsed = []
+        if allow_llm and not is_opener:
+            try:
+                provider = await self._get_using_provider_compat(umo)
+                if provider is not None:
+                    sys_p, usr_p = sc.build_choices_llm_prompt(
+                        recent_dialogue=dialogue, fish_label=fish_label, blocked_labels=blocked, **ctx
+                    )
+                    resp = await self._call_proactive_llm(
+                        provider, prompt=usr_p, system_prompt=sys_p, timeout=12.0
+                    )
+                    parsed = sc.parse_candidates(getattr(resp, "completion_text", "") or "")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._dbg("高亲密互动选项模型生成失败，自动降级本地模板: %s", _fmt_exc(e))
+        choices = sc.assemble_choices(
+            parsed, is_opener=is_opener, conflict_fn=conflict_fn, preference_fn=preference_fn, **ctx
         )
-        if not allow_llm:
-            return fallback, script_title
-        try:
-            provider = await self._get_using_provider_compat(umo)
-            if provider is None:
-                return fallback, script_title
-            sys_p, usr_p = intimate_scripts_mod.build_choices_llm_prompt(
-                recent_dialogue=ctx["recent_dialogue"],
-                script=script,
-                climax_phase=ctx["climax_phase"],
-                climax_count=ctx["climax_count"],
-                rematch_active=ctx["rematch_active"],
-                exhausted=ctx["exhausted"],
-                fish_climaxed=ctx["fish_climaxed"],
-                discovered_traits=ctx["discovered_traits"],
-                discovered_xp=ctx["discovered_xp"],
-                blocked_labels=ctx["blocked_labels"],
-                fish_label=ctx["fish_label"],
-            )
-            resp = await self._call_proactive_llm(
-                provider, prompt=usr_p, system_prompt=sys_p, timeout=12.0
-            )
-            raw_out = getattr(resp, "completion_text", "") or ""
-            parsed = intimate_scripts_mod.parse_choices_response(raw_out)
-            if len(parsed) == 3:
-                filtered = intimate_scripts_mod.filter_choices_with_limits(
-                    parsed,
-                    conflict_fn=ctx["conflict_fn"],
-                    fallback_pool=fallback,
-                )
-                return filtered, script_title
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            self._dbg("高亲密互动选项模型生成失败，自动降级本地模板: %s", _fmt_exc(e))
-        return fallback, script_title
+        return choices, script_title
 
     def _schedule_intimate_choices_delivery(
         self, umo: str, *, msg_id: str = ""
     ) -> asyncio.Task | None:
-        """在 TA 回复后异步生成并纯出站发送 3 条可选互动（绝不阻塞主回复，绝不污染历史/recent/外部记忆）。"""
-        if not self._interactive_choices_enabled():
+        """在 TA 回复后异步生成并纯出站发送 4 条可选互动（绝不阻塞主回复，绝不污染历史/recent/外部记忆）。"""
+        if not self._interactive_choices_enabled(umo):
             return None
         if not self._adult_scene_in_progress_for_choices(umo):
             return None
-        tkey = self._adult_track_key(umo)
+        tkey = self._choice_key(umo)
         if not tkey:
+            return None
+        if not self._is_group(umo) and self._seen_choice_message(tkey, msg_id):
             return None
         self._invalidate_pending_intimate_choices(umo)
         expected_rev = int(self._intimate_choice_rev.get(tkey, 0) or 0) + 1
@@ -7585,8 +7731,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return (
                 int(self._intimate_choice_rev.get(tkey, 0) or 0) == expected_rev
                 and self.state is state_ref
-                and float(state_ref.get("last_private_msg", 0.0) or 0.0) == last_private_before
-                and self._interactive_choices_enabled()
+                and (self._is_group(umo) or float(state_ref.get("last_private_msg", 0.0) or 0.0) == last_private_before)
+                and self._interactive_choices_enabled(umo)
                 and self._adult_scene_in_progress_for_choices(umo)
             )
 
@@ -7606,7 +7752,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
         if self._multi_persona_enabled() and not await self._persona_owns_umo(persona_id, umo):
             return False
-        msg = intimate_scripts_mod.format_choices_message(choices, script_title=script_title)
+        if not _still_valid():
+            return False
+        marker = self._group_prompt_marker(umo, choices)
+        msg = intimate_scripts_mod.format_choices_message(
+            [c.text for c in choices], script_title=script_title, marker=marker
+        )
         if not msg:
             return False
         try:
@@ -7619,14 +7770,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
         if not ok or not _still_valid():
             return False
-        self._intimate_pending_choices[tkey] = {
-            "choices": list(choices[:3]),
-            "ts": time.time(),
-            "umo": umo,
-            "script_title": script_title,
-            "msg_id": msg_id,
-            "rev": expected_rev,
-        }
+        self._set_pending_intimate_choices(
+            umo, choices, script_title=script_title, msg_id=msg_id, delivered_rev=expected_rev, marker=marker
+        )
         return True
 
     @staticmethod
@@ -7669,10 +7815,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
 
     def _can_expand_pending_intimate_choice(self, umo: str) -> bool:
-        """展开已送达的待选序号：允许收尾宽限期及刚疲惫/入睡时仍能选用（尤其选 3 收尾），防止裸数字漏给主模型。"""
-        if intimate_scripts_mod is None or not umo or self._is_group(umo):
+        """展开已送达的待选序号：允许收尾宽限期及刚疲惫/入睡时仍能选用（尤其选择收尾），防止裸数字漏给主模型。"""
+        if intimate_scripts_mod is None or not umo or self._scene_elsewhere(umo):
             return False
-        if not self._interactive_choices_enabled():
+        if self._is_group(umo) and not self._adult_group_allowed(umo):
+            return False
+        if not self._interactive_choices_enabled(umo):
             return False
         self._expire_adult_pause()
         self._expire_adult_scene()
@@ -7686,7 +7834,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if mode_of(float(st.get("blame_pressure", 0.0))) != MODE_CALM or self._doubt_high():
             return False
         now_ts = time.time()
-        if len(self._owner_ids()) > 1:
+        if not self._is_group(umo) and len(self._owner_ids()) > 1:
             pref = st.get("preferences")
             if isinstance(pref, dict) and pref.get("scoped_consent"):
                 session = self._pref_session(umo)
@@ -7709,12 +7857,18 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     def _try_expand_intimate_choice_for_event(
         self, event: AstrMessageEvent, request: Any, umo: str, raw_text: str
     ) -> tuple[int, str, bool]:
-        """若本会话存在有效待选选项且用户精确发来 1/2/3（或 选1/选2/选3），展开并改写 request.prompt。"""
-        if intimate_scripts_mod is None or not umo or self._is_group(umo):
+        """若本会话存在有效待选选项且用户精确发来 1/2/3/4（或 选1 至 选4），展开并改写 request.prompt。"""
+        if intimate_scripts_mod is None or not umo or self._scene_elsewhere(umo):
             return 0, "", False
-        if not self._is_owner(event, umo):
+        if self._is_group(umo):
+            if self._claim_group_number(event, umo, raw_text) <= 0:
+                return 0, "", False
+        elif not self._is_owner(event, umo):
             return 0, "", False
-        tkey = self._adult_track_key(umo)
+        tkey = self._choice_key(umo)
+        mid = self._event_message_id(event)
+        if not self._is_group(umo) and self._seen_choice_message(tkey, mid):
+            return 0, "", False
         entry = self._intimate_pending_choices.get(tkey) if tkey else None
         if not isinstance(entry, dict):
             self._invalidate_pending_intimate_choices(umo)
@@ -7730,10 +7884,20 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         idx, chosen = intimate_scripts_mod.match_choice_selection(
             raw_text, entry.get("choices") or ()
         )
+        entry["reply_id"] = mid
+        # 自输动作仅影响选项避重。保留原话，拒绝、喊停和偏好反馈仍走普通输入路径。
+        if idx:
+            entry["selected"] = {idx}
+        elif entry.get("options") and not self._is_adult_stop_hard(raw_text):
+            rejected, _ = pg.detect_refusal(raw_text, adult=True)
+            if "*" not in rejected:
+                entry["selected"] = intimate_scripts_mod.typed_selections(raw_text, entry["options"])
         # 无论是否命中序号，用户发来新消息即消耗/作废本批旧选项并取消在途任务
         self._invalidate_pending_intimate_choices(umo)
         if not idx or not chosen:
             return 0, "", False
+        if self._is_group(umo):
+            self._hold_group_reply(tkey, entry, event)
         prompt_rewritten = self._rewrite_request_prompt_for_choice(
             request, raw_text, chosen
         )
@@ -7892,6 +8056,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         st.pop("adult_scene_peak_arousal", None)
         st.pop("adult_scene_owner_first", None)
         st.pop("adult_scene_deep", None)
+        self._forget_scene_scope()
         st["adult_scene_script"] = {}
         self._invalidate_pending_intimate_choices()
         self._reset_desire_traits_scene()
@@ -8254,7 +8419,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         intimate = bool(st.get("adult_scene_intimate"))
         doc_done = bool(st.get("adult_doc_scene_done")) or bool(st.get("adult_doc_done_umos"))
 
-        if not self._adult_consent_active():
+        if not self._adult_consent_active() or (scene_until > 0 and st.get("adult_scene_umo") and not last_ts):
             if (
                 scene_until > 0
                 or started_ts > 0
@@ -8263,6 +8428,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 or doc_done
                 or bool(st.get("adult_scene_fish_climaxed"))
                 or bool(st.get("adult_scene_script"))
+                or bool(st.get("adult_scene_umo"))
             ):
                 last_activity = max(last_ts, started_ts)
                 done_umos = st.get("adult_doc_done_umos")
@@ -8579,7 +8745,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         st["sage_until"] = 0.0
         self._clear_adult_pause()
         self._clear_desire_inject_state()
-        st["adult_scene_consent_until"] = 0.0
+        if not st.get("adult_scene_umo"):
+            st["adult_scene_consent_until"] = 0.0
         st["adult_ask_until"] = 0.0
         st.pop("adult_ask_by_turn", None)
         if was_sage:
@@ -8665,7 +8832,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return ""
 
     def _grant_adult_scene(
-        self, source: str = "自然语言", mark_intimate: bool = True
+        self, source: str = "自然语言", mark_intimate: bool = True, *, umo: str = ""
     ) -> None:
         minutes = max(
             0.0, float(self._cfg("desire.scene_consent_minutes", 60.0) or 0.0)
@@ -8673,6 +8840,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if minutes <= 0:
             return
         self._expire_adult_scene()
+        if self._scene_elsewhere(umo):
+            return
+        self._bind_scene(umo)
+        if self._group_turn.get() is not None:
+            self._group_turn.get()["advance"] = True
         st = self.state
         # 只有「开一个新场景」才重置计时；场景内续接、或 /adult on 下近期已开场的场景不覆盖起点。
         now_ts = time.time()
@@ -9430,7 +9602,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
         if not bool(self._cfg("desire.enabled", True)):
             return False
+        self._expire_adult_scene()
+        if self._scene_elsewhere(umo):
+            return False
         if not self._adult_chat_participant_ok(event, umo):
+            if (self._adult_group_allowed(umo) and self.state.get("adult_scene_umo")
+                    and self._is_adult_stop(re.sub(r"\s+", "", text or ""))):
+                self._pause_adult("本群明确喊停", discomfort=any(p in text for p in ADULT_DISCOMFORT_WORDS),
+                                  is_owner_scene=False)
+                return True
             return False
         st = self.state
         if not st.get("desire_awakened"):
@@ -9441,11 +9621,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not raw:
             return False
         is_group = self._is_group(umo)
-        is_group_non_owner = is_group and not self._is_bound_owner(event, umo)
+        is_group_non_owner = is_group and not self._adult_owner_ok(event, umo)
 
         # 先结算已到期的贤者期 / 暂停冷静期与过期场景残留，防止陈旧锁或数小时前的旧场景误判。
         self._expire_adult_pause()
-        self._expire_adult_scene()
 
         ask_until = self._pref_take_ask(event, umo)
         other_scene = self._pref_other_scene(pref_turn)
@@ -9557,7 +9736,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 isinstance(done_umos, dict)
                 and any(k != umo and bool(v) for k, v in done_umos.items())
             )
-            group_scene_entered = self._adult_doc_done_for(umo) or (
+            group_scene_entered = (is_group and bool(st.get("adult_scene_umo"))) or self._adult_doc_done_for(umo) or (
                 self._adult_scene_active()
                 and not has_other_entered
                 and not bool(st.get("adult_scene_intimate"))
@@ -9839,14 +10018,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         # 冷却期提前解除：欲已达标（≥60 且硬条件全过）时顺势开场；未满 60 则仅解除冷却恢复 1.0x 回暖，绝不落入下方 40 档预授场景同意。
         if sage_broke:
             if self._adult_body_ready(umo):
-                self._grant_adult_scene("自然邀请", mark_intimate=not is_group_non_owner)
+                self._grant_adult_scene("自然邀请", mark_intimate=not is_group_non_owner, umo=umo)
             return False
 
         # 自然的邀请：只在身体层硬条件全成立时才算“打开”，不靠
         # “打开成人模式”这种口令；问句不算，普通的“抱我”也不会被升级（按子句排除问句与否定，不整句误杀多子句转折）。
         if self._has_affirmative_adult_phrase(raw, ADULT_NATURAL_INVITE):
             if self._adult_body_ready(umo):
-                self._grant_adult_scene("自然邀请", mark_intimate=not is_group_non_owner)
+                self._grant_adult_scene("自然邀请", mark_intimate=not is_group_non_owner, umo=umo)
                 return False
             # 没到 60：不在这里拦，交给下面的强肯定处理
 
@@ -9872,7 +10051,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if action_tier >= DESIRE_TIER_KISS and self._adult_body_ready(umo):
             if pref_turn is not None:
                 pref_turn["direct_action"] = True
-            self._grant_adult_scene("亲密动作推进", mark_intimate=not is_group_non_owner)
+            self._grant_adult_scene("亲密动作推进", mark_intimate=not is_group_non_owner, umo=umo)
             return False
 
         min_desire = DESIRE_ADULT_AT if is_group else 40.0
@@ -9896,14 +10075,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         # 强肯定：明确进入成人语境，可直接给场景同意；同子句问句、否定与日常使役句（「我要你帮我...」）不算。
         if self._has_affirmative_adult_phrase(raw, ADULT_STRONG_YES):
-            self._grant_adult_scene("自然语言肯定", mark_intimate=can_mark_intimate)
+            self._grant_adult_scene("自然语言肯定", mark_intimate=can_mark_intimate, umo=umo)
             return False
 
         # “可以继续”和亲近邀请本身不够；要她刚问过，或当前场景已经建立（按子句排除问句与否定，防「可以继续吗？ / 不想继续 / 别亲我」误续接）。
         if self._has_affirmative_adult_phrase(raw, ADULT_CONTEXT_YES + ADULT_SOFT_INVITE) and (
             ask_until > time.time() or scene_here
         ):
-            self._grant_adult_scene("场景内续接", mark_intimate=can_mark_intimate)
+            self._grant_adult_scene("场景内续接", mark_intimate=can_mark_intimate, umo=umo)
             return False
 
         # Tier 2（肌肤相亲动作）：仅在试探/邀请有效窗口或已建立场景内用于接应，单次绝不越界开场。
@@ -9912,7 +10091,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             and not st.get("adult_paused")
             and (ask_until > time.time() or scene_here)
         ):
-            self._grant_adult_scene("场景动作接应", mark_intimate=can_mark_intimate)
+            self._grant_adult_scene("场景动作接应", mark_intimate=can_mark_intimate, umo=umo)
             return False
 
         # 场景内互动回应（如「轻一点 / 好舒服 / 用力点 / 慢一点」）：在已点亮的临时场景或宽限期内同步续活计时，避免长场景到期误清。
@@ -9923,7 +10102,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             and not soft_exit_hit
             and self._is_scene_reactive(raw)
         ):
-            self._grant_adult_scene("场景内互动续接", mark_intimate=can_mark_intimate)
+            self._grant_adult_scene("场景内互动续接", mark_intimate=can_mark_intimate, umo=umo)
             return False
 
         # 场景内温和亲昵保活（Tier 1 抱着/靠着/贴着）：仅在已点亮的私聊高亲密场内续活计时，绝不越权开场或复活过期授权。
@@ -9944,7 +10123,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         # 弱肯定：只有她刚问过，且整句就是“嗯/好/行/可以”才算。
         if ask_until > time.time() and raw.strip("。.!！~… ") in ADULT_WEAK_YES:
-            self._grant_adult_scene("同意窗口内弱肯定", mark_intimate=can_mark_intimate)
+            self._grant_adult_scene("同意窗口内弱肯定", mark_intimate=can_mark_intimate, umo=umo)
             return False
         return False
 
@@ -10984,6 +11163,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         self._maybe_reset_scene_fish_climaxed(now_ts, force=(old_started <= 0))
                         st["adult_scene_started_ts"] = bot_first_ts if recent_bot_intimate and bot_first_ts > 0 else now_ts
                     st["adult_scene_last_ts"] = now_ts
+                    self._bind_scene(umo)
                     st["adult_scene_intimate"] = True
                     self._renew_intimate_scene_until(now_ts)
             return base_gain
@@ -10995,6 +11175,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._maybe_reset_scene_fish_climaxed(now_ts, force=(old_started <= 0))
             st["adult_scene_started_ts"] = now_ts
         st["adult_scene_last_ts"] = now_ts
+        self._bind_scene(umo)
         st["adult_scene_intimate"] = True
         self._renew_intimate_scene_until(now_ts)
         if not was_intimate:
@@ -11067,6 +11248,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         has_blame_turn: bool = False,
     ) -> str:
         """高亲密阶段敏感偏好匹配与联动：区分白名单群非鱼主（纯只读 1 档）、情景完整档（含跨轮场景氛围记忆）与私聊日常轻档。"""
+        if self._scene_elsewhere(umo) or (self._group_turn.get() or {}).get("muted"):
+            return ""
+        owner = for_owner and self._is_bound_owner(event, umo)
+        persona = self._current_persona_id()
+        cached = self._trait_scene_pending.pop(persona, None) if owner else None
         if not self._traits_enabled():
             return ""
         st = self.state
@@ -11078,7 +11264,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not raw or self._is_soft_exit(raw):
             return ""
         self._expire_adult_pause()
-        self._expire_adult_scene()
+        if self._expire_adult_scene():
+            cached = None
         if st.get("adult_paused"):
             return ""
         if not self._desire_bond_full():
@@ -11097,9 +11284,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return ""
 
         is_group = self._is_group(umo)
-        is_non_owner = (not for_owner) or (
-            is_group and not self._is_bound_owner(event, umo)
-        )
+        is_non_owner = not for_owner or (is_group and not owner)
         norm_raw = self._normalize_intimate_action_text(raw)
 
         # 1) 白名单群聊非鱼主：仅在高亲密情景允许时只读匹配并给 1 档轻量反应，绝不改写鱼主状态或写入活跃场景
@@ -11167,13 +11352,21 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             intimate_traits_mod.decay_scene_state(
                 tstate, now_ts, count_miss=False, keep_active_scene=continuing_intimate
             )
+            sender = self._sender_id(event) if owner else ""
+            pending = cached[2] if cached and cached[:2] == (umo, sender) else {}
+            ended_scenes: set[str] = set()
             matched = intimate_traits_mod.match_traits(
                 tstate.get("traits") or [],
                 norm_raw,
                 raw,
                 match_filter=self._trait_match_filter,
                 limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
+                scene_pending=pending if owner and umo else None,
+                now_ts=now_ts,
+                ended_scenes=ended_scenes,
             )
+            if pending:
+                self._trait_scene_pending[persona] = (umo, sender, pending)
             use_call = not is_group
             if not matched:
                 intimate_traits_mod.decay_scene_state(
@@ -11216,7 +11409,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             tstate["last_hit_category"] = hit_cat
             tstate["last_hit_label"] = hit_label[:40]
             if intimate_traits_mod.CATEGORY_SCENE in cats:
-                intimate_traits_mod.update_active_scenes(tstate, matched, now_ts)
+                active = [tr for tr in matched if tr.get("id") not in ended_scenes]
+                intimate_traits_mod.update_active_scenes(tstate, active, now_ts)
             elif tstate.get("active_scenes"):
                 # 仍在活跃场景里继续触发触碰/语气偏好时，刷新场景活跃时间，保持氛围衔接
                 for _asc in tstate["active_scenes"]:
@@ -11280,6 +11474,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     self._maybe_reset_scene_fish_climaxed(now_ts, force=(old_started <= 0))
                     st["adult_scene_started_ts"] = now_ts
                 st["adult_scene_last_ts"] = now_ts
+                self._bind_scene(umo)
                 st["adult_scene_intimate"] = True
                 if not was_intimate:
                     logger.info("[鱼的心] 高亲密情景互动已开启（敏感偏好触动）")
@@ -11451,6 +11646,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 self._maybe_reset_scene_fish_climaxed(now_ts, force=(old_started <= 0))
                 st["adult_scene_started_ts"] = first_ts
             st["adult_scene_last_ts"] = now_ts
+            self._bind_scene(umo)
             st["adult_scene_intimate"] = True
             changed = True
         if bool(st.get("adult_scene_intimate")):
@@ -11679,6 +11875,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             ):
                 st["adult_scene_started_ts"] = now_ts
             st["adult_scene_last_ts"] = now_ts
+            self._bind_scene(umo)
             st["adult_scene_intimate"] = True
             st["adult_scene_fish_climaxed"] = True
             self._renew_intimate_scene_until(now_ts)
@@ -11704,6 +11901,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 self._maybe_reset_scene_fish_climaxed(now_ts, force=(old_started <= 0.0))
                 st["adult_scene_started_ts"] = now_ts
             st["adult_scene_last_ts"] = now_ts
+            self._bind_scene(umo)
             st["adult_scene_intimate"] = True
             self._renew_intimate_scene_until(now_ts)
             if not is_group:
@@ -11801,6 +11999,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             ):
                 st["adult_scene_started_ts"] = now_ts
             st["adult_scene_last_ts"] = now_ts
+            self._bind_scene(umo)
             st["adult_scene_intimate"] = True
             st["adult_scene_fish_climaxed"] = True
             self._renew_intimate_scene_until(now_ts)
@@ -11872,13 +12071,16 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         `/心 status` 会读出心境、责怪、念头和主动目标；`calm/reset/off/on`
         还能改状态。群友模式打开后 `_is_owner()` 对全群都为真，不能拿它
-        当命令权限，否则群里谁都能看、谁都能重置。私聊保持原行为。
+        当命令权限，否则群里谁都能看、谁都能重置。私聊只认明确指定的鱼主。
         """
-        if not self._is_group(umo):
-            return True
         if (arg or "").strip().lower() == "umo":
             return True
-        return self._is_bound_owner(event, umo)
+        if self._is_group(umo):
+            return self._is_bound_owner(event, umo)
+        # 仅此分支下放给 _pref_command 内的 AstrBot 管理员检查。
+        if re.fullmatch(r"(?:主动偏好|她的偏好)\s+(?:重新分析|重析)", arg):
+            return True
+        return self._private_manager(event, umo)
 
     def _speaker_key(self, event: AstrMessageEvent, umo: str, is_owner: bool) -> str:
         """给"生气对象"一个稳定的 key：鱼主一个桶，群友按 QQ/昵称分人。"""
@@ -12124,6 +12326,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         private: bool = False,
         cooldown_sec: float = 0.0,
         cooldown_key: str = "",
+        promise_id: str = "",
     ) -> bool:
         if doubt_mod is None:
             return False
@@ -12141,6 +12344,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             private=private,
             cooldown_sec=cooldown_sec,
             cooldown_key=cooldown_key,
+            promise_id=promise_id,
         )
         self.state["doubt"] = nxt
         self.state["doubt_log"] = log
@@ -12157,6 +12361,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         now_ts: float | None = None,
         drop_codes: tuple[str, ...] = (),
         note_label: str = "",
+        promise_id: str | None = None,
     ) -> float:
         if doubt_mod is None:
             return 0.0
@@ -12167,6 +12372,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             amount=amount,
             now_ts=now_ts,
             drop_codes=drop_codes,
+            promise_id=promise_id,
         )
         self.state["doubt"] = nxt
         self.state["doubt_log"] = log
@@ -12271,7 +12477,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     ) -> None:
         """每轮对话结束前统一更新怀疑与定向戒心状态（纯本地 0-token）。
 
-        `pre_added`：本轮在此之前（小约定过期/推脱）是否已经新添过怀疑；
+        `pre_added`：本轮在此之前（小约定推脱）是否已经新添过怀疑；
         `just_guarded`：本轮说话人刚从生气对象迁入群友定向戒心，同轮不立刻解除。
         """
         if doubt_mod is None:
@@ -12721,6 +12927,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         return raw
 
     def _normalize_loaded_state(self, raw: dict) -> dict:
+        legacy_scope = self._legacy_scene_scope(raw)
         base = new_state()
         for k, v in raw.items():
             if k == "drives" and isinstance(v, dict):
@@ -12762,7 +12969,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         else:
             raw_openers = raw_script.get("openers")
             clean_openers = (
-                [str(x).strip() for x in raw_openers if str(x or "").strip()][:3]
+                [str(x).strip() for x in raw_openers if str(x or "").strip()][:4]
                 if isinstance(raw_openers, list)
                 else []
             )
@@ -12779,6 +12986,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             }
         raw_ov = base.get("adult_choices_override")
         base["adult_choices_override"] = raw_ov if isinstance(raw_ov, bool) else None
+        scope = base.get("adult_scene_umo")
+        if not isinstance(scope, str) or not self._valid_umo(scope):
+            scope = base["adult_scene_script"].get("umo") or legacy_scope
+        base["adult_scene_umo"] = group_scenes.scene_scope(scope) if isinstance(scope, str) and self._valid_umo(scope) else ""
+        overrides = base.get("adult_choices_by_umo")
+        base["adult_choices_by_umo"] = {
+            group_scenes.scene_scope(k): v for k, v in overrides.items()
+            if isinstance(k, str) and self._valid_umo(k) and (isinstance(v, bool) or v is None)
+        } if isinstance(overrides, dict) else {}
         if not isinstance(base.get("recent"), list):
             base["recent"] = []
         # 旧版时间线缺少平台和说话人。仍留在原档供查看，但不猜测发言归属。
@@ -12883,6 +13099,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             base["dream"] = dreams_mod.normalize_dream(base.get("dream"))
         elif not isinstance(base.get("dream"), dict):
             base["dream"] = new_state()["dream"]
+        if legacy_scope is not None and not base["adult_scene_umo"]:
+            with self._peek_persona_state(base):
+                self._clear_adult_scene()
         return base
 
     def _backup_state_file(self) -> None:
@@ -13121,6 +13340,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     pass
         if hasattr(self, "_intimate_choice_tasks"):
             self._intimate_choice_tasks.clear()
+            self._intimate_choice_history.clear()
+            self._group_public.clear()
+            self._group_actors.clear()
+            self._intimate_choice_ids.clear()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -13216,18 +13439,20 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return
         rec["in_flight"] = max(0, int(rec.get("in_flight", 0) or 0) - 1)
 
-    async def _step_current_persona(self, now: float) -> None:
+    async def _step_current_persona(self, now: float) -> bool:
         """单人格单轮 30 秒轮询推进（tick / 周期结算 / 织梦 / 四条主动链路）。"""
         if self._pref_maintenance(now):
             self._save_state()
         interval = self._tick_interval() * 60
         gap = now - float(self.state.get("last_tick", 0))
         ticked = False
+        natural = False
         hb_token: tuple[str, int] | None = None
         if gap >= interval:
             # 关机/重载期间错过的心跳要补：一次跳 missed 次，
             # 否则"关了一夜"只算一次，情绪几乎不动。
             missed = max(1, min(int(gap // interval), MAX_CATCHUP_TICKS))
+            natural = missed == 1 and now - gap + interval > self._friends.started
             self._tick(missed)
             self.state["last_tick"] = now
             self._save_state()
@@ -13258,16 +13483,20 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             # 睡前/固定时段兜底不跟心跳对齐：心跳 15–45 分钟一次，
             # 睡前窗口很容易整个错过，所以这里每 30 秒看一眼（触发分钟每周期随机固定，不整点打卡）。
             if self._guarantee_due():
+                natural = False
                 await self._maybe_proactive(force_guarantee=True)
         finally:
             if hb_token is not None:
                 self._finish_heartbeat_record(hb_token)
+        return natural
 
     async def _loop_step(self, now: float | None = None) -> None:
         """执行一轮 30 秒心跳轮询：单心模式直跑，多人格模式活跃演进、切走休眠冻结。"""
         ts = time.time() if now is None else float(now)
         if not self._multi_persona_enabled():
-            await self._step_current_persona(ts)
+            before = self.state.get("last_assistant_msg")
+            if await self._step_current_persona(ts) and before == self.state.get("last_assistant_msg"):
+                await self._friends.heartbeat([self._current_persona_id()], [self.state])
             return
 
         active_ids = await self._resolve_active_personas(update_sessions=True)
@@ -13281,17 +13510,25 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if pid and pid not in active_set and self._persona_store.has_saved_state(pid):
                 self._persona_store.mark_dormant(pid, now_ts=ts)
 
+        eligible, states, ticking = [], [], set()
+        owner_sent = False
         for pid in active_ids:
             if not self._persona_store.has_saved_state(pid):
                 continue
+            ticking.add(pid)
             try:
                 with self._use_persona(pid):
-                    if self._persona_store.is_dormant(pid):
+                    waking = self._persona_store.is_dormant(pid)
+                    if waking:
                         if self._persona_store.wake_from_dormant(
                             self.state, now_ts=ts, persona_id=pid
                         ):
                             self._save_state()
-                    await self._step_current_persona(ts)
+                    states.append(self.state)
+                    before = self.state.get("last_assistant_msg")
+                    if await self._step_current_persona(ts) and not waking:
+                        eligible.append(pid)
+                    owner_sent |= before != self.state.get("last_assistant_msg")
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -13300,6 +13537,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     pid,
                     _fmt_exc(e),
                 )
+
+        if not owner_sent and (eligible or not ticking):
+            await self._friends.heartbeat(eligible, states, ticking=ticking, now=ts)
 
     async def _loop(self) -> None:
         """心跳循环：每 30 秒醒一次，到点才真正 tick。"""
@@ -13518,10 +13758,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         # 2.8) 怀疑值先按本跳自然回落、清过期起因与群友防备，再结算本跳新增的沉默起因
         #      （放在后面的话，silent_24h 的 +26 会被同一跳立刻衰减到 25 线以下）
         if doubt_mod is not None:
-            st["doubt"] = doubt_mod.decay_doubt(st.get("doubt", 0.0), n)
+            old_doubt = doubt_mod.clamp_doubt(st.get("doubt", 0.0))
+            st["doubt"] = doubt_mod.decay_doubt(old_doubt, n)
             st["doubt_log"] = (
                 [] if st["doubt"] <= 0.0 else doubt_mod.prune_doubt_log(st.get("doubt_log"))
             )
+            doubt_mod.scale_promise_doubt(st["doubt_log"], old_doubt, st["doubt"])
             st["doubt_guarded_members"] = doubt_mod.prune_guarded_members(
                 st.get("doubt_guarded_members")
             )
@@ -15285,7 +15527,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             "oneshot_blocks": saved_oneshots,
             "aborted_ts": 0.0,
             "responded": False,
+            "group_muted": bool((self._group_turn.get() or {}).get("muted")),
         }
+        if self._group_turn.get() is not None:
+            self._group_advance(self._umo_of(event), cache[tkey], event)
         self._prune_llm_turn_cache(ts)
 
     def _maybe_inject_adult_mode_doc(
@@ -15304,6 +15549,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return False
         self._expire_adult_pause()
         self._expire_adult_scene()
+        if self._scene_elsewhere(umo) or (self._group_turn.get() or {}).get("muted"):
+            return False
         if not self._cfg("inject.enabled", True):
             # 注入总开关关着：尊重“只在打开那一轮”的语义，标记本场景已完成，
             # 免得之后重新打开注入时在场景中途补注。
@@ -15343,10 +15590,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 st.pop("adult_scene_peak_arousal", None)
                 st.pop("adult_scene_owner_first", None)
                 st.pop("adult_scene_deep", None)
+                self._forget_scene_scope()
                 st["adult_scene_script"] = {}
                 self._reset_desire_traits_scene()
                 self._reset_desire_climax_scene()
-                self._invalidate_pending_intimate_choices(umo)
+                self._invalidate_pending_intimate_choices(umo, clear_history=True)
             return False
         if self._adult_doc_done_for(umo):
             return False
@@ -15382,6 +15630,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         umo: str,
         *,
         force_desire: bool = False,
+        choice_expanded: bool = False,
         out_flags: dict[str, bool] | None = None,
     ) -> bool:
         """放行群聊里的群内成员：不动九维/责怪/状态数值，但允许自然触发高亲密阶段并遵守边界暂停/收尾。"""
@@ -15398,12 +15647,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             bool(st.get("adult_scene_intimate")),
             len(done_umos) if isinstance(done_umos, dict) else 0,
         )
-        scene_closed = self._update_adult_consent(event, text, umo)
+        scene_closed = self._update_adult_consent(
+            event, text, umo, choice_expanded=bool((self._group_turn.get() or {}).get("selected"))
+        )
         self._mark_adult_scene_closed(umo, scene_closed)
         trait_block = ""
         if not scene_closed:
             outsider_blame_txt = _strip_defense(_strip_third_party(text))
-            outsider_has_blame = bool(
+            outsider_has_blame = not choice_expanded and (
                 _hits_blame_hard(
                     outsider_blame_txt,
                     mode=mode_of(float(st.get("blame_pressure", 0.0))),
@@ -15463,7 +15714,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     def _try_pre_expand_retry_choice(
         self, event: AstrMessageEvent, request: Any, umo: str, raw_text: str
     ) -> bool:
-        """防抖/中止重跑同条 1/2/3 时，在 priority=10 阶段提前复写 request.prompt，让下游记忆插件同样看到展开台词。"""
+        """防抖/中止重跑同条 1/2/3/4 时，在 priority=10 阶段提前复写 request.prompt，让下游记忆插件同样看到展开台词。"""
         if not umo or self._is_group(umo) or not self._is_owner(event, umo):
             return False
         req_sid = self._sender_id(event)
@@ -15500,9 +15751,32 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return self._rewrite_request_prompt_for_choice(request, raw_text, prev_exp_txt)
         return False
 
+    @getattr(filter, "regex", lambda *a, **kw: lambda f: f)(r"^(?:选[1-4]|[1-4])$", priority=100)
+    async def group_choice_message(self, event: AstrMessageEvent):
+        """已放行群聊中仅有效选择可主动唤起模型，先占用再交给常规请求钩子。"""
+        umo = self._umo_of(event)
+        if (not self._cfg("enabled", True) or not self._is_group(umo)
+                or self._is_agent_wakeup_event(event) or intimate_scripts_mod is None):
+            return
+        raw, forwarded, _ = self._event_recent_text(event)
+        if forwarded or not re.fullmatch(r"选?[1-4]", raw):
+            return
+        if self._multi_persona_enabled():
+            pid, pname = await persona_store_mod.resolve_session_persona_id(self.context, umo)
+            if not self._persona_store.has_saved_state(pid):
+                return
+            with self._use_persona(pid, pname):
+                selected = self._claim_group_number(event, umo, raw)
+        else:
+            selected = self._claim_group_number(event, umo, raw)
+        if selected > 0:
+            event.is_at_or_wake_command = True
+        elif selected < 0:
+            event.stop_event()
+
     @filter.on_llm_request(priority=10)
     async def on_llm_request_choice_expand(self, event: AstrMessageEvent, request) -> None:
-        """高优先级预展开：在记忆插件与主模型看到本轮输入前，将鱼主私聊回复的 1/2/3 展开为真实台词。"""
+        """在记忆插件与主模型看到本轮输入前，将已验证的选择展开为真实台词。"""
         if not self._cfg("enabled", True) or intimate_scripts_mod is None:
             return
         if self._is_agent_wakeup_event(event):
@@ -15512,18 +15786,30 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not has_pending and not has_turn_cache:
             return
         umo = self._umo_of(event)
-        if not umo or self._is_group(umo):
+        if not umo or self._friend_umo(umo):
             return
         text, has_forward, _ = self._event_recent_text(event)
         if not text or has_forward:
             return
 
+        stamp = ("", 0)
+
         def _do_expand() -> tuple[int, str, bool]:
+            nonlocal stamp
+            # 已消费消息的重试必须先于待选匹配，避免旧编号吃掉下一轮（自输动作同理）。
+            if has_turn_cache:
+                prev = self._llm_turn_cache.get(self._llm_turn_key(umo, self._sender_id(event)))
+                mid = self._event_message_id(event)
+                if prev and (event is prev.get("event_ref") or (mid and mid == prev.get("msg_id"))):
+                    self._try_pre_expand_retry_choice(event, request, umo, text)
+                    return 0, "", False
             if has_pending:
                 idx_p, chosen_p, rew_p = self._try_expand_intimate_choice_for_event(
                     event, request, umo, text
                 )
                 if idx_p and chosen_p:
+                    key = self._choice_key(umo)
+                    stamp = (key, self._intimate_choice_rev.get(key, 0))
                     return idx_p, chosen_p, rew_p
             if has_turn_cache:
                 self._try_pre_expand_retry_choice(event, request, umo, text)
@@ -15541,7 +15827,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if idx and chosen:
                 if len(self._intimate_pre_expanded) > 32:
                     self._intimate_pre_expanded.clear()
-                self._intimate_pre_expanded[id(event)] = (text, idx, chosen, rewritten)
+                self._intimate_pre_expanded[id(event)] = (text, idx, chosen, rewritten, *stamp)
         except Exception as e:
             self._dbg("高亲密互动选项预展开异常: %s", _fmt_exc(e))
 
@@ -15550,6 +15836,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         if not self._cfg("enabled", True):
             return
         if self._is_agent_wakeup_event(event):
+            return
+        if self._friend_umo(self._umo_of(event)):
+            await self._friends.remember(event, request)
             return
         if self._multi_persona_enabled():
             try:
@@ -15577,6 +15866,41 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         await self._on_llm_request_inner(event, request)
 
     async def _on_llm_request_inner(self, event: AstrMessageEvent, request) -> None:
+        umo = self._umo_of(event)
+        if not self._is_group(umo):
+            await self._process_chat_request(event, request)
+            return
+        raw, forwarded, _ = self._event_recent_text(event)
+        pre = self._intimate_pre_expanded.get(id(event))
+        key = self._choice_key(umo)
+        pre_selected = bool(pre and pre[0] == raw)
+        if pre_selected and (
+            pre[4:] != (key, self._intimate_choice_rev.get(key, 0))
+            or not self._group_participant(event, umo)
+            or not self._can_expand_pending_intimate_choice(umo)
+        ):
+            self._intimate_pre_expanded.pop(id(event), None)
+            event.stop_event()
+            return
+        number = 0
+        if not pre_selected and not forwarded and intimate_scripts_mod and re.fullmatch(r"选?[1-4]", raw):
+            number = self._claim_group_number(event, umo, raw)
+            if number < 0:
+                event.stop_event()
+                return
+        ctx = self._group_turn_context(event, umo, raw, forwarded, pre_selected or number > 0)
+        token = self._group_turn.set(ctx)
+        try:
+            if ctx["preserve_turn"]:
+                # 同一人的连发共用回复缓存。保留首条记录，插话仅接续群内语境。
+                event._fish_heart_group_aside = True
+                self._group_script_prompt(request, umo, {})
+                return
+            await self._process_chat_request(event, request)
+        finally:
+            self._group_turn.reset(token)
+
+    async def _process_chat_request(self, event: AstrMessageEvent, request) -> None:
         if not self._cfg("enabled", True):
             return
         if self._is_agent_wakeup_event(event):
@@ -15584,6 +15908,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         try:
             umo = self._umo_of(event)
             is_group = self._is_group(umo)
+            if self.state.get("adult_scene_umo"):
+                self._expire_adult_scene()
             text, has_forward, recent_text = self._event_recent_text(event)
             raw_choice_text = ""
             expanded_owner_text = ""
@@ -15591,7 +15917,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             pre_exp = getattr(self, "_intimate_pre_expanded", {}).pop(id(event), None)
             if (
                 pre_exp is not None
-                and not is_group
+                and (not is_group or (self._group_turn.get() or {}).get("selected"))
                 and pre_exp[0] == text
                 and pre_exp[1]
                 and pre_exp[2]
@@ -15603,7 +15929,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 recent_text = expanded_owner_text
                 has_forward = False
             full_recent_text = recent_text
-            group_direct = (not is_group) or self._is_group_direct_address(event)
+            group_direct = (not is_group) or bool((self._group_turn.get() or {}).get("selected")) or self._is_group_direct_address(event)
             # 睡着期间的群聊静默闸门：没 @ 她也没引用回复她的群主动插话（如 AstrBot
             # active_reply / chatplus）默认拦截不回、不算吵醒，仅保留极小概率被群动静吵醒。
             if (
@@ -15629,6 +15955,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             tkey = self._llm_turn_key(umo, req_sid)
             self._prune_llm_turn_cache(now_req)
             prev_turn = getattr(self, "_llm_turn_cache", {}).get(tkey) if tkey else None
+            # 相邻重试仍沿用原来的台词与注入。隔轮重放不得结算为新输入、覆盖当前缓存。
+            if self._seen_choice_message(tkey, msg_id) and not (
+                prev_turn and prev_turn.get("msg_id") == msg_id
+                and now_req - float(prev_turn.get("ts", 0.0)) <= 180.0
+            ):
+                return
             aborted_carry: dict[str, Any] = {}
             if isinstance(prev_turn, dict):
                 same_sender = (
@@ -15671,7 +16003,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     and (now_req - prev_ts) <= 90.0
                 )
                 same_aborted_text = (recent_abort or prev_stale) and same_text_or_choice
-                if same_event_or_mid or same_aborted_text:
+                if same_event_or_mid or (same_aborted_text and not (is_group and raw_choice_text)):
                     prev_turn["ts"] = now_req
                     if msg_id:
                         prev_turn["msg_id"] = msg_id
@@ -15732,12 +16064,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 if same_sender:
                     prev_turn["aborted_ts"] = 0.0
 
-            # 兜底展开：若高优先级预钩子未运行（如离线直调或老框架），在正式结算前完成 1/2/3 展开并作废旧选项
+            # 兜底展开：若高优先级预钩子未运行（如离线直调或老框架），在正式结算前完成 1/2/3/4 展开并作废旧选项
             if (
                 not raw_choice_text
                 and not has_forward
-                and not is_group
-                and self._is_owner(event, umo)
+                and (not is_group and self._is_owner(event, umo)
+                     or is_group and (self._group_turn.get() or {}).get("selected"))
             ):
                 c_idx, c_txt, c_rewritten = self._try_expand_intimate_choice_for_event(
                     event, request, umo, text
@@ -15749,6 +16081,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     text = c_txt
                     recent_text = c_txt
                     full_recent_text = c_txt
+                    if is_group:
+                        self._group_turn.get()["rev"] = self._intimate_choice_rev.get(self._choice_key(umo), 0)
                     has_forward = False
             turn_injected: list[str] = []
             turn_tok = self._turn_injected_ctx.set(turn_injected)
@@ -15765,7 +16099,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     )
                     outsider_oneshots: dict[str, list[str]] = {}
                     outsider_flags: dict[str, bool] = {}
-                    if is_group and self._adult_group_allowed(umo):
+                    if is_group and self._adult_group_allowed(umo) and not self._scene_elsewhere(umo):
                         before_doc_n = len(turn_injected)
                         doc_ok = self._handle_outsider_group_adult(
                             event,
@@ -15773,6 +16107,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             text,
                             umo,
                             force_desire=bool(aborted_carry.get("had_desire")),
+                            choice_expanded=bool(expanded_owner_text),
                             out_flags=outsider_flags,
                         )
                         if doc_ok and len(turn_injected) > before_doc_n:
@@ -15792,6 +16127,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             )
                             if carried:
                                 outsider_oneshots["adult_mode_doc"] = carried
+                        self._group_script_prompt(request, umo, outsider_oneshots)
+                    if expanded_owner_text and not choice_prompt_rewritten:
+                        self._attach_injection(request, f"对方本轮选择了以下互动，请自然承接，不要提序号：{expanded_owner_text}")
                     self._record_llm_turn(
                         tkey,
                         ts=time.time(),
@@ -15803,6 +16141,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         had_mood=outsider_had_mood,
                         had_desire=bool(outsider_flags.get("had_desire")),
                         oneshot_blocks=outsider_oneshots,
+                        raw_choice_text=raw_choice_text,
+                        expanded_owner_text=expanded_owner_text,
                     )
                     return
 
@@ -15859,11 +16199,13 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     # 而不是拿群号去猜（群号猜出来只会发错人）。
                     self.state["last_owner_dm_umo"] = umo
 
+            # 仅成功展开的编号沿用选项台词；手输同句仍按本人发言判定。
+            choice_expanded = bool(expanded_owner_text)
             # 在任何模型等待之前执行停止、删除和本轮去重后的本人反馈。
             self._pref_maintenance(time.time())
             pref_turn = self._pref_begin(
                 event, umo, text, defer_feedback=True,
-                choice_expanded=bool(expanded_owner_text),
+                choice_expanded=choice_expanded,
             )
             self._pref_link_event(event, pref_turn)
             if pref_turn and not is_group:
@@ -15909,7 +16251,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 self._note_owner_dm_turn(
                     umo, full_recent_text, time.time(), now_dt=now_dt
                 )
-            events = self._analyze_user_text(text, turn_mode_before, speaker_key)
+            events = self._analyze_user_text(
+                text, turn_mode_before, speaker_key, skip_blame=choice_expanded
+            )
             if not events and has_forward:
                 # 整条都是转发聊天记录（组件层或文本层剥空）：只按普通对话计，不触发责怪/夸奖/承诺等判定
                 events = ["user_msg"]
@@ -15917,7 +16261,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             rule_blame_evs = [
                 e for e in events if e in ("blame_mild", "blame_mid", "blame_hard")
             ]
-            if rule_blame_evs:
+            if not choice_expanded and rule_blame_evs:
                 rechecked = await self._maybe_recheck_ambiguous_blame(
                     text, rule_blame_evs[0], umo, mode=turn_mode_before
                 )
@@ -15930,7 +16274,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         events = ["user_msg"]
                 elif rechecked != rule_blame_evs[0]:
                     events = [rechecked]
-            elif not any(e in NEGATIVE_EVENTS for e in events):
+            elif not choice_expanded and not any(e in NEGATIVE_EVENTS for e in events):
                 judged = await self._maybe_judge_blame(text, umo)
                 if judged:
                     # 责怪优先于普通 user_msg/share/praise，和规则路径保持一致。
@@ -15967,7 +16311,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 umo,
                 speaker_guarded=member_guarded_before,
                 block_new_consent=has_blame_turn or pref_full_halt,
-                choice_expanded=bool(expanded_owner_text),
+                choice_expanded=choice_expanded,
                 defer_intimate_sleep_handoff=True,
                 pref_turn=pref_turn,
             )
@@ -15976,8 +16320,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 and not adult_scene_closed
                 and not self.state.get("adult_paused")
             )
-            self._pref_after_consent(pref_turn, adult_scene_closed, previous_until)
-            if pref_full_halt and not self.state.get("adult_paused"):
+            if not self._scene_elsewhere(umo):
+                self._pref_after_consent(pref_turn, adult_scene_closed, previous_until)
+            if pref_full_halt and not self.state.get("adult_paused") and not self._scene_elsewhere(umo):
                 adult_scene_closed = True
                 adult_short_pause_turn = False
                 if not is_group:
@@ -15987,6 +16332,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             trait_block = ""
             climax_block = ""
             short_pause_block = ""
+            if owner_sender and (adult_scene_closed or adult_short_pause_turn or has_blame_turn) and not self._scene_elsewhere(umo):
+                self._forget_trait_scene_pending()
             if not member_guarded_before and not adult_scene_closed and not has_blame_turn:
                 if adult_short_pause_turn:
                     self._process_intimate_climax(
@@ -16004,7 +16351,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     )
                 else:
                     base_desire_gain = self._note_adult_desire(
-                        event, text, umo, blame_cleared=blame_cleared_by_llm
+                        event, text, umo, blame_cleared=choice_expanded or blame_cleared_by_llm
                     )
                     ts_raw_pre = (
                         self.state.get(intimate_traits_mod.STATE_KEY)
@@ -16157,14 +16504,13 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._ensure_daily_vibe(now_dt=now_dt)
             if not is_group or owner_sender:
                 self._handle_fish_birthday_wish(text)
-            doubt_before_promise = self._doubt_value()
+            # 小约定仅在鱼主私聊结算，同一条消息只判一次。
             promise_deferred = False
-            # 小约定只认鱼主私聊：先判是否兑现旧约定，再判是否推脱旧约定，最后尝试捕捉新承诺
             if not is_group:
-                if not self._try_complete_promise(text):
-                    promise_deferred = self._try_defer_promise(text)
-                    if not promise_deferred:
-                        self._try_capture_promise(text)
+                feedback = self._apply_promise_feedback(text)
+                promise_deferred = feedback == "deferred"
+                if not feedback:
+                    self._try_capture_promise(text)
             base_mode_after = mode_of(float(self.state.get("blame_pressure", 0.0)))
             turn_mode_after = self._mode_for_speaker(speaker_key, base_mode_after)
             # 心疼余韵维护：鱼主倾诉难过触发 90 分钟牵挂；吵架进负向高档或明确好转后收起，转轻松互动则温和缩短
@@ -16197,7 +16543,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 blame_before=blame_before_turn,
                 blame_after=float(self.state.get("blame_pressure", 0.0)),
                 now_ts=now,
-                pre_added=bool(promise_deferred) or (self._doubt_value() > doubt_before_promise + 1e-6),
+                pre_added=promise_deferred,
                 just_guarded=bool(
                     is_member_speaker
                     and speaker_is_target
@@ -16863,6 +17209,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         turn_oneshots.setdefault("adult_mode_doc", []).extend(carried)
 
             # 开场情景剧本：入戏首轮临时注入一次（mark_as_temp，不污染历史与前缀缓存，支持中止重跑承接）
+            if is_group and not member_guarded_after and not adult_scene_closed:
+                self._group_script_prompt(request, umo, turn_oneshots)
             if (
                 not member_guarded_after
                 and not adult_scene_closed
@@ -18057,7 +18405,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             if fixed and not self._is_group(fixed):
                 return fixed
         last = str(self.state.get("last_owner_dm_umo") or "").strip()
-        if last and self._valid_umo(last) and not self._is_group(last):
+        if last and self._valid_umo(last) and not self._is_group(last) and not self._friend_umo(last):
             return last
         ids = sorted(self._owner_ids())
         if len(ids) != 1:
@@ -18112,6 +18460,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         st = self.state
         target = str(self._cfg("proactive.target_umo", "") or "").strip()
         last = str(st.get("umo") or "").strip()
+        if self._friend_umo(last):
+            last = ""
         group_mode = bool(self._cfg_group("enabled", False))
 
         if target:
@@ -18901,7 +19251,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         img_comp, meme_key, meme_label = picked_meme[:3]
                         send_start_ts = time.time()
                         meme_sent = False
-                        if self._valid_umo(umo):
+                        if self._valid_umo(umo) and not self._friend_umo(umo):
                             try:
                                 meme_sent = bool(
                                     await _await_with_timeout(
@@ -20213,6 +20563,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             not umo
             or self._is_group(umo)
             or not self._valid_umo(umo)
+            or self._friend_umo(umo)
             or float(st.get("last_private_msg", 0.0) or 0.0) > owner_ts + 0.01
             or float(st.get("last_assistant_msg", 0.0) or 0.0) > bot_ts + 1.0
             or float(st.get("last_proactive", 0.0) or 0.0) > bot_ts + 0.5
@@ -20349,7 +20700,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         img_comp, meme_key, meme_label = picked_cc[:3]
                         send_start_ts = time.time()
                         meme_sent = False
-                        if self._valid_umo(umo):
+                        if self._valid_umo(umo) and not self._friend_umo(umo):
                             try:
                                 meme_sent = bool(
                                     await _await_with_timeout(
@@ -22869,9 +23220,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return fresh
         return await cm.new_conversation(umo)
 
-    async def _append_history_locked(self, cm: Any, umo: str, body: str) -> bool:
+    async def _append_history_locked(self, cm: Any, umo: str, body: str, *, friend=None) -> bool:
         """已在会话锁与本地 UMO 锁保护下执行回写：优先新版事件化接口，回退传统回读校验重试路径。"""
+        preview = "[朋友私聊]" if friend else body[:40]
+        if friend and not await friend.matches():
+            return False
         cid = await cm.get_curr_conversation_id(umo)
+        if friend and str(cid or "") != friend.binding[1]:
+            return False
         if not cid:
             cid = await cm.new_conversation(umo)
             if not cid:
@@ -22938,6 +23294,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     if not callable(append_fn):
                         fallback_legacy = True
                         break
+                    if friend and not await friend.matches(cid):
+                        return False
                     msg = {"role": "assistant", "content": body}
                     accepts_event_id = True
                     try:
@@ -22962,12 +23320,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         res = append_fn(msg)
                     if inspect.isawaitable(res):
                         await res
-                    self._dbg("已通过事件化接口回写对话历史：%s", body[:40])
+                    self._dbg("已通过事件化接口回写对话历史：%s", preview)
                     return True
                 except (NotImplementedError, AttributeError):
                     fallback_legacy = True
                     break
                 except ValueError:
+                    if friend:
+                        return False
                     if not healed_cid:
                         fresh = await cm.get_curr_conversation_id(umo)
                         conv_chk = await cm.get_conversation(umo, cid)
@@ -22987,7 +23347,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             if not cid:
                                 logger.warning(
                                     "[鱼的心] 目标会话已失效且重建失败，放弃回写对话历史：%s",
-                                    body[:40],
+                                    preview,
                                 )
                                 return False
                             self._dbg(
@@ -23004,14 +23364,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                             logger.info(
                                 "[鱼的心] 事件化回写对话历史遇到并发冲突，第 %d 次重试：%s",
                                 conflicts,
-                                body[:40],
+                                preview,
                             )
                             await _yield_event_loop()
                             continue
                         logger.warning(
                             "[鱼的心] 事件化回写对话历史连续 %d 次并发冲突，放弃本次回写：%s",
                             retries,
-                            body[:40],
+                            preview,
                         )
                         return False
                     raise
@@ -23022,10 +23382,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         for attempt in range(1, retries + 1):
             exists, history = await self._read_history_for_cid(cm, umo, cid)
             if not exists:
+                if friend:
+                    return False
                 if healed_cid:
                     logger.warning(
                         "[鱼的心] 目标会话不存在且重建后仍无法读取，放弃本次回写：%s",
-                        body[:40],
+                        preview,
                     )
                     return False
                 old_cid = cid
@@ -23034,7 +23396,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 if not cid:
                     logger.warning(
                         "[鱼的心] 目标会话已失效且重建失败，放弃回写对话历史：%s",
-                        body[:40],
+                        preview,
                     )
                     return False
                 self._dbg(
@@ -23047,7 +23409,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     logger.warning(
                         "[鱼的心] 重建会话 %s 后仍无法读取，放弃本次回写：%s",
                         cid,
-                        body[:40],
+                        preview,
                     )
                     return False
             base_len = len(history)
@@ -23057,6 +23419,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             new_history = list(history)
             new_history.append({"role": "assistant", "content": body})
             try:
+                if friend and not await friend.matches(cid):
+                    return False
                 await cm.update_conversation(umo, cid, history=new_history)
             except Exception as e:
                 if self._is_conv_conflict_error(e):
@@ -23064,14 +23428,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         logger.info(
                             "[鱼的心] 回写对话历史遇到并发冲突，第 %d 次重试：%s",
                             attempt,
-                            body[:40],
+                            preview,
                         )
                         await _yield_event_loop()
                         continue
                     logger.warning(
                         "[鱼的心] 回写对话历史连续 %d 次并发冲突，放弃本次回写：%s",
                         retries,
-                        body[:40],
+                        preview,
                     )
                     return False
                 raise
@@ -23083,12 +23447,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     logger.info(
                         "[鱼的心] 回写期间会话已失效或被删除，将切换/重建会话后第 %d 次重试：%s",
                         attempt,
-                        body[:40],
+                        preview,
                     )
                     continue
                 logger.warning(
                     "[鱼的心] 回写期间目标会话不存在，放弃本次回写：%s",
-                    body[:40],
+                    preview,
                 )
                 return False
             count_after = sum(
@@ -23143,23 +23507,23 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         ):
                             verified = True
             if verified:
-                self._dbg("已回写对话历史：%s", body[:40])
+                self._dbg("已回写对话历史：%s", preview)
                 return True
             if attempt < retries:
                 logger.info(
                     "[鱼的心] 回写对话历史疑似被并发覆盖，第 %d 次重试：%s",
                     attempt,
-                    body[:40],
+                    preview,
                 )
             else:
                 logger.warning(
                     "[鱼的心] 回写对话历史连续 %d 次疑似被并发覆盖，放弃本次回写：%s",
                     retries,
-                    body[:40],
+                    preview,
                 )
         return False
 
-    async def _append_history(self, umo: str, text: str) -> bool:
+    async def _append_history(self, umo: str, text: str, *, friend=None) -> bool:
         """把主动说的这句话写进对话历史：只追加 assistant 一轮，不伪造 user。"""
         body = (text or "").strip()
         if not body:
@@ -23178,7 +23542,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 logger.warning(
                     "[鱼的心] 等待会话锁超时（%.1fs），放弃回写对话历史以避免覆盖进行中回合：%s",
                     timeout,
-                    body[:40],
+                    "[朋友私聊]" if friend else body[:40],
                 )
                 return False
             except Exception as e:
@@ -23189,7 +23553,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             exc_info: tuple[Any, Any, Any] = (None, None, None)
             try:
                 async with self._history_lock_for(umo):
-                    return await self._append_history_locked(cm, umo, body)
+                    return await self._append_history_locked(cm, umo, body, friend=friend)
             except Exception as e:
                 logger.warning("[鱼的心] 回写对话历史失败: %s", _fmt_exc(e))
                 return False
@@ -23204,7 +23568,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         try:
             async with self._history_lock_for(umo):
-                return await self._append_history_locked(cm, umo, body)
+                return await self._append_history_locked(cm, umo, body, friend=friend)
         except Exception as e:
             logger.warning("[鱼的心] 回写对话历史失败: %s", _fmt_exc(e))
             return False
@@ -25324,7 +25688,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return persona.get("name") or persona.get("persona_id")
         return getattr(persona, "persona_id", None) or getattr(persona, "name", None)
 
-    async def _persona_system_prompt(self, umo: str) -> str:
+    async def _persona_system_prompt(self, umo: str, *, allow_cache: bool = True) -> str:
         """给主动说话用的 system prompt。
 
         永远以**当前会话实际生效的人设**为准：缓存里那份是 AstrBot 组装好的完整
@@ -25467,7 +25831,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
 
         if persona_prompt:
             return persona_prompt
-        if explicit_none:
+        if explicit_none or not allow_cache:
             return ""
         return self._sanitize_cached_persona_prompt(
             self._persona_cache.get(self._adult_track_key(umo), "")
@@ -29093,6 +29457,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         st = self.state if isinstance(self.state, dict) else {}
         target = str(self._cfg("proactive.target_umo", "") or "").strip()
         last = str(st.get("umo") or "").strip()
+        if self._friend_umo(last):
+            last = ""
         group_mode = bool(self._cfg_group("enabled", False))
         try:
             dm_ratio = float(self._cfg_group("dm_ratio", 0.0) or 0.0)
@@ -29737,6 +30103,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             self._pref_delivered(token, sent, time.time())
         return True
 
+    async def _send_friend_picture(self, umo, component):
+        return await _await_with_timeout(
+            self.context.send_message(umo, MessageChain([component])),
+            timeout=PROACTIVE_SEND_TIMEOUT,
+        )
+
     async def _send_text(self, umo: str, text: str) -> bool:
         """发送主动消息：有可用外部代发协议时优先代发，其次可选语音整条发出，否则按标点分条发并可顺带表情包。"""
         if not self._valid_umo(umo):
@@ -29758,9 +30130,14 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         token = receipt["plan"].get("token") if receipt else None
         media_meta = receipt.get("media_meta") if isinstance(receipt, dict) else None
         cur_pid = receipt["persona"] if receipt else self._current_persona_id()
+        friend = receipt.get("friend") if receipt else None
+        if not friend and self._friend_umo(umo):
+            return False
 
         for method_name, proxy in self._iter_proactive_send_proxies():
             if token is not None and not self._pref_valid(token):
+                return False
+            if friend and not await friend.valid():
                 return False
             try:
                 res = proxy(umo, text)
@@ -29774,11 +30151,16 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 except Exception:
                     handled = False
                 if handled:
-                    if not self._is_group(umo):
+                    if not friend and not self._is_group(umo):
                         self._invalidate_pending_intimate_choices(umo)
                     self._dbg("主动消息已由外部代发协议发送（%s）", method_name)
                     return True
             except Exception as e:
+                if friend:
+                    # 无法区分未发送和已发送但回执丢失，只在明确未接手时本地发送。
+                    friend.uncertain = True
+                    self._dbg("朋友私聊代发结果不明，放弃本轮补发: %s", method_name)
+                    return False
                 self._dbg(
                     "外部代发协议 %s 失败，退回自带发送: %s",
                     method_name,
@@ -29786,6 +30168,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 )
 
         async def _delivery_cancelled(*, check_persona: bool, seg_text: str) -> bool:
+            if friend:
+                return not await friend.valid()
+            if self._friend_umo(umo):
+                return True
             if not receipt:
                 return False
             return bool(
@@ -29868,6 +30254,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     if tts_delivered:
                         self._dbg("主动消息已通过语音链路整段投递（共 %d 项）", len(send_items))
                 except Exception as e:
+                    if friend:
+                        friend.uncertain = True
+                        return sent_any
                     self._dbg("主动语音消息发送失败，降级文字发送: %s", _fmt_exc(e))
 
         if not tts_delivered and not (receipt and receipt["plan"].get("cancelled")):
@@ -29917,10 +30306,12 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 )
                 return sent_any
             except Exception as e:
+                if friend:
+                    friend.uncertain = True
                 logger.warning("[鱼的心] 发送失败: %s", _fmt_exc(e))
                 return sent_any
 
-        if sent_any and not self._is_group(umo):
+        if sent_any and not friend and not self._is_group(umo):
             self._invalidate_pending_intimate_choices(umo)
 
         # 发完文字或语音后，按场景门控与概率顺手附带 1 张应景表情包（可与语音同轮叠加；失败绝不影响主消息状态）。
@@ -29943,7 +30334,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     sensitive=eff_sensitive,
                     adult_active=bool(
                         media_meta.get("adult_active")
-                        or self._is_adult_scene_active_readonly()
+                        or (not friend and self._is_adult_scene_active_readonly())
                     ),
                 )
                 and proactive_media_mod.has_meme_provider(self.context)
@@ -29964,7 +30355,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         umo,
                         attach_meta,
                         persona_id=await _get_media_pid(),
-                        recent_keys=self._recent_proactive_memes(),
+                        recent_keys=list(friend.recent) if friend else self._recent_proactive_memes(),
                     )
                     try:
                         if picked is not None:
@@ -29980,7 +30371,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                                     timeout=PROACTIVE_SEND_TIMEOUT,
                                 )
                                 if ok_m:
-                                    self._remember_proactive_meme(meme_key)
+                                    if friend:
+                                        friend.remember_meme(meme_key)
+                                    else:
+                                        self._remember_proactive_meme(meme_key)
                                     self._dbg("主动消息已顺带附发表情包")
                     finally:
                         proactive_media_mod.cleanup_meme_temp(picked)
@@ -30022,6 +30416,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             return
         if self._is_agent_wakeup_event(event):
             return
+        if self._friend_umo(self._umo_of(event)):
+            return
         if self._multi_persona_enabled():
             try:
                 umo = self._umo_of(event)
@@ -30044,7 +30440,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     async def _on_llm_response_inner(self, event: AstrMessageEvent, response) -> None:
         if not self._cfg("enabled", True):
             return
-        if self._is_agent_wakeup_event(event):
+        if self._is_agent_wakeup_event(event) or getattr(event, "_fish_heart_group_aside", False):
             return
         try:
             umo = self._umo_of(event)
@@ -30053,11 +30449,15 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             resp_mid = self._event_message_id(event)
             _, _, ev_recent_text = self._event_recent_text(event)
             tkey = self._llm_turn_key(umo, resp_sid)
+            if self._seen_choice_message(tkey, resp_mid):
+                return
             # 在写入本轮回复或接受动作前验证归属。
             # 迟到或跨人格回复只做内部状态隔离（不认领本轮、不入库、不记偏好），绝不篡改或覆写模型正文。
             status = self._pref_reply_status(event, tkey, resp_mid, umo)
             if status not in ("current", "reload"):
                 return
+            if self._is_group(umo):
+                self._finish_group_reply(umo, event)
             stale_ev = self._is_event_stale_or_aborted(event, check_stopped=False)
             if stale_ev or self._is_non_reply_llm_response(response, text):
                 prev_turn = getattr(self, "_llm_turn_cache", {}).get(tkey) if tkey else None
@@ -30087,23 +30487,34 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     recent_text=ev_recent_text,
                 ):
                     pref_turn = prev_turn.get("preference")
-                    if pref_turn and prev_turn.get("responded"):
+                    if (pref_turn or self._is_group(umo)) and prev_turn.get("responded"):
                         return
                     if pref_turn and not self._pref_valid(pref_turn):
                         return
                     prev_turn["aborted_ts"] = 0.0
                     prev_turn["responded"] = True
-                elif prev_turn and prev_turn.get("preference"):
+                elif prev_turn and (prev_turn.get("preference") or self._is_group(umo)):
                     # 老框架可以单独上报无消息编号的回复；只让梦境等原有机制处理，不认领当前偏好轮次。
                     if resp_mid:
                         return
+            if (self._is_group(umo) and prev_turn and "group_rev" in prev_turn
+                    and prev_turn["group_rev"] != self._intimate_choice_rev.get(self._choice_key(umo), 0)):
+                return
+            if self._is_group(umo) and (
+                not self._group_participant(event, umo) or self._scene_elsewhere(umo)
+                or (prev_turn and prev_turn.get("group_muted"))
+            ):
+                if self._is_owner(event, umo):
+                    self._note_group_tail("her", text, umo=umo)
+                    self._pref_delivered(pref_turn, text, time.time())
+                return
             is_owner = self._is_owner(event, umo)
             if not is_owner and not self._adult_group_allowed(umo):
                 return
             ask_before = float(self.state.get("adult_ask_until", 0.0) or 0.0)
-            owner_for_adult = (not self._is_group(umo)) or self._is_bound_owner(event, umo)
+            owner_for_adult = not self._is_group(umo) or self._adult_owner_ok(event, umo)
             scene_closed_this_turn = self._consume_adult_scene_closed(umo)
-            if scene_closed_this_turn:
+            if scene_closed_this_turn or self._scene_elsewhere(umo):
                 bot_intimate_changed = False
                 bot_climax_changed = False
             else:
@@ -30125,6 +30536,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 or bot_intimate_changed
                 or bot_climax_changed
             )
+            if self._is_group(umo) and not scene_closed_this_turn:
+                self._group_reply(event, umo, prev_turn, text)
             if not is_owner:
                 if ask_changed:
                     self._save_state()
@@ -30721,43 +31134,11 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         )
 
     def _prune_promises(self, now_ts: float | None = None) -> list[dict]:
-        """清理过期小约定并截断上限；自然过期未兑现时轻推一次怀疑。"""
+        """达到保存期限时自然放下，已经推脱过的约定也不重复记账。"""
         if promises_mod is None:
             return []
-        expire_days = int(self._cfg("promises.expire_days", 14) or 14)
-        max_active = int(self._cfg("promises.max_active", 3) or 3)
-        if hasattr(promises_mod, "prune_promises_with_expired"):
-            rows, expired = promises_mod.prune_promises_with_expired(
-                self.state.get("promises") or [],
-                now_ts=now_ts,
-                expire_days=expire_days,
-                max_active=max_active,
-            )
-        else:
-            rows = promises_mod.prune_promises(
-                self.state.get("promises") or [],
-                now_ts=now_ts,
-                expire_days=expire_days,
-                max_active=max_active,
-            )
-            expired = []
+        rows = self._peek_active_promises(now_ts)
         self.state["promises"] = rows
-        if (
-            expired
-            and doubt_mod is not None
-            and bool(self._cfg("promises.enabled", True))
-        ):
-            latest = expired[-1]
-            txt = str(latest.get("text") or "").strip()[:16]
-            if txt:
-                self._add_doubt(
-                    26.0,
-                    doubt_mod.KIND_CATCH,
-                    "promise_expired",
-                    f"说好的「{txt}」放过期了也没兑现",
-                    now_ts=now_ts,
-                    private=True,
-                )
         return rows
 
     def _add_promise(
@@ -30774,8 +31155,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         for row in rows:
             if promises_mod.is_similar_promise(str(row.get("text") or ""), body):
                 return False, f"已经有相似的小约定了：「{row.get('text', '')}」。"
-        kws = promises_mod.extract_keywords(body)
-        rows.append({"text": body, "ts": now, "src": src, "kws": kws})
+        rows.append(promises_mod.promise_record(body, now, src))
         max_active = int(self._cfg("promises.max_active", 3) or 3)
         self.state["promises"] = rows[-max(1, min(10, max_active)):]
         return True, f"已记下小约定：「{body}」。"
@@ -30785,7 +31165,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         txt = str(target_row.get("text") or "").strip()
         rows = [
             r for r in (self.state.get("promises") or [])
-            if isinstance(r, dict) and r is not target_row and str(r.get("text") or "") != txt
+            if isinstance(r, dict) and r is not target_row
+            and (not target_row.get("id") or r.get("id") != target_row["id"])
         ]
         self.state["promises"] = rows
         drives = self.state["drives"]
@@ -30800,43 +31181,39 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         )
         self._relieve_doubt(
             40.0,
-            drop_codes=("promise_expired", "promise_deferred"),
+            promise_id=str(target_row.get("id") or ""),
             note_label="兑现小约定（打消怀疑）",
         )
         return txt
 
     def _try_complete_promise(self, text: str) -> bool:
-        """私聊里自动判断鱼主是否兑现了某条活跃小约定。"""
-        if not bool(self._cfg("promises.enabled", True)) or promises_mod is None:
-            return False
-        rows = self._prune_promises()
-        if not rows:
-            return False
-        hit = promises_mod.match_completed_promise(text, rows)
-        if not hit:
-            return False
-        done_txt = self._complete_promise(hit)
-        self._dbg("自动识别兑现小约定：%s", done_txt)
-        return True
+        return self._apply_promise_feedback(text, only="done") == "done"
 
     def _try_defer_promise(self, text: str) -> bool:
-        """私聊里识别鱼主明确推脱/遗忘/取消某条活跃小约定，轻推怀疑。"""
-        if (
-            not bool(self._cfg("promises.enabled", True))
-            or promises_mod is None
-            or doubt_mod is None
-            or not hasattr(promises_mod, "match_deferred_promise")
-        ):
-            return False
-        rows = self._prune_promises()
-        if not rows:
-            return False
-        hit = promises_mod.match_deferred_promise(text, rows)
-        if not hit:
-            return False
-        txt = str(hit.get("text") or "").strip()[:16]
-        if not txt:
-            return False
+        return self._apply_promise_feedback(text, only="deferred") == "deferred"
+
+    def _apply_promise_feedback(self, text: str, *, only: str = "") -> str:
+        """识别唯一匹配的旧约定。进度只记在原记录上，不续期、不重复奖励。"""
+        if not bool(self._cfg("promises.enabled", True)) or promises_mod is None:
+            return ""
+        status, hit = promises_mod.match_feedback(text, self._prune_promises())
+        if not hit or (only and status != only):
+            return ""
+        if status == "done":
+            done_txt = self._complete_promise(hit)
+            self._dbg("自动识别兑现小约定：%s", done_txt)
+            return status
+        if status == "ready":
+            hit["condition_met"] = True
+            return status
+        if status in ("progress", "met"):
+            if hit.get("progress") != "met":
+                hit["progress"] = status
+            return status
+        if status != "deferred" or doubt_mod is None:
+            return ""
+        hit.pop("progress", None)
+        txt = hit["text"][:16]
         self._add_doubt(
             26.0,
             doubt_mod.KIND_CATCH,
@@ -30844,9 +31221,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             f"说好的「{txt}」又被推脱了",
             private=True,
             cooldown_sec=6 * 3600.0,
-            cooldown_key=f"pdef:{txt[:12]}",
+            cooldown_key=f"pdef:{hit['id']}",
+            promise_id=hit["id"],
         )
-        return True
+        return status
 
     def _try_capture_promise(self, text: str) -> bool:
         """私聊里尝试自动捕捉明确的短期承诺。"""
@@ -30907,6 +31285,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     days = int(max(0.0, now - float(r.get("ts", 0) or 0)) // 86400)
                     age = "今天" if days == 0 else f"{days} 天前"
                     tag = " [自动记住]" if r.get("src") == "auto" else ""
+                if r.get("progress"):
+                    tag += " [履行中]" if r["progress"] == "met" else " [有进展]"
                     lines.append(f"{idx}. {r.get('text', '')}（{age}{tag}）")
             lines.append("")
             lines.append("用法：")
@@ -31940,9 +32320,17 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             logger.warning("[鱼的心] 页面性别设定失败: %s", _fmt_exc(e))
             return {"ok": False, "error": _fmt_exc(e), "data": {}}
 
+    def _panel_umo_allowed(self, umo: str) -> bool:
+        if not self._valid_umo(umo):
+            return False
+        _, channel, sid = umo.split(":")
+        return channel == "GroupMessage" or (
+            channel == "FriendMessage" and sid in self._owner_ids()
+        )
+
     async def _panel_with_history(self, umo: str) -> dict:
         payload = self._state_payload()
-        payload["history"] = await self._recent_history_pairs(umo, 20) if umo else []
+        payload["history"] = await self._recent_history_pairs(umo, 20) if self._panel_umo_allowed(umo) else []
         return payload
 
     async def _web_state(self, **kwargs) -> dict:
@@ -32017,6 +32405,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     if not cand or cand in seen_u:
                         continue
                     seen_u.add(cand)
+                    with self._peek_persona_state(peek_st):
+                        if not self._panel_umo_allowed(cand):
+                            continue
                     if await self._persona_owns_umo(
                         sel_id, cand, update_session=False
                     ):
@@ -32193,7 +32584,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return (
                     "高亲密阶段设置只能在私聊里使用（或在配置中开启群聊高亲密阶段扩展并放行当前群）。"
                 )
-        if not self._adult_owner_ok(event, umo):
+            if self._group_script_access(event, umo):
+                return ""
+        if not (self._adult_owner_ok(event, umo) if self._is_group(umo)
+                else self._private_manager(event, umo)):
             return "只有配置在 perception.owner_ids 里的鱼主，才能使用 /adult 命令。"
         return ""
 
@@ -32230,11 +32624,13 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
     @filter.command("adult")
     async def adult_cmd(self, event: AstrMessageEvent):
         """高亲密阶段的授权、状态与敏感偏好管理：/adult on|off|done|status|trait。
-
-        只认 perception.owner_ids 里的严格鱼主；默认仅私聊可用，
+        设置和收尾命令仅鱼主可用，已授权的群友也可查看和开启内置剧本。
         开启 desire.adult_allow_group 后鱼主也可在放行群聊中使用。
         """
         umo = self._umo_of(event)
+        if not self._is_group(umo) and not self._private_manager(event, umo):
+            yield event.plain_result(self._adult_cmd_auth_error(event, umo))
+            return
         if self._multi_persona_enabled():
             await self._ensure_multi_persona_migrated(
                 fallback_umo=umo, refresh_default=False
@@ -32291,12 +32687,18 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         head = head_parts[0].lower() if head_parts else ""
         rest = head_parts[1].strip() if len(head_parts) > 1 else ""
 
+        is_group = self._is_group(umo)
+        is_script = head in ("script", "scripts", "剧本", "情景", "场景")
+        if self.state.get("adult_scene_umo") or self.state.get("adult_scene_script"):
+            self._expire_adult_scene()
+        if self._scene_elsewhere(umo) and arg in (
+            "on", "开", "同意", "off", "关", "取消", "done", "finish", "结束", "完事", "贤者", "status", "状态"
+        ):
+            yield event.plain_result("当前会话没有可操作的场景，请稍后再试。")
+            return
         if head in ("choice", "choices", "选项", "互动选项", "预设"):
             if intimate_scripts_mod is None:
                 yield event.plain_result("高亲密情景剧本与选项模块未加载。")
-                return
-            if self._is_group(umo):
-                yield event.plain_result("高亲密每轮互动选项仅限私聊中使用。")
                 return
             if not self._adult_enabled():
                 yield event.plain_result(
@@ -32308,8 +32710,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return
             sub = rest.split(maxsplit=1)[0].lower() if rest else ""
             if sub in ("", "status", "状态", "查看"):
-                en = self._interactive_choices_enabled()
-                ov = self.state.get("adult_choices_override")
+                en = self._interactive_choices_enabled(umo)
+                ov = self._choice_setting(umo)
                 src_note = (
                     "（当前为聊天临时开启）"
                     if ov is True
@@ -32321,36 +32723,33 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 )
                 return
             if sub in ("on", "开", "开启"):
-                self.state["adult_choices_override"] = True
+                self._set_choice_setting(umo, True)
                 self._save_state()
                 yield event.plain_result(
-                    "已开启高亲密每轮互动选项（仅本人私聊且处于高亲密情景互动期间生效；发 /adult 选项 关 可随时关闭）。"
+                    "已开启当前会话的高亲密每轮互动选项。发 /adult 选项 关 可随时关闭。"
                 )
                 return
             if sub in ("off", "关", "关闭"):
-                self.state["adult_choices_override"] = False
-                self._invalidate_pending_intimate_choices(umo)
+                self._set_choice_setting(umo, False)
+                self._invalidate_pending_intimate_choices(umo, clear_history=True)
                 self._save_state()
                 yield event.plain_result("已关闭高亲密每轮互动选项。")
                 return
             if sub in ("default", "默认", "恢复"):
-                self.state["adult_choices_override"] = None
-                if not self._interactive_choices_enabled():
-                    self._invalidate_pending_intimate_choices(umo)
+                self._set_choice_setting(umo, None)
+                if not self._interactive_choices_enabled(umo):
+                    self._invalidate_pending_intimate_choices(umo, clear_history=True)
                 self._save_state()
                 yield event.plain_result(
-                    f"已恢复跟随配置页设置（当前：{'已开启' if self._interactive_choices_enabled() else '未开启'}）。"
+                    f"已恢复跟随配置页设置（当前：{'已开启' if self._interactive_choices_enabled(umo) else '未开启'}）。"
                 )
                 return
             yield event.plain_result("用法：/adult 选项 开 | 关 | 默认")
             return
 
-        if head in ("script", "scripts", "剧本", "情景", "场景"):
+        if is_script:
             if intimate_scripts_mod is None:
                 yield event.plain_result("高亲密情景剧本模块未加载。")
-                return
-            if self._is_group(umo):
-                yield event.plain_result("高亲密情景剧本仅限私聊中使用。")
                 return
             if not self._adult_enabled():
                 yield event.plain_result(
@@ -32362,7 +32761,8 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 return
             sub_parts = rest.split(maxsplit=1)
             sub = sub_parts[0].lower() if sub_parts else ""
-            catalog = intimate_scripts_mod.list_scripts(self._custom_scripts_raw())
+            custom = None if is_group else self._custom_scripts_raw()
+            catalog = intimate_scripts_mod.list_scripts(custom)
             if sub in ("", "list", "列表", "查看", "show", "status", "状态"):
                 self._expire_adult_pause()
                 self._expire_adult_scene()
@@ -32370,15 +32770,21 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     intimate_scripts_mod.format_script_list(
                         catalog,
                         active_script=self._active_adult_script(umo),
-                        choices_enabled=self._interactive_choices_enabled(),
+                        choices_enabled=self._interactive_choices_enabled(umo),
                         adapt_ui=self._adapt_ui,
                     )
                 )
                 return
+            if self._scene_elsewhere(umo):
+                yield event.plain_result("现在暂时不能开场，请稍后再试。")
+                return
+            if is_group and not self._adult_owner_ok(event, umo) and self.state.get("adult_scene_umo"):
+                yield event.plain_result("本群已有一场互动，你可以直接参与。")
+                return
             if sub in ("off", "关闭", "关", "清除", "退出", "clear", "stop"):
                 had_script = bool(self.state.get("adult_scene_script"))
                 self.state["adult_scene_script"] = {}
-                self._invalidate_pending_intimate_choices(umo)
+                self._invalidate_pending_intimate_choices(umo, clear_history=True)
                 if had_script:
                     self._save_state()
                 yield event.plain_result("已退出当前情景剧本，回到自由互动。")
@@ -32398,17 +32804,24 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
             cur_active = self._active_adult_script(umo)
             if sub in ("random", "随机", "抽", "roll"):
                 picked = intimate_scripts_mod.pick_random_script(
-                    self._custom_scripts_raw(),
+                    custom,
                     exclude_id=str((cur_active or {}).get("id") or ""),
                 )
             else:
-                picked = intimate_scripts_mod.find_script(rest, self._custom_scripts_raw())
+                picked = intimate_scripts_mod.find_script(rest, custom)
+                if is_group and self._adult_owner_ok(event, umo):
+                    # 群内只有鱼主完整点名才公开自定义场景，编号、模糊查询和随机仅用内置目录。
+                    exact = [item for item in intimate_scripts_mod.parse_custom_scripts(self._custom_scripts_raw())
+                             if item["title"] == rest and not rest.isdigit()]
+                    if len(exact) == 1 and not any(item["title"] == rest for item in catalog):
+                        picked = exact[0]
             if not picked:
                 yield event.plain_result(
                     "未找到对应的情景剧本；发 /adult 剧本 查看全部可选编号与名称。"
                 )
                 return
-            self._grant_adult_scene("自然邀请", mark_intimate=True)
+            owner_scene = not is_group or self._adult_owner_ok(event, umo)
+            self._grant_adult_scene("自然邀请", mark_intimate=owner_scene, umo=umo)
             now_sc = time.time()
             sc_until = float(self.state.get("adult_scene_consent_until", 0.0) or 0.0)
             pref_key = self._pref_identity(umo, event)
@@ -32428,7 +32841,9 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 self._maybe_reset_scene_fish_climaxed(now_sc, force=True)
                 self.state["adult_scene_started_ts"] = now_sc
             self.state["adult_scene_last_ts"] = now_sc
-            self.state["adult_scene_intimate"] = True
+            if owner_scene:
+                self.state["adult_scene_intimate"] = True
+            self._bind_scene(umo)
             if pref_key and not self._is_group(umo):
                 self._pref_sync()["sessions"].setdefault(pref_key, {})
                 self._pref_mark_scene(umo)
@@ -32443,25 +32858,27 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 "injected": False,
                 "umo": umo,
             }
-            openers: list[str] = []
-            if self._interactive_choices_enabled():
-                ctx_choice = self._collect_intimate_choice_context(umo)
-                openers = intimate_scripts_mod.build_fallback_choices(
-                    script=picked,
-                    is_opener=True,
-                    conflict_fn=ctx_choice["conflict_fn"],
-                )
-                self._set_pending_intimate_choices(
-                    umo, openers, script_title=str(picked.get("title") or "")
-                )
-            else:
-                self._invalidate_pending_intimate_choices(umo)
+            self._invalidate_pending_intimate_choices(umo, clear_history=True)
+            tkey = self._choice_key(umo)
+            self._group_public.pop(tkey, None)
+            if self._is_group(umo):
+                self._group_actors[tkey] = {self._sender_id(event)}
+            expected_rev = self._intimate_choice_rev.get(tkey)
+            openers = []
+            if self._interactive_choices_enabled(umo):
+                openers, _ = await self._generate_intimate_choices(umo, allow_llm=False, is_opener=True)
+            marker = self._group_prompt_marker(umo, openers)
             self._save_state()
             yield event.plain_result(
                 intimate_scripts_mod.format_script_selected(
-                    picked, openers=openers, adapt_ui=self._adapt_ui
+                    picked, openers=[c.text for c in openers], adapt_ui=self._adapt_ui, marker=marker
                 )
             )
+            # 命令由框架投递，交回控制后才挂待选。中途插话或退出剧本不恢复旧编号。
+            if openers and self._interactive_choices_enabled(umo):
+                self._set_pending_intimate_choices(
+                    umo, openers, script_title=str(picked.get("title") or ""), delivered_rev=expected_rev, marker=marker
+                )
             return
 
         if head in ("trait", "traits", "偏好", "敏感偏好", "弱点"):
@@ -32504,6 +32921,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     )
                     return
                 intimate_traits_mod.reroll_traits(self.state)
+                self._forget_trait_scene_pending()
                 self._save_state()
                 yield event.plain_result(
                     "已为当前人格重新抽定一组敏感偏好（2 处触碰 + 2 处语气 + 2 处场景），等你慢慢摸清。"
@@ -32523,6 +32941,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     return
                 ok, msg, _ = intimate_traits_mod.set_persona_custom(self.state, sub_val)
                 if ok:
+                    self._forget_trait_scene_pending()
                     self._save_state()
                 yield event.plain_result(msg)
                 return
@@ -32544,6 +32963,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     global_custom_spec=self._global_custom_traits_spec(),
                 )
                 if ok:
+                    self._forget_trait_scene_pending()
                     self._save_state()
                 yield event.plain_result(msg)
                 return
@@ -32553,6 +32973,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 tstate = intimate_traits_mod.clear_persona_custom(
                     self.state, global_custom_spec=global_spec
                 )
+                self._forget_trait_scene_pending()
                 self._save_state()
                 if tstate.get("config_spec_applied"):
                     yield event.plain_result(
@@ -32818,7 +33239,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                 if sc_cur:
                     lines.append(f"当前情景剧本：《{sc_cur.get('title')}》")
                 lines.append(
-                    f"每轮互动选项：{'已开启' if self._interactive_choices_enabled() else '未开启'}"
+                    f"每轮互动选项：{'已开启' if self._interactive_choices_enabled(umo) else '未开启'}"
                     "（/adult 选项 开|关；/adult 剧本 查看剧本）"
                 )
             lines.append("欲的数值不显示。")
@@ -32855,6 +33276,10 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         # 未知参数只打印用法帮助，保持纯读
         return True
 
+    @friend_chat.observer(filter)
+    async def _observe_private_message(self, event: AstrMessageEvent):
+        """只在过滤器观察，不匹配任何消息，也不更改原唤醒规则。"""
+
     @filter.command("心")
     async def emotion_cmd(self, event: AstrMessageEvent):
         """查看 / 管理当前心境。用法：/心 status|calm|reset|tick|off|on|umo|性别|纪念日|气象|约定|梦"""
@@ -32863,6 +33288,24 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
         arg = raw_arg.lower()
         umo = self._umo_of(event)
 
+        if arg == "umo":
+            async for out in self._emotion_cmd_inner(event, umo, raw_arg, arg):
+                yield out
+            return
+        if self._is_agent_wakeup_event(event):
+            return
+        if not self._is_group(umo):
+            if not self._can_use_commands(event, umo, arg):
+                return
+            if re.fullmatch(r"(?:主动偏好|她的偏好)\s+(?:重新分析|重析)", arg):
+                # 非管理员在进入多人格路由之前拒绝，避免为拒绝的请求登记会话。
+                check = getattr(event, "is_admin", None)
+                admin = check() if callable(check) else False
+                if inspect.isawaitable(admin):
+                    admin = await admin
+                if admin is not True or not self._pref_identity(umo, event, admin=True):
+                    yield event.plain_result("只有 AstrBot 管理员可以在本人私聊中重新分析。")
+                    return
         if self._multi_persona_enabled():
             await self._ensure_multi_persona_migrated(
                 fallback_umo=umo, refresh_default=False
@@ -32880,7 +33323,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                         allowed = self._can_use_commands(event, umo, arg)
                 if not allowed:
                     return
-                if umo and (has_saved or arg != "umo"):
+                if umo and (self._is_group(umo) or self._private_manager(event, umo)):
                     self._persona_store.record_session_persona(umo, pid)
                 if not has_saved and self._emotion_cmd_is_readonly_when_uninit(raw_arg, arg):
                     peek_st, _ = self._persona_store.peek_state(pid)
@@ -32952,6 +33395,7 @@ class EmotionCore(pref_runtime.PreferenceRuntime, Star):
                     "sage_gain_scale_056_migrated",
                 )
             }
+            self._forget_scene_scope()
             self._invalidate_pending_intimate_choices()
             if self._multi_persona_enabled():
                 pid = self._current_persona_id()
