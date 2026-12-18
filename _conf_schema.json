@@ -119,43 +119,6 @@
       }
     }
   },
-  "friends": {
-    "type": "object",
-    "description": "💬 TA 主动找朋友聊天",
-    "hint": "你可以让 TA 偶尔主动私聊几位朋友。TA 会看心情和作息决定是否开口，不会占用主动找你的次数。",
-    "items": {
-      "qq_ids": {
-        "description": "你允许 TA 主动私聊的朋友",
-        "type": "list",
-        "default": [],
-        "hint": "每项填一个朋友的 QQ 号，留空关闭。开启「允许TA主动开口」后，即使之前没聊过，TA 也可以先打招呼。请只填写愿意收到问候的朋友。移除后 TA 就不再主动找这位朋友。"
-      },
-      "daily_limit": {
-        "description": "TA 每天最多主动找朋友几次",
-        "type": "int",
-        "default": 2,
-        "hint": "所有朋友和人格合计，与你的次数分开。TA 一次开场分成几条也只算一次。填 0 暂停。"
-      },
-      "interval_hours": {
-        "description": "TA 再次找同一位朋友至少等多久（小时）",
-        "type": "float",
-        "default": 24,
-        "hint": "你可以调整聊过天后要隔多久。时间到了，TA 也会看当时有没有兴致。"
-      },
-      "unanswered_hours": {
-        "description": "朋友一次没回，TA 至少等多久（小时）",
-        "type": "float",
-        "default": 72,
-        "hint": "默认等 3 天。你设置的时间短于平时的间隔时，TA 会按较长的时间等待。"
-      },
-      "unanswered_twice_hours": {
-        "description": "朋友连续两次没回，TA 至少等多久（小时）",
-        "type": "float",
-        "default": 168,
-        "hint": "默认等 7 天，至少和你设置的上一次等待一样长。连续三次没回，TA 就暂停，等这位朋友主动私聊后再恢复。"
-      }
-    }
-  },
   "proactive": {
     "type": "object",
     "description": "【核心】💬 主动说话 · 时机、冷却与记忆",
@@ -404,6 +367,43 @@
         "default": 500,
         "invisible": true,
         "hint": "100–2000；拼检索查询词时的总字数上限。"
+      }
+    }
+  },
+  "friends": {
+    "type": "object",
+    "description": "【核心】💬 TA 主动找朋友聊天",
+    "hint": "你可以让 TA 偶尔主动私聊几位朋友。TA 会看心情和作息决定是否开口，不会占用主动找你的次数。",
+    "items": {
+      "qq_ids": {
+        "description": "你允许 TA 主动私聊的朋友",
+        "type": "list",
+        "default": [],
+        "hint": "每项填一个朋友的 QQ 号，留空关闭。开启「允许TA主动开口」后，即使之前没聊过，TA 也可以先打招呼。请只填写愿意收到问候的朋友。移除后 TA 就不再主动找这位朋友。"
+      },
+      "daily_limit": {
+        "description": "TA 每天最多主动找朋友几次",
+        "type": "int",
+        "default": 2,
+        "hint": "所有朋友和人格合计，与你的次数分开。TA 一次开场分成几条也只算一次。填 0 暂停。"
+      },
+      "interval_hours": {
+        "description": "TA 再次找同一位朋友至少等多久（小时）",
+        "type": "float",
+        "default": 24,
+        "hint": "你可以调整聊过天后要隔多久。时间到了，TA 也会看当时有没有兴致。"
+      },
+      "unanswered_hours": {
+        "description": "朋友一次没回，TA 至少等多久（小时）",
+        "type": "float",
+        "default": 72,
+        "hint": "默认等 3 天。你设置的时间短于平时的间隔时，TA 会按较长的时间等待。"
+      },
+      "unanswered_twice_hours": {
+        "description": "朋友连续两次没回，TA 至少等多久（小时）",
+        "type": "float",
+        "default": 168,
+        "hint": "默认等 7 天，至少和你设置的上一次等待一样长。连续三次没回，TA 就暂停，等这位朋友主动私聊后再恢复。"
       }
     }
   },
