@@ -16,8 +16,8 @@ from astrbot.api import logger
 _current = None
 
 
-def observer(filters):
-    """在 AstrBot 做唤醒判断时旁听真实来信。始终不匹配，避免唤醒或截走消息。"""
+def observer(filters, *, on_group=None):
+    """共用不唤醒的入站观察点，群聊寻址与朋友私聊各自处理。"""
     if not callable(getattr(filters, "custom_filter", None)) or not isinstance(getattr(filters, "CustomFilter", None), type):
         return lambda func: func
 
@@ -26,6 +26,8 @@ def observer(filters):
             service = _current() if _current else None
             if service is not None:
                 service.observe(event)
+                if on_group is not None and service.core._is_group(service.core._umo_of(event)):
+                    on_group(service.core, event)
             return False
 
     return filters.custom_filter(ObservePrivate, False)

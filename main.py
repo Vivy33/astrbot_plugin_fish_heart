@@ -1189,6 +1189,28 @@ def _hits_fake(text: str) -> bool:
     return False
 
 
+# 否认或转述管辖整个引语/分句，不能只删掉第一个命中词，留下后面的“废物”等。
+# 没有引号时仍要求起句匹配具体指责，避免“我没说谎，我讨厌你”误获豁免。
+_BLAME_SPEECH_RE = re.compile(
+    r"(?:(?:没(?:有)?|从未|不是|并非|哪有|什么时候|何时|谁)(?:在|要|想)?(?:说|讲|骂|嫌|觉得|叫|让)(?:过|了)?"
+    r"|(?:他|她|别人|对方)(?:刚才|刚刚|曾经)?(?:跟我|对我)?(?:说|讲|骂)(?:过|了)?"
+    r"|你怎么会(?:觉得|以为))[ \t:：]{0,8}"
+    r"(?:“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|‘[^’\n]*’|\"[^\"\n]*\"|'[^'\n]*'"
+    r"|[「『“‘\"']?[ \t]{0,4}(?:我|你|他|她)?(?:(?:说|叫|让)你?)?"
+    r"(?:真的|真是个?|真|是个?|很|那么|应该|给我|太|这么|又|还|在|总是|一直|根本){0,3}"
+    r"(?:" + "|".join(map(re.escape, KW_BLAME_HARD_DIRECT + KW_BLAME_HARD_NEED_YOU
+                        + KW_BLAME_MID_DIRECT + KW_BLAME_MID_NEED_YOU + KW_BEN_INSULT
+                        + KW_BLAME_MILD + KW_FAKE + ("滚",))) + r")"
+    r"(?:(?!但|可是|不过|然而|而是|其实|只是|我说的是|你给我)[^，,。！？!?；;\n”」』’\"'])*)"
+    r"|(?:并不|从不|不曾|不是|并非|没有?|不|怎么会|哪有)(?:真的|很|那么)?讨厌你"
+)
+
+
+def _blame_speech(text: str) -> str:
+    """规则、敷衍和模型复核共用同一份净文本，其余判断沿用原话。"""
+    return _strip_defense(_BLAME_SPEECH_RE.sub(" ", text or ""))
+
+
 def _blame_probe(text: str) -> str:
     """把"其实不是在骂她"的说法先抹掉，再拿去做责怪匹配。"""
     probe = text or ""
@@ -4587,6 +4609,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             f"fish_heart_turn_injected_{id(self)}", default=None
         )
         self._llm_turn_cache: dict[str, dict[str, Any]] = {}
+        self._group_blame_targets: dict[tuple[str, str], tuple[str, str | None, float]] = {}
         # 外部只读心跳快照：纯内存记账（不进 state.json），用进程级随机前缀生成跨重启唯一的 tick_id
         self._heartbeat_boot_id: str = uuid.uuid4().hex[:12]
         self._heartbeat_records: dict[str, dict[str, Any]] = {}
@@ -6679,78 +6702,89 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return ""
 
     def _is_group_direct_address(self, event: AstrMessageEvent) -> bool:
-        """判断群聊消息是否明确直接叫了她（@她 或 引用回复她的消息；跳过 @全体成员）。
+        """保留唤醒判断的兼容回退。未直呼 TA 不能直接推断为在对别人说话。"""
+        return self._group_address(event)[0]
 
-        - 优先检查原始消息链里的 `At` / `Reply` 组件，不受第三方主动回复插件改写唤醒标志的干扰；
-        - `AtAll` 或 `qq == "all"` 不算 @她；
-        - 若平台适配器未填 `Reply.sender_id`（含 `0`/`"0"`）或未填 `self_id`，仅在消息链里确实存在
-          `Reply` / 非全体 `At` 组件时，参考 AstrBot 写入的 `is_at_or_wake_command` 兜底；
-        - 若事件对象完全缺失消息链与唤醒标志（如精简单测替身），保守返回 True 避免误伤。
-        """
-        msgs = None
-        try:
-            getter = getattr(event, "get_messages", None)
-            if callable(getter):
-                raw = getter()
-                if not isinstance(raw, (list, tuple)) and hasattr(raw, "chain"):
-                    raw = getattr(raw, "chain", None)
-                if isinstance(raw, (list, tuple)):
-                    msgs = raw
-        except Exception:
-            pass
+    def _group_address(self, event: AstrMessageEvent) -> tuple[bool, str]:
+        """第一项供作息判断，第二项仅以可核对的原始组件区分对象。"""
+        msgs = _extract_event_message_chain(event)
+        flag = getattr(event, "is_at_or_wake_command", None)
         if msgs is None:
-            try:
-                obj = getattr(event, "message_obj", None)
-                raw = getattr(obj, "message", None) if obj is not None else None
-                if not isinstance(raw, (list, tuple)) and hasattr(raw, "chain"):
-                    raw = getattr(raw, "chain", None)
-                if isinstance(raw, (list, tuple)):
-                    msgs = raw
-            except Exception:
-                pass
+            return (flag if isinstance(flag, bool) else True), "unknown" if flag else ""
+        bot = self._bot_self_id(event)
+        other = ambiguous = addressed = False
+        for seg in msgs:
+            kind = type(seg).__name__.lower()
+            if kind not in ("at", "atall", "reply", "quote"):
+                continue
+            addressed = True
+            if kind == "atall":
+                continue
+            if kind == "at":
+                target = str(getattr(seg, "qq", None) or getattr(seg, "id", None)
+                             or getattr(seg, "user_id", None) or "").strip()
+                if not target or target == "0" or target.lower() == "all":
+                    continue
+            else:
+                target = str(getattr(seg, "sender_id", None) or getattr(seg, "user_id", None)
+                             or getattr(seg, "qq", None) or "").strip()
+            if not bot or not target or target == "0":
+                ambiguous = True
+            elif target == bot:
+                return True, "bot"
+            elif bot != "0":
+                other = True
+        if ambiguous and flag is True:
+            return True, "unknown"
+        if other:
+            return False, "other"
+        return False, "unknown" if addressed or flag else ""
 
-        is_at_flag = getattr(event, "is_at_or_wake_command", None)
+    def _observe_group_address(self, event: AstrMessageEvent):
+        """在唤醒前观察一次。只保留明确指向他人的发送者、人格和时间，不保存正文。"""
+        seen = getattr(event, "_fish_heart_group_address", None)
+        if seen is not None:
+            return seen
+        if self._is_agent_wakeup_event(event) or not self._cfg("enabled", True):
+            return "", None
+        umo = self._umo_of(event)
+        key = (umo, self._bot_self_id(event))
+        _, target = self._group_address(event)
+        pending = self._group_blame_targets
+        prev = pending.pop(key, None)
+        sid = self._sender_id(event)
+        now = time.time()
+        if target == "other" and sid and sid != "0":
+            pid = self._persona_store.known_sessions().get(umo) if self._multi_persona_enabled() else ""
+            if len(pending) >= 64:
+                pending.pop(next(iter(pending)))
+            pending[key] = (sid, pid, now)
+        # 按入站顺序只承接下一条。等待模型时即使又来了新消息，也不反向改变原判定。
+        follow = None
+        if not target and prev and sid == prev[0] and 0 <= now - prev[2] <= 15:
+            follow = (prev[1], prev[2])
+        try:
+            event._fish_heart_group_address = (target, follow)
+        except AttributeError:
+            pass
+        return target, follow
 
-        if msgs is not None:
-            self_id = self._bot_self_id(event)
-            has_ambiguous_mention = False
-            for seg in msgs:
-                cname = type(seg).__name__.lower()
-                if cname == "at":
-                    target = str(
-                        getattr(seg, "qq", None)
-                        or getattr(seg, "id", None)
-                        or getattr(seg, "user_id", None)
-                        or ""
-                    ).strip()
-                    if not target or target == "0" or target.lower() == "all":
-                        continue
-                    if self_id:
-                        if target == self_id:
-                            return True
-                    else:
-                        has_ambiguous_mention = True
-                elif cname in ("reply", "quote"):
-                    rsid = str(
-                        getattr(seg, "sender_id", None)
-                        or getattr(seg, "user_id", None)
-                        or getattr(seg, "qq", None)
-                        or ""
-                    ).strip()
-                    if rsid == "0":
-                        rsid = ""
-                    if self_id and rsid:
-                        if rsid == self_id:
-                            return True
-                    else:
-                        has_ambiguous_mention = True
-            if has_ambiguous_mention and isinstance(is_at_flag, bool):
-                return bool(is_at_flag)
+    def _group_blame_elsewhere(self, event, umo: str, text: str, forwarded: bool) -> bool:
+        # 旧版宿主或重放的请求可能没有经过入站观察点。
+        target, follow = self._observe_group_address(event)
+        if target:
+            return target == "other"
+        if not follow or forwarded or not text or len(text) > 15:
             return False
-
-        if isinstance(is_at_flag, bool):
-            return bool(is_at_flag)
-        return True
+        pid, ts = follow
+        if pid != (self._current_persona_id() if self._multi_persona_enabled() else ""):
+            return False
+        if any(row.get("r") == "her" and self._coerce_ts(row.get("ts")) >= ts
+               for row in self._scope_recent(umo)):
+            return False
+        # 唯一一次短句承接，重新点名、明确换话题时不继承上句的收件人。
+        alias = self._fish_alias_regex()
+        return not ((alias and alias.search(text)) or re.search(r"@|换个话题|对了[，,]|说回|还有你", text))
 
     def _sleep_group_no_wake(self) -> bool:
         """睡着期间群聊是否照常放行主动回复且不算吵醒（默认关闭）。"""
@@ -11184,7 +11218,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return 0.0
         if not blame_cleared:
             src = orig_text or raw
-            blame_text = _strip_defense(_strip_third_party(src))
+            blame_text = _strip_third_party(_blame_speech(src))
             if (
                 _hits_blame_hard(blame_text, mode=MODE_CALM)
                 or _hits_blame_mid(blame_text, full_text=src)
@@ -12715,7 +12749,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         is_fake = (
             "fake_comfort" in ev_set
             or "dismissive" in ev_set
-            or (bool(t) and _hits_fake(t))
+            or (any(k in t for k in KW_FAKE) and _hits_fake(_blame_speech(t)))
         )
         has_neg_or_fake = has_neg or is_fake
         is_apology = ("apology" in ev_set) or (bool(t) and any(k in t for k in KW_APOLOGY))
@@ -14954,9 +14988,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return ["user_msg"] if had_forward else events
 
         # 1) 敷衍式哄（只在委屈以上才成立）
+        speech = "" if skip_blame else _blame_speech(t)
         dismissive_only = False
-        if mode in (MODE_WRONGED, MODE_ANGRY, MODE_AFRAID, MODE_SHUT) and _hits_fake(t):
-            if _has_comfort_kw(_clean_comfort_text(_fish_pronoun_to_you(t, self._fish_pronoun()))):
+        if mode in (MODE_WRONGED, MODE_ANGRY, MODE_AFRAID, MODE_SHUT) and _hits_fake(speech):
+            if _has_comfort_kw(_clean_comfort_text(_fish_pronoun_to_you(speech, self._fish_pronoun()))):
                 # 嘴上在哄，语气却在打发 → 哄的进度作废
                 events.append("fake_comfort")
                 st["comfort_streak"] = 0
@@ -14967,15 +15002,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         # 2) 责怪三档。判定都走带过滤的 helper：
         #    "今天烦死了""滚去睡""这个没用""笨蛋" 不再被记成骂她。
-        #    先摘掉“谁骂你笨/他欺负你”这种替她出头的从句，避免把
-        #    “谁骂你笨，就骂他杂鱼”里的“你笨”当成她在被骂。
         if not skip_blame:
-            blame_text = _strip_defense(_strip_third_party(t))
+            blame_text = _strip_third_party(speech)
             if _hits_blame_hard(blame_text, mode=mode):
                 events.append("blame_hard")
-            elif _hits_blame_mid(blame_text, full_text=t):
+            elif _hits_blame_mid(blame_text, full_text=speech):
                 events.append("blame_mid")
-            elif _hits_blame_mild(blame_text, full_text=t):
+            elif _hits_blame_mild(blame_text, full_text=speech):
                 events.append("blame_mild")
 
         # 2.5) 纯敷衍、又不构成明确责怪：
@@ -15066,6 +15099,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not bool(self._cfg("perception.blame_judge", False)):
             return ""
         clean_text, _ = _strip_forwarded_text(text or "")
+        clean_text = _blame_speech(clean_text)
         if not _has_blame_candidate(clean_text):
             return ""
         provider = None
@@ -15140,6 +15174,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not bool(self._cfg("perception.blame_judge", False)):
             return rule_event
         clean_text, _ = _strip_forwarded_text(text or "")
+        clean_text = _blame_speech(clean_text)
         if not _is_ambiguous_blame_for_llm(clean_text, rule_event):
             return rule_event
         provider = None
@@ -15885,14 +15920,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._mark_adult_scene_closed(umo, scene_closed)
         trait_block = ""
         if not scene_closed:
-            outsider_blame_txt = _strip_defense(_strip_third_party(text))
-            outsider_has_blame = not choice_expanded and (
+            outsider_speech = _blame_speech(text)
+            outsider_blame_txt = _strip_third_party(outsider_speech)
+            outsider_has_blame = not choice_expanded and not (self._group_turn.get() or {}).get("blame_elsewhere") and (
                 _hits_blame_hard(
                     outsider_blame_txt,
                     mode=mode_of(float(st.get("blame_pressure", 0.0))),
                 )
-                or _hits_blame_mid(outsider_blame_txt, full_text=text)
-                or _hits_blame_mild(outsider_blame_txt, full_text=text)
+                or _hits_blame_mid(outsider_blame_txt, full_text=outsider_speech)
+                or _hits_blame_mild(outsider_blame_txt, full_text=outsider_speech)
             )
             self._note_adult_desire(event, text, umo)
             trait_block = self._process_intimate_traits(
@@ -16296,6 +16332,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 if same_sender:
                     prev_turn["aborted_ts"] = 0.0
 
+            # 入站时确定消息顺序，先剥离防抖合并的旧前缀，再用本轮增量判断是否承接群友。
+            if is_group and (group_turn := self._group_turn.get()) is not None:
+                group_turn["blame_elsewhere"] = self._group_blame_elsewhere(event, umo, text, has_forward)
+
             # 转发内容不参与选项匹配。鱼主的新私聊仍须取消上一轮，保留上面的重试保护。
             if (has_forward and not is_group and self._is_owner(event, umo)
                     and not self._scene_elsewhere(umo) and not self._seen_choice_message(tkey, msg_id)):
@@ -16487,8 +16527,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 self._note_owner_dm_turn(
                     umo, full_recent_text, time.time(), now_dt=now_dt
                 )
+            skip_blame = choice_expanded or bool(is_group and (self._group_turn.get() or {}).get("blame_elsewhere"))
             events = self._analyze_user_text(
-                text, turn_mode_before, speaker_key, skip_blame=choice_expanded
+                text, turn_mode_before, speaker_key, skip_blame=skip_blame
             )
             if not events and has_forward:
                 # 整条都是转发聊天记录（组件层或文本层剥空）：只按普通对话计，不触发责怪/夸奖/承诺等判定
@@ -16497,7 +16538,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             rule_blame_evs = [
                 e for e in events if e in ("blame_mild", "blame_mid", "blame_hard")
             ]
-            if not choice_expanded and rule_blame_evs:
+            if not skip_blame and rule_blame_evs:
                 rechecked = await self._maybe_recheck_ambiguous_blame(
                     text, rule_blame_evs[0], umo, mode=turn_mode_before
                 )
@@ -16510,7 +16551,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         events = ["user_msg"]
                 elif rechecked != rule_blame_evs[0]:
                     events = [rechecked]
-            elif not choice_expanded and not any(e in NEGATIVE_EVENTS for e in events):
+            elif not skip_blame and not any(e in NEGATIVE_EVENTS for e in events):
                 judged = await self._maybe_judge_blame(text, umo)
                 if judged:
                     # 责怪优先于普通 user_msg/share/praise，和规则路径保持一致。
@@ -16587,7 +16628,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     )
                 else:
                     base_desire_gain = self._note_adult_desire(
-                        event, text, umo, blame_cleared=choice_expanded or blame_cleared_by_llm
+                        event, text, umo, blame_cleared=skip_blame or blame_cleared_by_llm
                     )
                     ts_raw_pre = (
                         self.state.get(intimate_traits_mod.STATE_KEY)
@@ -33449,7 +33490,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 未知参数只打印用法帮助，保持纯读
         return True
 
-    @friend_chat.observer(filter)
+    @friend_chat.observer(filter, on_group=_observe_group_address)
     async def _observe_private_message(self, event: AstrMessageEvent):
         """只在过滤器观察，不匹配任何消息，也不更改原唤醒规则。"""
 
