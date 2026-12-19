@@ -7327,6 +7327,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return ov
         return bool(self._cfg("desire.interactive_choices_enabled", False))
 
+    def _interactive_choices_timeout(self) -> int:
+        raw = self._cfg("desire.interactive_choices_timeout", 60)
+        if isinstance(raw, bool):
+            return 60
+        try:
+            return max(10, min(180, int(raw)))
+        except (TypeError, ValueError, OverflowError):
+            return 60
+
     def _custom_scripts_raw(self) -> Any:
         return self._cfg("desire.custom_scripts", [])
 
@@ -7661,6 +7670,16 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         sc = intimate_scripts_mod
         if sc is None:
             return [], ""
+        started = time.monotonic()
+        timeout = self._interactive_choices_timeout()
+
+        def remaining() -> float:
+            # 获取服务和实际请求共用一次等待上限，主回复送达等待仍单独处理。
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                raise asyncio.TimeoutError
+            return left
+
         ctx = context.copy() if context is not None else self._collect_intimate_choice_context(umo, is_opener=is_opener)
         script_title = str((ctx["script"] or {}).get("title") or "")
         dialogue = ctx.pop("recent_dialogue")
@@ -7671,11 +7690,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         parsed = []
         stats = {"返回": 0, "解析": 0}
         status = "未请求"
-        started = time.monotonic()
+        timed_out = False
         if allow_llm:
             try:
                 status = "获取模型"
-                provider = await self._get_using_provider_compat(umo)
+                limit = remaining()
+                provider = await _await_with_timeout(self._get_using_provider_compat(umo), timeout=limit)
+                remaining()
                 if provider is None:
                     status = "无可用模型"
                 else:
@@ -7684,18 +7705,23 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         recent_dialogue=dialogue, fish_label=fish_label, blocked_labels=blocked,
                         is_opener=is_opener, **ctx
                     )
+                    limit = remaining()
                     status = "模型调用"
                     resp = await self._call_proactive_llm(
-                        provider, prompt=usr_p, system_prompt=sys_p, timeout=20.0
+                        provider, prompt=usr_p, system_prompt=sys_p, timeout=limit
                     )
+                    remaining()
                     raw = getattr(resp, "completion_text", "") or ""
                     status = "解析"
                     parsed = sc.parse_candidates(raw, stats=stats)
+                    remaining()
                     status = "成功" if parsed else ("空回复" if not raw.strip() else "解析失败")
             except asyncio.CancelledError:
                 self._dbg("[互动选项] 已取消，耗时 %.2fs", time.monotonic() - started)
                 raise
             except asyncio.TimeoutError:
+                timed_out = True
+                parsed = []
                 status += "超时"
             except Exception as e:
                 # 异常正文可能含上游输入和会话标识，不记录。
@@ -7705,10 +7731,17 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             stats=stats, **ctx
         )
         materials = ctx["materials"]
+        elapsed = time.monotonic() - started
+        turn = "开场" if is_opener else "续轮"
+        if timed_out:
+            logger.warning(
+                "[鱼的心] [互动选项] %s %s，等待上限=%ds 耗时=%.2fs 本地补位=%d",
+                turn, status, timeout, elapsed, stats.get("本地补位", 0),
+            )
         self._dbg(
             "[互动选项] %s 阶段=%s 取材=%s 连续=%s 模型=%s 耗时=%.2fs %s",
-            "开场" if is_opener else "续轮", ctx["climax_phase"], materials.phase,
-            bool(materials.scene and materials.scene.continuing), status, time.monotonic() - started,
+            turn, ctx["climax_phase"], materials.phase,
+            bool(materials.scene and materials.scene.continuing), status, elapsed,
             " ".join(f"{k}={v}" for k, v in stats.items()),
         )
         return choices, script_title
@@ -16162,6 +16195,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 if same_sender:
                     prev_turn["aborted_ts"] = 0.0
 
+            # 转发内容不参与选项匹配。鱼主的新私聊仍须取消上一轮，保留上面的重试保护。
+            if (has_forward and not is_group and self._is_owner(event, umo)
+                    and not self._scene_elsewhere(umo) and not self._seen_choice_message(tkey, msg_id)):
+                self._invalidate_pending_intimate_choices(umo)
             # 兜底展开：若高优先级预钩子未运行（如离线直调或老框架），在正式结算前完成 1/2/3/4 展开并作废旧选项
             if (
                 not raw_choice_text
@@ -32982,7 +33019,23 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             # 先由框架送达简介，再异步生成起手。挂号前后都须仍是同一场。
             if not current_opener():
                 return
-            openers, title = await self._generate_intimate_choices(umo, is_opener=True)
+            # 只登记生成任务，插话时复用续轮的取消路径，不取消框架的命令处理任务。
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                openers, title = await self._generate_intimate_choices(umo, is_opener=True)
+            else:
+                task = loop.create_task(self._generate_intimate_choices(umo, is_opener=True))
+                self._intimate_choice_tasks[tkey] = task
+                try:
+                    openers, title = await task
+                except asyncio.CancelledError:
+                    if self._intimate_choice_rev.get(tkey) == expected_rev:
+                        raise
+                    return
+                finally:
+                    if self._intimate_choice_tasks.get(tkey) is task:
+                        self._intimate_choice_tasks.pop(tkey, None)
             if not openers or not current_opener():
                 return
             if self._multi_persona_enabled() and not await self._persona_owns_umo(self._current_persona_id(), umo):

@@ -872,6 +872,64 @@ def _turn_focus(user, reply):
     return ""
 
 
+# 只给本地补位分流，不改取材阶段、模型输入或具体行为许可。
+def _local_topic(user, reply, rows=(), focus=""):
+    # 仅当双方都是简短承接语时，回看本场最近两轮完整对话。只借用补位方向。
+    def ack(text):
+        return re.fullmatch(r"(?:嗯+|唔+|哦+|好[呀啊吧的哇]?|真好|挺好[的]?|是[啊呀的]|我也是|我也觉得)[。！!…~～]*",
+                            str(text or "").strip())
+
+    inherited = False
+    for offset in (4, 6):
+        if len(rows) < offset or not (ack(user) and ack(reply)):
+            break
+        pair = rows[-offset:2 - offset]
+        if pair[0].get("r") != "user" or pair[1].get("r") != "bot":
+            break
+        user, reply = (str(row.get("t") or "") for row in pair)
+        inherited = True
+
+    if inherited:
+        focus = _turn_focus(user, reply)
+    topic = _pair_topic(user, reply)
+    if topic == "silent" or not focus or (focus == "rest" and topic in ("ended", "cuddle")):
+        return topic
+    # 不让聊过的内容覆盖明确的节奏、休息或其他指令。当前轮的重点由 scene.focus 提供。
+    return focus if inherited and focus in ("slow", "rest") else ""
+
+
+def _pair_topic(user, reply):
+    parts = [p for text in (user, reply) for p in _scene_clauses(text)]
+    resting = any(re.search(r"休息|歇会|缓一缓|靠一会|躺一会", p) and not _NEG.search(p) for p in parts)
+    for part in reversed(parts):
+        if re.search(r"(?:不想|不要|别|不用|先不|不)(?:再)?(?:说话|出声|聊天|聊了)|"
+                     r"安静(?:地)?(?:一会|陪|待|呆)|想安静", part) and not re.search(r"不想安静|不要安静|吗|[？?]", part):
+            return "silent"
+        # 最新的否定或纠正会推翻前文，不能跳过它继续命中旧事实。
+        if re.search(r"松开怀抱|离开怀抱|不想抱|别抱|不要抱|不想聊|不想写|不写稿|重新打开|又打开|"
+                     r"没(?:有)?(?:关|停|收|结束|抱)|不(?:想|要|用)?(?:休息|歇|缓)|不聊这个", part):
+            return ""
+        if _NEG.search(part) or re.search(r"还没|等到|打算", part):
+            continue
+        if re.search(r"现在就写|开始写|写完了|写好了|正在写", part):
+            return ""
+        if (re.search(r"写稿|赶稿|改稿|稿子", part)
+                and re.search(r"再写|再改|再赶|等会|一会|待会|稍后|晚点|先放", part)):
+            return "writing"
+        if re.search(r"聊聊|聊天|聊会|陪.{0,5}(?:说|聊)|说说话|说会儿?话|想听你|听你说|说给我听|我听着", part):
+            return "talk"
+        if _PLAN.search(part):
+            continue
+        if re.search(r"关了就好|关(?:掉|好)了(?:$|[啊呀呢啦]|.{0,4}玩具)|已经关了$|玩具.{0,3}关了$|"
+                     r"关(?:掉)?(?:.{0,4}玩具|它)了$|收好了$|收起来了|停下来了|已经停了|结束了", part):
+            return "ended"
+        if resting and re.search(r"抱着|相拥|拥在|搂着|依偎|在.{0,3}怀里", part):
+            return "cuddle"
+    if not resting and any(re.search(r"陪着?[你我]", p) and not _NEG.search(p) for p in parts):
+        return "talk"
+    return ""
+
+
 class ChoiceScene(NamedTuple):
     """只在生成当轮使用。没有证据的条件保持未知，不决定互动许可。"""
     place: str
@@ -886,6 +944,7 @@ class ChoiceScene(NamedTuple):
     focus: str = ""
     continues_turn: bool = False
     interrupted: bool = False
+    local_topic: str = ""
 
     def summary(self) -> str:
         facts = [self.place, self.pose, "已经贴近" if self.close else "",
@@ -987,7 +1046,8 @@ def infer_scene(setting="", rows=(), user="", *, deep=False, numbered=False, pri
     linked = bool(numbered or selected or focus or _CLOSE.search(current)
                   or re.search(r"气息|呼吸|节奏|不催|不抢|算数|就这样|保持这样|跟着你|听你的|侧过身|挪出.{0,4}位置|继续[吧。！]?$", current))
     return ChoiceScene(place, pose, close, continuing, pace, lead, frozenset(props),
-                       frozenset(intent), frozenset(denied), focus, linked, interrupted)
+                       frozenset(intent), frozenset(denied), focus, linked, interrupted,
+                       _local_topic(spoken, reply, rows, focus))
 
 
 # 标签只负责选择相关素材与补位方向，不用动作摘要冒充对最新一句的回应。
@@ -1485,56 +1545,144 @@ def _relevance(c: Choice, scene: ChoiceScene | None, stage: str) -> int:
     return score
 
 
-# 异常时只组合无道具、无需转场的轻动作和当轮回应。每类多种动作以覆盖三轮避重。
+# 本地动作不引入新道具、不转场。先用本轮话题的动作，再从不同方向轮换。
 _QUIET = (
-    ("缓缓舒展手指", "将手心朝上摊开", "用指尖轻点自己的掌心", "慢慢松开指节", "轻轻转动手腕"),
-    ("轻轻点了点头", "弯了弯眼睛", "放松眉间", "露出一个浅浅的微笑", "抬眼看向你", "缓缓眨了一下眼"),
-    ("慢慢平复呼吸", "轻轻呼出一口气", "跟着你的呼吸数了两拍", "放松肩膀", "让身体自然放松"),
-    ("放轻声音", "轻声念出你的名字", "安静地陪着你", "偏头听你说话", "留出片刻安静", "柔声应了一句"),
+    ("放松肩膀", "慢慢呼出一口气", "让呼吸平稳下来", "稍稍放松手臂", "把肩颈放松下来"),
+    ("认真看向你", "轻轻点了点头", "朝你微笑", "抬起眼听你说", "把目光转向你", "笑着应了一声"),
+    ("放轻声音", "低声应了一句", "把语速放慢", "说到一半停了停", "压低嗓音", "轻声接过话头"),
+    ("安静地陪着你", "停下来等你说完", "留出片刻安静", "耐心听你说", "收住话音", "静静等你回应"),
 )
+# 明确要求安静时只给无声动作，仍由原有的拒绝、避重和场景检查筛选。
+_SILENT = (
+    *_QUIET[0], "认真看向你", "轻轻点了点头", "朝你微笑", "把目光转向你",
+    "安静地陪着你", "留出片刻安静", "收住话音", "静静垂下眼帘", "安静地保持原来的姿势",
+    "闭眼歇了一会儿", "慢慢放松双手", "让紧绷的下巴放松下来", "安静地收回目光",
+)
+_TOPIC_ACTIONS = {
+    "ended": ("慢慢放松双手", "把手收回身侧", "轻声确认你的感受", "安静等你缓过来"),
+    "cuddle": ("放松环着你的手臂", "稍稍松开臂弯", "保持相拥的姿势", "让肩膀放松些"),
+    "talk": ("安静听你讲", "侧耳等你的下半句", "轻声接上你的话", "停下来听你说"),
+    "writing": ("轻声接过刚才的话", "略一思索", "把刚才的话想了想", "微笑着应了一声"),
+}
+_TOPIC_LINES = {
+    "ended": (
+        "嗯，已经停下来了。", "好，刚才那件事就到这儿。", "现在这样，心里踏实些了吗？", "我们先缓口气吧。",
+        "都收尾了，接下来听你的。", "刚才有没有哪里不舒服？", "要安静一会儿，还是想聊聊天？", "放心，先不动了。",
+    ),
+    "cuddle": (
+        "这样靠着，肩膀累不累？", "我就这么陪着你，哪儿也不去。", "要给你多留一点空隙吗？", "这样靠一会儿也挺好。",
+        "你找个省力的姿势，我配合你。", "要是压到你了就告诉我。", "我能感觉到你的呼吸了。", "就这样待着，听你说话也好。",
+    ),
+    "talk": (
+        "我在听，刚才说到哪儿了？", "想让我听你说，还是陪你一起想？", "你刚才那句话，我还想多听一点。", "我陪你聊，想从哪儿说起？",
+        "你想听听我的想法吗？", "刚才最让你在意的是哪一点？", "慢慢讲，我有时间。", "那后来呢？我还想听。",
+    ),
+    "writing": (
+        "好，稿子一会儿再写。", "等会儿写稿时，我们也可以待在一起。", "写稿的事我记着呢。", "稿子先放一放，再陪我一会儿吧。",
+        "要不要约个开始写稿的时间？", "我还想在写稿前多听你说几句。", "那就说好啦，待会儿再写。", "咱们给写稿留够时间就好。",
+    ),
+}
 _RESPONSES = {
     "comfort": ("现在还累吗？", "怎么舒服就怎么来。", "先歇会儿，别勉强。", "要我帮你调整一下吗？", "这样省力些吗？", "你慢慢调整，我等你。"),
     "count": ("一……下一拍我们一起。", "好，我先数，你跟上。", "咱们一起数，预备。", "第一拍，听见了吗？", "下一拍我等你。", "我们一起把第二拍拖长一点？"),
     "still": ("好，我不动。", "就这样，我陪着你。", "嗯，保持这样。", "我等你开口。", "不换了，听你的。", "我们安静一会儿。"),
     "signal": ("你想用什么手势？", "嗯，我会留意你的信号。", "好，你示意我就停。", "我们试一次暗号？", "你点头我就知道了。", "我等你示意。"),
-    "rest": ("先好好歇会儿。", "就这样安静一会儿吧。", "我陪着你，慢慢缓。", "现在舒服些了吗？", "不用急着回答。"),
-    "slow": ("不着急，慢慢来。", "我听见了，按你的节奏来。", "这样慢一点好吗？", "我会等你示意。", "先留一拍，好吗？"),
+    "rest": (
+        "要歇多久都可以。", "现在舒服些了吗？", "不用急着回答。", "我陪着你，慢慢缓。",
+        "只想安静待着也好。", "有没有哪里需要我帮忙？", "先不忙别的。", "你想怎么休息？",
+        "不想说话就靠一会儿。", "呼吸顺过来了吗？", "有心事也可以告诉我。", "我们把这点时间留给自己吧。",
+        "我会在这儿等你。", "累的话就闭会儿眼。", "要我把声音再放轻点吗？", "嗯，我也想安静一会儿。",
+    ),
+    "slow": (
+        "不着急，慢慢来。", "我听见了，按你的节奏来。", "这样慢一点好吗？", "我会等你示意。",
+        "先留一拍，好吗？", "我想和你一起放缓呼吸。", "嗯，我不催你。", "按现在的速度，舒服吗？",
+        "我们有的是时间。", "想再慢一点就告诉我。", "我想把这一刻留久些。", "等你准备好了再继续。",
+        "好，我们一点点来。", "我想先听听你的感觉。", "我跟得上，别着急。", "咱们就这么慢慢配合吧。",
+    ),
     "lead": ("这次你来带，我跟着。", "我等你的信号。", "嗯，听你的。", "你想怎么接下去？", "节奏交给你，好吗？", "我怎么配合你？"),
     "confirm": ("先商量一下，好吗？", "你希望谁先来？", "我们轮流试试？", "你想怎么配合？", "说说你的想法？", "我们一起决定。"),
     "take": ("这回换我来，好吗？", "我先带一小段。", "跟着我这一拍，好吗？", "你随时可以告诉我。", "我会留意你的回应。"),
-    "close": ("就这样待一会儿吧。", "我想记住这一刻。", "这样的距离舒服吗？", "你感觉到我的心跳了吗？", "想听我现在的心情吗？"),
+    "close": (
+        "就照刚才这样，好吗？", "你刚才的意思，我听懂了。", "我跟得上这个节奏。", "这会儿感觉怎么样？",
+        "我想听听你现在的心情。", "刚才那一下，你喜欢吗？", "有想调整的地方吗？", "我等你示意。",
+        "我有点心动了。", "刚才那句话，能再说给我听吗？", "你想让我怎么回应？", "这一刻我想多留一会儿。",
+        "我们默契得刚刚好。", "要不要放慢一点？", "我想告诉你刚才的感觉。", "你觉得这样自在吗？",
+    ),
+    "listen": (
+        "好，我在这儿。", "你想说什么都行。", "我们有时间，不着急。", "我听你的，慢慢来。",
+        "你希望我怎么陪你？", "我想多陪你一会儿。", "不用一下子都想好。", "你说，我不打岔。",
+    ),
     "open": ("我有些紧张，你呢？", "我在听，你慢慢说。", "你想从哪里开始？", "可以先陪你一会儿吗？", "这一刻感觉如何？", "我就在这儿。", "想听听我的想法吗？"),
 }
+
+
+def _line_key(text):
+    # 模型候选可能用半角括号；标点和语气词不应让同一句补位台词重新出现。
+    line = re.sub(r"^[（(][^（）()]*[）)]", "", text)
+    return re.sub(r"[\W_]+", "", line).lstrip("嗯唔")
 
 
 def _brief_choices(materials: Materials, history):
     scene = materials.scene
     rest = materials.phase in ("rest", "afterglow")
-    ongoing = materials.phase in ("warming", "deep", "edge") or (scene and scene.continuing)
-    lines = list(_RESPONSES["rest" if rest else "close" if ongoing else "open"])
-    groups = [list(group) for group in _QUIET]
+    active = materials.phase in ("warming", "deep", "edge") or (scene and scene.continuing)
+    focus = scene.focus if scene else ""
+    topic = scene.local_topic if scene else ""
+    key = "rest" if rest else "close" if active else "open"
     if scene and not rest:
-        if "舒缓" in scene.pace:
-            lines = list(_RESPONSES["slow"])
-        if scene.lead:
-            lead = _RESPONSES["lead" if "伴侣" in scene.lead else "take"]
-            lines = list(lead) + (lines if "舒缓" in scene.pace else [])
-        if scene.focus in _RESPONSES:
-            lines = list(_RESPONSES[scene.focus])
-        if scene.focus == "still":
-            groups[0] = ["保持原来的姿势", "手停在原处", "静静等着", "目光停在你脸上", "肩膀保持放松"]
-        elif scene.pose == "躺着":
-            groups[0].append("侧了侧身放松下来")
-        if scene.close:
-            groups[2].append("随着你的呼吸轻轻起伏")
-    if not rest and ongoing and len(lines) <= 5 and not (scene and scene.focus):
-        lines += ["我在听，慢慢说就好。", "这样就很好。", "嗯，我记住了。", "刚才那一刻，我还有些心动。"]
-    random.shuffle(lines)
-    previous = [c.text.partition("）")[2] for b in history[-HISTORY_ROUNDS:] for c in b["options"]]
-    lines.sort(key=lambda line: max((i for i, old in enumerate(previous) if line == old), default=-1))
+        if focus:
+            key = focus
+        elif scene.lead:
+            key = "lead" if "伴侣" in scene.lead else "take"
+        elif "舒缓" in scene.pace:
+            key = "slow"
+    if topic == "silent":
+        actions = list(_SILENT)
+        random.shuffle(actions)
+        for body in actions:
+            yield body, ("",)
+        return
+    if topic in ("rest", "slow"):
+        if not rest and not focus:
+            key = topic
+        topic = ""
+    if topic in ("ended", "cuddle"):
+        key = "rest"
+    elif topic in ("talk", "writing"):
+        key = "listen"
+
+    previous = {_line_key(c.text): i for i, b in enumerate(history[-HISTORY_ROUNDS:])
+                for c in b["options"]}
+
+    def ordered(pool):
+        pool = list(pool)
+        random.shuffle(pool)
+        return sorted(pool, key=lambda line: previous.get(_line_key(line), -1))
+
+    lines = ordered(_RESPONSES[key])
+    bodies = []
+    if topic:
+        # 每轮穿插两种直接回应和两种配合方式，缺一项时优先接住当前话题。
+        specific = ordered(_TOPIC_LINES[topic])
+        lines = specific[:2] + lines[:2] + specific[2:] + lines[2:]
+        lines.sort(key=lambda line: previous.get(_line_key(line), -1))
+        bodies = list(_TOPIC_ACTIONS[topic])
+        random.shuffle(bodies)
+        recent_bodies = {_body(c.text) for b in history[-HISTORY_ROUNDS:] for c in b["options"]}
+        bodies.sort(key=recent_bodies.__contains__)
+        yield bodies[0], lines
+    groups = [list(group) for group in _QUIET]
+    if focus == "still":
+        groups[0] = ["保持原来的姿势", "手停在原处", "静静等着", "目光停在你脸上", "肩膀保持放松"]
+    elif scene and not rest and scene.pose == "躺着":
+        groups[0].append("侧了侧身放松下来")
+    if scene and not rest and scene.close:
+        groups[2].append("随着你的呼吸轻轻起伏")
     random.shuffle(groups)
     for group in groups:
         random.shuffle(group)
+    if bodies:
+        groups.append(bodies[1:])
     for i in range(max(map(len, groups))):
         for group in groups:
             if i < len(group):
@@ -1672,11 +1820,12 @@ def assemble_choices(
             break
         add(Choice(line))
     if len(chosen) < CHOICE_COUNT:
-        spoken = {row[0].text.partition("）")[2] for row in chosen}
+        spoken = {_line_key(row[0].text) for row in chosen}
         for body, lines in _brief_choices(materials, history):
             for line in lines:
-                if line not in spoken and add(Choice(f"（{body}）{line}", body)):
-                    spoken.add(line)
+                key = _line_key(line)
+                if (not line or key not in spoken) and add(Choice(f"（{body}）{line}", body)):
+                    spoken.add(key)
                     break
             if len(chosen) == CHOICE_COUNT:
                 break
