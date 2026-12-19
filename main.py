@@ -395,6 +395,104 @@ def _load_proactive_media():
 proactive_media_mod = _load_proactive_media()
 
 
+
+def _load_proactive_fallback():
+    # 与其他同目录模块一致，兼容 AstrBot 按路径加载插件入口。
+    import importlib.util as ilu
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proactive_fallback.py")
+    spec = ilu.spec_from_file_location("astrbot_plugin_fish_heart_proactive_fallback", path)
+    module = ilu.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+proactive_fb = _load_proactive_fallback()
+
+
+class _ProactiveGeneration:
+    """一轮准备、取服务、初稿和至多一次重写共用时间。发送、织梦及朋友私聊不走这里。"""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.start = time.monotonic()
+        self.failure = ""
+        self.stage = "准备"
+
+    def remaining(self) -> float:
+        return self.limit - (time.monotonic() - self.start)
+
+    async def prepare(self, stage, func, *args, default="", **kwargs):
+        if self.failure:
+            return default
+        self.stage = stage
+        try:
+            left = self.remaining()
+            if left <= 0:
+                raise asyncio.TimeoutError()
+            return await _await_with_timeout(func(*args, **kwargs), timeout=left)
+        except Exception as exc:
+            self.failure = type(exc).__name__
+            return default
+
+    async def draft(self, core, umo, label, prompt, system_prompt, receipt, check, *, checkin=False):
+        """返回 None 才允许补位。模型明确 SKIP 返回空串。"""
+        provider = await self.prepare("获取服务", core._get_using_provider_compat, umo, default=None)
+        rewrite = False
+        if not self.failure and provider is None:
+            self.failure = "无可用服务"
+        request = prompt
+        attempts = 0
+        while not self.failure:
+            self.stage = "重写" if rewrite else "初稿"
+            left = self.remaining()
+            if left <= 0 or (rewrite and left < 3.0):
+                self.failure = "重写时间不足" if left > 0 else "TimeoutError"
+                break
+            try:
+                attempts += 1
+                resp = await core._call_proactive_llm(
+                    provider, prompt=request, system_prompt=system_prompt, timeout=left
+                )
+                if self.remaining() <= 0:
+                    raise asyncio.TimeoutError()
+                if not rewrite:
+                    core._commit_mood_injection(receipt)
+                raw = getattr(resp, "completion_text", "") or ""
+                skip = _is_chat_checkin_skip_reply(raw) if checkin else raw.strip().upper() == "SKIP"
+                text = "" if skip else _clean_llm_reply(raw)
+                if not text and not skip:
+                    self.failure = "空草稿"
+                    break
+                reason = "" if skip else check(text) or core._proactive_repeat(umo, text)
+            except Exception as exc:
+                self.failure = type(exc).__name__
+                break
+            if not reason:
+                core._dbg(
+                    "[主动消息] 类型=%s 生成=%s 耗时=%.2fs 上限=%ss 重写=%d 本地兜底=否",
+                    label, "主动弃权（SKIP）" if skip else "成功",
+                    time.monotonic() - self.start, self.limit, int(rewrite),
+                )
+                return text
+            if rewrite:
+                self.failure = "重写自检未通过"
+                break
+            rewrite = True
+            tip = "（若核对后确认对方已去睡/已收尾直接输出 SKIP）" if checkin else ""
+            request = (
+                prompt + f"\n\n你刚才写的是：「{text[:80]}」\n"
+                + f"这句的问题：{reason}。\n"
+                + f"请重写一条，必须避开这个问题{tip}；不要解释，只输出重写后的那句话"
+                + ("或 SKIP。" if checkin else "。")
+            )
+        logger.warning(
+            "[鱼的心] [主动消息] 类型=%s 阶段=%s 生成=%s 耗时=%.2fs 上限=%ss 重写=%d 进入本地兜底",
+            label, self.stage, self.failure, time.monotonic() - self.start, self.limit, int(attempts > 1),
+        )
+        return None
+
+
 def _migrate_thoughts(raw: list) -> list:
     if not engine:
         return []
@@ -3308,7 +3406,7 @@ KIND_DESC = {
     ),
 }
 
-# LLM 不可用时的兜底台词（保证不会一声不吭）
+# LLM 不可用时的兜底台词（冲突或重复时可放弃本轮）
 # 注意：这里只用「任何时段都成立」的话，别写"我先睡了"这类带时间的前提；
 # 走心那三条也不能带"当初/被做出来"这种只属于某个人设的前提，要谁都能说。
 # 也刻意不收"在忙吗/有空吗"——这类开场太像查岗，而且会连续重复。
@@ -4130,6 +4228,7 @@ def new_state() -> dict:
         "last_proactive_text": "",
         # 最近几次主动开口走的话题线（0.4.1）：换着说，别句句都是「想你」
         "proactive_topics": [],
+        "proactive_sent": {},
         # 外部活动锚点已聊过的指纹账本（防止同一个视频/番剧反复拿来当新话题）
         "external_activity_seen": [],
         "proactive_day": "",
@@ -13140,6 +13239,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 data.setdefault(key + "_umo", "")
         if not isinstance(base.get("proactive_topics"), list):
             base["proactive_topics"] = []
+        if not isinstance(base.get("proactive_sent"), dict):
+            base["proactive_sent"] = {}
         if not isinstance(base.get("external_activity_seen"), list):
             base["external_activity_seen"] = []
         # 废弃字段：EMO 标记与已取消的冷却抖动键，把旧/开发期存档里的孤儿键清掉
@@ -18969,12 +19070,12 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     else:
                         self._dbg("特别日祝福目标会话已切换人格，跳过发送：%r", wish_umo)
                         wish_umo = ""
-                if wish_umo:
+                if wish_umo and not self._proactive_quiet(wish_umo):
                     if self._llm_busy or self.state is not st:
                         return
                     sd_st["last_wish_try_ts"] = now
 
-                    def _wish_can_send() -> tuple[bool, dict]:
+                    def _wish_can_send(target_u: str) -> tuple[bool, dict]:
                         re_dt = self._now()
                         st_cur = self.state
                         re_slp = self._sleep_info(re_dt)
@@ -18990,7 +19091,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             or self._stay_up_proactive_blocked(re_dt, info=re_slp)
                             or self._goodnight_notice_sent_this_cycle(re_dt, info=re_slp)
                             or self._owner_rest_proactive_gate(
-                                re_dt, is_group=self._is_group(wish_umo)
+                                re_dt, is_group=self._is_group(target_u)
                             )[0]
                         ):
                             return False, re_slp
@@ -19002,7 +19103,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     try:
                         self._llm_busy = True
                         plan = self._delivery_plan(wish_umo)
-                        text, mem_used = await self._compose_delivery(
+                        text, _ = await self._compose_delivery(
                             plan, self._gen_proactive_text, wish_umo, KIND_LONGING,
                             special_item=special_item, met_days=met_days
                         )
@@ -19011,7 +19112,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         if not await self._persona_owns_umo(cur_pid, wish_umo):
                             self._dbg("生成期间特别日祝福会话已切换人格，放弃发送：%r", wish_umo)
                             return
-                        wish_ok, re_wish_sleep = _wish_can_send()
+                        wish_ok, re_wish_sleep = _wish_can_send(wish_umo)
                         if not wish_ok:
                             self._dbg("生成期间状态或作息已变化，放弃发送特别日祝福")
                             return
@@ -19030,51 +19131,25 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             fallback = self._proactive_target()
                             if (
                                 fallback
+                                and self._is_group(fallback)
                                 and fallback != wish_umo
                                 and await self._persona_owns_umo(cur_pid, fallback)
                             ):
+                                # 私聊草稿只属于原收件人，换群必须重新准备祝福。
+                                plan = self._reroute_plan(plan, fallback)
+                                fb_text, _ = await self._compose_delivery(plan, self._gen_proactive_text,
+                                    fallback, KIND_LONGING,
+                                    special_item=special_item, met_days=met_days,
+                                )
+                                fb_ok, re_wish_sleep = _wish_can_send(fallback)
                                 if (
-                                    mem_used
-                                    or plan.get("private") or plan.get("prompt")
-                                    or self._doubt_level() > 0
-                                    or (
-                                        re_wish_sleep.get("in_base_sleep")
-                                        and not re_wish_sleep.get("asleep")
-                                        and (
-                                            re_wish_sleep.get("stay_up")
-                                            or re_wish_sleep.get("all_nighter")
-                                            or re_wish_sleep.get("insomnia")
-                                        )
-                                    )
-                                    or (not self._adult_group_allowed(fallback) and bool(self._desire_sig(wish_umo)))
+                                    fb_text
+                                    and fb_ok
+                                    and await self._persona_owns_umo(cur_pid, fallback)
                                 ):
-                                    # C：按群作用域重新生成，避免私聊记忆、私下怀疑或欲/成人提示外溢到未放行群里。
-                                    fb_text, _ = await self._gen_proactive_text(
-                                        fallback, KIND_LONGING,
-                                        special_item=special_item, met_days=met_days,
-                                    )
-                                    fb_ok, re_wish_sleep = _wish_can_send()
-                                    if (
-                                        fb_text
-                                        and fb_ok
-                                        and await self._persona_owns_umo(cur_pid, fallback)
-                                    ):
-                                        wish_umo = fallback
-                                        text = fb_text
-                                        send_start_ts = time.time()
-                                        plan = {}
-                                        ok = await self._deliver_prepared(
-                                            plan,
-                                            wish_umo,
-                                            text,
-                                            media_meta=self._proactive_media_meta(
-                                                wish_umo, source_kind="special_day", kind=KIND_LONGING
-                                            ),
-                                        )
-                                else:
                                     wish_umo = fallback
+                                    text = fb_text
                                     send_start_ts = time.time()
-                                    plan = {}
                                     ok = await self._deliver_prepared(
                                         plan,
                                         wish_umo,
@@ -19172,16 +19247,17 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 只按"私聊"算沉默：群里别人聊天不该推迟她私聊的主动。
         # 群友模式 + 目标是群：改按群里最近一次说话算（否则纯群聊会被永远判"刚聊过"）。
         # 目标是私聊他（group_mode.dm_ratio 命中）时仍按私聊时间算，口径一致。
-        if self._is_group(umo) and group_mode:
-            last_active = max(
-                float(st.get("last_private_msg", 0.0) or 0.0),
-                float(st.get("last_owner_group_msg", 0.0) or 0.0),
-            )
-        else:
-            last_active = float(
-                st.get("last_private_msg", st.get("last_user_msg", 0.0)) or 0.0
-            )
+        # 私聊失败转群时，群里早已存在的发言不是等待期间的新消息。
+        group_active = max(
+            float(st.get("last_private_msg", 0.0) or 0.0),
+            float(st.get("last_owner_group_msg", 0.0) or 0.0),
+        )
+        last_active = group_active if self._is_group(umo) and group_mode else float(
+            st.get("last_private_msg", st.get("last_user_msg", 0.0)) or 0.0
+        )
         if now - last_active < idle_min * 60:
+            return
+        if self._proactive_quiet(umo):
             return
         kind, prob = self._proactive_kind(umo)
         regular = (
@@ -19244,6 +19320,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 and not self._is_group(umo)
                 and self._can_unfulfilled_proactive(umo, now_ts=now_dt.timestamp()) > 0
             )
+            generation = _ProactiveGeneration(self._proactive_generation_timeout())
+            plan["_generation"] = generation
+            plan["_before"] = self._proactive_checkpoint(umo)
             ext_activities: list[Any] = (
                 []
                 if (
@@ -19253,7 +19332,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     or unsat_turn
                     or unfulfilled_debt_turn
                 )
-                else await self._collect_external_activities(umo, now_dt=now_dt)
+                else await generation.prepare("外部活动", self._collect_external_activities, umo, now_dt=now_dt, default=[])
             )
             # 先定这次走哪条话题线：黏人时最容易句句都变成「想你」，
             # 选线后 prompt 会限定方向，自检也会拦下重复的想念；刚醒未聊过优先纳入自然早安，私聊有梦时纳入分享梦境线。
@@ -19283,6 +19362,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     or mode_of(float(st_cur.get("blame_pressure", 0.0))) == MODE_SHUT
                     or re_slp.get("asleep")
                     or re_slp.get("chat_delayed")
+                    or self._proactive_quiet(target_u)
                     or re_slp.get("intimate_delayed")
                     or self._is_owner_goodnight_early_sleep(re_slp)
                     or self._stay_up_proactive_blocked(re_dt, info=re_slp)
@@ -19295,7 +19375,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 w_re = self._fixed_window_info(re_dt)
                 if w_re["enabled"] and w_re["valid"] and not w_re["in_window"]:
                     return False, re_slp
+                baseline = last_active
                 if self._is_group(target_u) and group_mode:
+                    baseline = group_active
                     cur_act = max(
                         float(st_cur.get("last_private_msg", 0.0) or 0.0),
                         float(st_cur.get("last_owner_group_msg", 0.0) or 0.0),
@@ -19304,7 +19386,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     cur_act = float(
                         st_cur.get("last_private_msg", st_cur.get("last_user_msg", 0.0)) or 0.0
                     )
-                if cur_act > last_active + 0.01:
+                if cur_act > baseline + 0.01 or now - baseline < idle_min * 60:
                     return False, re_slp
                 return True, re_slp
 
@@ -19451,7 +19533,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             plan["unfulfilled_debt"] = unfulfilled_debt_turn
             used_ext_ids: list[str] = []
             if lane == LANE_ACTIVITY:
-                text, mem_used = await self._compose_delivery(
+                text, _ = await self._compose_delivery(
                     plan, self._gen_proactive_text, umo,
                     kind,
                     lane=lane,
@@ -19459,7 +19541,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     used_activity_ids=used_ext_ids,
                 )
             else:
-                text, mem_used = await self._compose_delivery(
+                text, _ = await self._compose_delivery(
                     plan, self._gen_proactive_text, umo, kind, lane=lane
                 )
             if not text:
@@ -19492,119 +19574,80 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if not ok and (private_only or unfulfilled_debt_turn or plan.get("cancelled")):
                 return
             if not ok and group_mode and not self._is_group(umo):
-                # 私聊发不出去（机器人没加他好友 / 平台不认这个 FriendMessage），
-                # 不能把这一轮直接丢掉：回落到群里说，至少不白跑一次生成。
+                # 私聊草稿可能引用了私聊记录，即使没有额外记忆或偏好提示也不复用。
                 fallback = self._proactive_target()
                 if (
                     fallback
+                    and self._is_group(fallback)
                     and fallback != umo
                     and await self._persona_owns_umo(cur_pid, fallback)
                 ):
-                    if (
-                        mem_used
-                        or plan.get("private") or plan.get("prompt")
-                        or lane == LANE_DREAM
-                        or lane == LANE_MORNING
-                        or lane == LANE_ACTIVITY
-                        or bool(rest_info and rest_info.get("phase") == "check")
-                        or self._doubt_level() > 0
-                        or (
-                            re_send_sleep.get("in_base_sleep")
-                            and not re_send_sleep.get("asleep")
-                            and (
-                                re_send_sleep.get("stay_up")
-                                or re_send_sleep.get("all_nighter")
-                                or re_send_sleep.get("insomnia")
-                            )
+                    logger.info(
+                        "[鱼的心] 主动私聊发送失败（%s），按群作用域重新生成后改发到群：%r",
+                        umo, fallback,
+                    )
+                    # 外部活动必须按群作用域重新取：私聊范围取回的条目（如第三方插件按 is_group=False 返回的私下日程）绝不复用到群里。
+                    plan = self._reroute_plan(plan, fallback)
+                    fb_ext_activities: list[Any] = (
+                        await generation.prepare(
+                            "群外部活动", self._collect_external_activities,
+                            fallback, now_dt=self._now_for(fallback), default=[],
                         )
-                        or (not self._adult_group_allowed(fallback) and bool(self._desire_sig(umo)))
-                    ):
-                        # C：按群作用域重新生成，避免私聊记忆、私聊梦境、私聊早安细节、私下怀疑或欲/成人提示外溢到未放行群里。
-                        logger.info(
-                            "[鱼的心] 主动私聊发送失败（%s），按群作用域重新生成后改发到群：%r",
-                            umo, fallback,
+                        if ext_activities
+                        else []
+                    )
+                    if lane == LANE_DREAM or nap_check_turn:
+                        fb_lane = (
+                            self._pick_topic_lane(kind, umo=fallback, has_external_activity=True)
+                            if fb_ext_activities
+                            else self._pick_topic_lane(kind, umo=fallback)
                         )
-                        # 外部活动必须按群作用域重新取：私聊范围取回的条目（如第三方插件按 is_group=False 返回的私下日程）绝不复用到群里。
-                        fb_ext_activities: list[Any] = (
-                            await self._collect_external_activities(
-                                fallback, now_dt=self._now_for(fallback)
-                            )
-                            if ext_activities
-                            else []
-                        )
-                        if lane == LANE_DREAM or nap_check_turn:
-                            fb_lane = (
+                    elif lane == LANE_MORNING:
+                        fb_lane = (
+                            LANE_MORNING
+                            if self._can_use_morning_lane(fallback, kind)
+                            else (
                                 self._pick_topic_lane(kind, umo=fallback, has_external_activity=True)
                                 if fb_ext_activities
                                 else self._pick_topic_lane(kind, umo=fallback)
                             )
-                        elif lane == LANE_MORNING:
-                            fb_lane = (
-                                LANE_MORNING
-                                if self._can_use_morning_lane(fallback, kind)
-                                else (
-                                    self._pick_topic_lane(kind, umo=fallback, has_external_activity=True)
-                                    if fb_ext_activities
-                                    else self._pick_topic_lane(kind, umo=fallback)
-                                )
-                            )
-                        else:
-                            fb_lane = lane
-                        if fb_lane == LANE_ACTIVITY and not fb_ext_activities:
-                            fb_lane = self._pick_topic_lane(kind, umo=fallback)
-                        if fb_lane == LANE_MORNING and morning_win is None:
-                            morning_win = self._morning_window(self._now())
-                        fb_used_ext_ids: list[str] = []
-                        if fb_lane == LANE_ACTIVITY:
-                            fb_text, _ = await self._gen_proactive_text(
-                                fallback,
-                                kind,
-                                lane=fb_lane,
-                                external_activities=fb_ext_activities,
-                                used_activity_ids=fb_used_ext_ids,
-                            )
-                        else:
-                            fb_text, _ = await self._gen_proactive_text(
-                                fallback, kind, lane=fb_lane
-                            )
-                        if fb_text and not await self._persona_owns_umo(cur_pid, fallback):
-                            self._dbg("回落生成期间群会话已切换人格，放弃发送：%r", fallback)
-                            fb_text = ""
-                        if fb_text:
-                            fb_ok, re_send_sleep = _regular_can_send(fallback)
-                            if not fb_ok:
-                                self._dbg("回落生成期间会话或作息状态已变化，放弃发送群聊主动")
-                                fb_text = ""
-                        if fb_text and fb_lane == LANE_MORNING and not _morning_still_valid(fallback):
-                            self._dbg("回落生成期间会话或作息状态已变化，放弃发送群聊自然早安")
-                            fb_text = ""
-                        if fb_text:
-                            umo = fallback
-                            lane = fb_lane
-                            text = fb_text
-                            used_ext_ids = fb_used_ext_ids
-                            send_start_ts = time.time()
-                            plan = {}
-                            ok = await self._deliver_prepared(
-                                plan,
-                                umo,
-                                text,
-                                media_meta=self._proactive_media_meta(
-                                    umo,
-                                    source_kind="regular",
-                                    kind=kind,
-                                    lane=lane,
-                                    unsat=False,
-                                    doubt_focus=bool(self._doubt_proactive_focus(umo, kind)),
-                                ),
-                            )
-                    else:
-                        logger.warning(
-                            "[鱼的心] 主动私聊发送失败（%s），改发到群：%r", umo, fallback
                         )
+                    else:
+                        fb_lane = lane
+                    if fb_lane == LANE_ACTIVITY and not fb_ext_activities:
+                        fb_lane = self._pick_topic_lane(kind, umo=fallback)
+                    if fb_lane == LANE_MORNING and morning_win is None:
+                        morning_win = self._morning_window(self._now())
+                    fb_used_ext_ids: list[str] = []
+                    if fb_lane == LANE_ACTIVITY:
+                        fb_text, _ = await self._compose_delivery(plan, self._gen_proactive_text,
+                            fallback,
+                            kind,
+                            lane=fb_lane,
+                            external_activities=fb_ext_activities,
+                            used_activity_ids=fb_used_ext_ids,
+                        )
+                    else:
+                        fb_text, _ = await self._compose_delivery(plan, self._gen_proactive_text,
+                            fallback, kind, lane=fb_lane
+                        )
+                    if fb_text and not await self._persona_owns_umo(cur_pid, fallback):
+                        self._dbg("回落生成期间群会话已切换人格，放弃发送：%r", fallback)
+                        fb_text = ""
+                    if fb_text:
+                        fb_ok, re_send_sleep = _regular_can_send(fallback)
+                        if not fb_ok:
+                            self._dbg("回落生成期间会话或作息状态已变化，放弃发送群聊主动")
+                            fb_text = ""
+                    if fb_text and fb_lane == LANE_MORNING and not _morning_still_valid(fallback):
+                        self._dbg("回落生成期间会话或作息状态已变化，放弃发送群聊自然早安")
+                        fb_text = ""
+                    if fb_text:
                         umo = fallback
+                        lane = fb_lane
+                        text = fb_text
+                        used_ext_ids = fb_used_ext_ids
                         send_start_ts = time.time()
-                        plan = {}
                         ok = await self._deliver_prepared(
                             plan,
                             umo,
@@ -20463,7 +20506,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return True
 
     async def _gen_chat_checkin_text(self, umo: str, gap_sec: float) -> str:
-        persona_sp = await self._persona_system_prompt(umo)
+        generation = self._generation_for(umo)
+        persona_sp = await generation.prepare("人设", self._persona_system_prompt, umo)
         blocks = self._delivery_blocks(umo, persona_sp)
         st = self.state
         base_mode = mode_of(float(st.get("blame_pressure", 0.0)))
@@ -20538,7 +20582,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
         time_block = f"<system_reminder>\n{reminder}\n</system_reminder>\n"
 
-        transcript = await self._real_transcript(umo, limit=8, now=now)
+        transcript = await generation.prepare("近期对话", self._real_transcript, umo, limit=8, now=now)
         if not transcript:
             transcript = self._recent_transcript(limit=8, now=now, umo=umo)
         oc_checkin = self._owner_call()
@@ -20608,62 +20652,21 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         system_prompt = "\n\n".join(b for b in blocks if b) or None
         timeline_rows = self._scope_recent(umo)
 
-        def clean_reply(raw: str) -> str:
-            return _clean_llm_reply(raw)
+        if self._proactive_quiet(umo):
+            return ""
 
-        try:
-            provider = await self._get_using_provider_compat(umo)
-            if provider is None:
-                raise RuntimeError("no provider")
-            resp = await self._call_proactive_llm(
-                provider, prompt=prompt, system_prompt=system_prompt
-            )
-            self._commit_mood_injection(mood_receipt)
-            raw_text = getattr(resp, "completion_text", "") or ""
-            if _is_chat_checkin_skip_reply(raw_text):
-                self._dbg("停聊轻问经模型核对已收尾/对方在休息，主动弃权（SKIP）")
-                return ""
-            text = clean_reply(raw_text)
-            if not text:
-                raise RuntimeError("empty draft")
-            reason = (
-                "超过 85 字"
-                if len(text) > 85
-                else self._draft_conflict(text, timeline_rows, last_ref)
-            )
-            if not reason:
-                return text
-            self._dbg("停聊轻问草稿自检未过（%s），重写一次：%s", reason, text[:40])
-            retry_prompt = (
-                prompt
-                + f"\n\n你刚才写的是：「{text[:80]}」\n"
-                + f"这句的问题：{reason}。\n"
-                + "请重写一条，必须避开这个问题（若核对后确认对方已去睡/已收尾直接输出 SKIP）；不要解释，只输出重写后的那句话或 SKIP。"
-            )
-            resp2 = await self._call_proactive_llm(
-                provider, prompt=retry_prompt, system_prompt=system_prompt
-            )
-            raw_retry = getattr(resp2, "completion_text", "") or ""
-            if _is_chat_checkin_skip_reply(raw_retry):
-                self._dbg("停聊轻问重写阶段经模型主动弃权（SKIP）")
-                return ""
-            retry = clean_reply(raw_retry)
-            if (
-                retry
-                and len(retry) <= 85
-                and not self._draft_conflict(retry, timeline_rows, last_ref)
-            ):
-                return retry
-        except Exception as e:
-            logger.warning("[鱼的心] 生成私聊停聊轻问失败，用兜底台词: %s", _fmt_exc(e))
+        def check_draft(text):
+            return "超过 85 字" if len(text) > 85 else self._draft_conflict(text, timeline_rows, last_ref)
 
-        pool = list(_CHAT_CHECKIN_FALLBACK.get(fb_key) or _CHAT_CHECKIN_FALLBACK[MODE_CALM])
-        clean_pool = [
-            x for x in pool
-            if x != last_ref and not self._draft_conflict(x, timeline_rows, last_ref)
-        ]
-        fresh = clean_pool or [x for x in pool if x != last_ref]
-        return random.choice(fresh or pool)
+        text = await generation.draft(
+            self, umo, "停聊轻问", prompt, system_prompt, mood_receipt, check_draft, checkin=True
+        )
+        if text is not None:
+            return text
+        return self._pick_fallback(
+            KIND_WHIM, timeline_rows, last=last_ref, umo=umo, checkin=fb_key,
+            contextual=owner_mode == MODE_CALM,
+        )
 
     async def _maybe_chat_checkin(self) -> bool:
         """私聊中途停聊轻问：在 30 秒心跳轮询里触发，与常规主动双向防撞。"""
@@ -20699,6 +20702,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             or self._is_group(umo)
             or not self._valid_umo(umo)
             or self._friend_umo(umo)
+            or self._proactive_quiet(umo)
             or float(st.get("last_private_msg", 0.0) or 0.0) > owner_ts + 0.01
             or float(st.get("last_assistant_msg", 0.0) or 0.0) > bot_ts + 1.0
             or float(st.get("last_proactive", 0.0) or 0.0) > bot_ts + 0.5
@@ -20782,6 +20786,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         and last_sent_recheck > 0.0
                         and (time.time() - last_sent_recheck) < cd_recheck
                     )
+                    or self._proactive_quiet(umo)
                     or float(st_now.get("last_private_msg", 0.0) or 0.0) > owner_ts + 0.01
                     or float(st_now.get("last_proactive", 0.0) or 0.0) > bot_ts + 0.5
                     or mode_of(float(st_now.get("blame_pressure", 0.0))) == MODE_SHUT
@@ -21200,7 +21205,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
     async def _gen_bedtime_goodnight_text(self, umo: str, remain_min: int) -> str:
         is_grp = self._is_group(umo)
-        persona_sp = await self._persona_system_prompt(umo)
+        generation = self._generation_for(umo)
+        persona_sp = await generation.prepare("人设", self._persona_system_prompt, umo)
         blocks = self._delivery_blocks(umo, persona_sp, bedtime=True)
         st = self.state
         base_mode = mode_of(float(st.get("blame_pressure", 0.0)))
@@ -21295,12 +21301,12 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         # 群聊绝不回退私聊 recent，避免私聊过往外溢进公开群
         if is_grp:
-            transcript = await self._real_transcript(umo, limit=6, now=now)
+            transcript = await generation.prepare("近期对话", self._real_transcript, umo, limit=6, now=now)
             if not transcript:
                 transcript = self._group_tail_text(now=now, umo=umo)
             tr_head = "以下是群里最近的真实聊天记录（按时间从早到晚）：\n"
         else:
-            transcript = await self._real_transcript(umo, limit=6, now=now)
+            transcript = await generation.prepare("近期对话", self._real_transcript, umo, limit=6, now=now)
             if not transcript:
                 transcript = self._recent_transcript(limit=6, now=now, umo=umo)
             tr_head = adapt_gn("以下是你和他最近的真实聊天记录（按时间从早到晚）：\n")
@@ -21342,53 +21348,18 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         system_prompt = "\n\n".join(b for b in blocks if b) or None
         timeline_rows = self._scope_recent(umo)
 
-        def clean_reply(raw: str) -> str:
-            return _clean_llm_reply(raw)
-
-        try:
-            provider = await self._get_using_provider_compat(umo)
-            if provider is None:
-                raise RuntimeError("no provider")
-            resp = await self._call_proactive_llm(
-                provider, prompt=prompt, system_prompt=system_prompt
-            )
-            self._commit_mood_injection(mood_receipt)
-            text = clean_reply(getattr(resp, "completion_text", "") or "")
-            if not text:
-                raise RuntimeError("empty draft")
-            reason = self._goodnight_draft_conflict(
+        def check_draft(text):
+            return self._goodnight_draft_conflict(
                 text, timeline_rows, last_ref, use_owner_call=not is_grp
             )
-            if not reason:
-                return text
-            self._dbg("睡前晚安草稿自检未过（%s），重写一次：%s", reason, text[:40])
-            retry_prompt = (
-                prompt
-                + f"\n\n你刚才写的是：「{text[:80]}」\n"
-                + f"这句的问题：{reason}。\n"
-                + "请重写一条，必须避开这个问题；不要解释，只输出重写后的那句话。"
-            )
-            resp2 = await self._call_proactive_llm(
-                provider, prompt=retry_prompt, system_prompt=system_prompt
-            )
-            retry = clean_reply(getattr(resp2, "completion_text", "") or "")
-            if retry and not self._goodnight_draft_conflict(
-                retry, timeline_rows, last_ref, use_owner_call=not is_grp
-            ):
-                return retry
-        except Exception as e:
-            logger.warning("[鱼的心] 生成睡前晚安失败，用兜底台词: %s", _fmt_exc(e))
 
-        pool = list(_GOODNIGHT_FALLBACK.get(fb_key) or _GOODNIGHT_FALLBACK[MODE_CALM])
-        clean_pool = [
-            x for x in pool
-            if x != last_ref
-            and not self._goodnight_draft_conflict(
-                x, timeline_rows, last_ref, use_owner_call=not is_grp
-            )
-        ]
-        fresh = clean_pool or [x for x in pool if x != last_ref]
-        return random.choice(fresh or pool)
+        text = await generation.draft(
+            self, umo, "睡前晚安", prompt, system_prompt, mood_receipt, check_draft
+        )
+        if text is not None:
+            return text
+        pool = _GOODNIGHT_FALLBACK.get(fb_key) or _GOODNIGHT_FALLBACK[MODE_CALM]
+        return self._pick_local_line(umo, pool, check_draft, source="晚安")
 
     async def _maybe_bedtime_goodnight(self) -> bool:
         """睡前自然道晚安：按点入睡的夜晚、睡前 5–20 分钟且近期未在聊时主动发一条。"""
@@ -21545,7 +21516,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     and await self._persona_owns_umo(cur_pid, fallback)
                 ):
                     # 私聊回落群聊时按群作用域重新生成，避免私聊语境或亲密语气外溢进公开群
-                    fb_text = await self._gen_bedtime_goodnight_text(fallback, remain_min)
+                    plan = self._reroute_plan(plan, fallback)
+                    fb_text = await self._compose_delivery(
+                        plan, self._gen_bedtime_goodnight_text, fallback, remain_min
+                    )
                     if (
                         fb_text
                         and _gn_can_send()
@@ -21554,7 +21528,6 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         target_umo = fallback
                         text = fb_text
                         send_start_ts = time.time()
-                        plan = {}
                         ok = await self._deliver_prepared(
                             plan,
                             target_umo,
@@ -21629,7 +21602,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
     async def _gen_sleep_catch_dm_text(
         self, umo: str, group_snippet: str = "", style: str = ""
     ) -> str:
-        persona_sp = await self._persona_system_prompt(umo)
+        generation = self._generation_for(umo)
+        persona_sp = await generation.prepare("人设", self._persona_system_prompt, umo)
         blocks = self._delivery_blocks(umo, persona_sp)
         st = self.state
         base_mode = mode_of(float(st.get("blame_pressure", 0.0)))
@@ -21689,7 +21663,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
         time_block = f"<system_reminder>\n{reminder}\n</system_reminder>\n"
 
-        transcript = await self._real_transcript(umo, limit=6, now=now)
+        transcript = await generation.prepare("近期对话", self._real_transcript, umo, limit=6, now=now)
         if not transcript:
             transcript = self._recent_transcript(limit=6, now=now, umo=umo)
         if transcript:
@@ -21723,9 +21697,6 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not last_ref:
             last_ref = self._delivery_reference(umo, st, "last_proactive")
 
-        def clean_reply(raw: str) -> str:
-            return _clean_llm_reply(raw)
-
         def check_draft(cand: str) -> str:
             if len(cand) > 60:
                 return "超过 60 字"
@@ -21733,35 +21704,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return self._adapt_prompt("别劝他去睡，也别再补一句晚安")
             return self._draft_conflict(cand, timeline_rows, last_ref, allow_sleep_catch=True)
 
-        try:
-            provider = await self._get_using_provider_compat(umo)
-            if provider is None:
-                raise RuntimeError("no provider")
-            resp = await self._call_proactive_llm(
-                provider, prompt=prompt, system_prompt=system_prompt
-            )
-            self._commit_mood_injection(mood_receipt)
-            text = clean_reply(getattr(resp, "completion_text", "") or "")
-            if not text:
-                raise RuntimeError("empty draft")
-            reason = check_draft(text)
-            if not reason:
-                return text
-            self._dbg("晚安抓包私聊草稿自检未过（%s），重写一次：%s", reason, text[:40])
-            retry_prompt = (
-                prompt
-                + f"\n\n你刚才写的是：「{text[:80]}」\n"
-                + f"这句的问题：{reason}。\n"
-                + "请重写一条，必须避开这个问题；不要解释，只输出重写后的那句话。"
-            )
-            resp2 = await self._call_proactive_llm(
-                provider, prompt=retry_prompt, system_prompt=system_prompt
-            )
-            retry = clean_reply(getattr(resp2, "completion_text", "") or "")
-            if retry and not check_draft(retry):
-                return retry
-        except Exception as e:
-            logger.warning("[鱼的心] 生成晚安抓包私聊拆台失败，用兜底台词: %s", _fmt_exc(e))
+        text = await generation.draft(
+            self, umo, "晚安抓包", prompt, system_prompt, mood_receipt, check_draft
+        )
+        if text is not None:
+            return text
 
         fb_attr = "SLEEP_CATCH_DM_FALLBACK_SLEEP" if is_sleep_style else "SLEEP_CATCH_DM_FALLBACK"
         fb_default = (
@@ -21775,9 +21722,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         legacy = self._doubt_meta().get("sleep_catch_dm_last_text")
         if not st.get("sleep_catch_dm_last_umo") and legacy in pool:
             last_ref = legacy
-        clean_pool = [x for x in pool if x != last_ref and not check_draft(x)]
-        fresh = clean_pool or [x for x in pool if x != last_ref]
-        return random.choice(fresh or pool)
+        return self._pick_local_line(umo, pool, check_draft, source="抓熬夜")
 
     async def _maybe_sleep_catch_dm(self) -> bool:
         """晚安抓包单次私聊主动拆台：仅发私聊，不消耗常规主动配额/冷却。"""
@@ -24164,39 +24109,153 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return f"编了记录里没有的近况：{phrase}"
         return ""
 
+    def _proactive_quiet(self, umo: str) -> bool:
+        """普通主动与停聊轻问共用，在文字和纯表情包分流前检查。"""
+        return proactive_fb.quiet_requested(
+            self._scope_recent(umo), umo, time.time(), group=self._is_group(umo)
+        )
+
+    def _proactive_generation_timeout(self) -> int:
+        raw = self._cfg("proactive.generation_timeout", 60)
+        if isinstance(raw, bool):
+            return 60
+        try:
+            return max(10, min(180, int(raw)))
+        except (TypeError, ValueError, OverflowError):
+            return 60
+
+    def _generation_for(self, umo: str) -> _ProactiveGeneration:
+        ctx = self._delivery_ctx.get()
+        if ctx and ctx.get("umo") == umo and ctx["plan"].get("_generation"):
+            return ctx["plan"]["_generation"]
+        return _ProactiveGeneration(self._proactive_generation_timeout())
+
+    def _sent_history(self, umo: str, now: float) -> list[dict]:
+        # 按人格存档、按完整会话分桶。无明确会话归属的旧数据不参与匹配。
+        data = self.state.get("proactive_sent") or {}
+        rows = data.get(umo) if umo and isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return []
+        return [
+            r for r in rows if isinstance(r, dict) and isinstance(r.get("key"), str)
+            and 0 <= now - self._coerce_ts(r.get("ts")) <= TOPIC_KEEP_HOURS * 3600
+        ][-TOPIC_KEEP:]
+
+    def _proactive_intent(self, umo: str, text: str, scene=None):
+        """选句和实际送达用同一分类。只有关联到当前活动才使用它的进展时间。"""
+        if scene is not None:
+            return scene.name, scene
+        current = proactive_fb.recent_scene(
+            self._scope_recent(umo), umo, time.time(), group=self._is_group(umo)
+        )
+        meaning = proactive_fb.intent(text, current.name)
+        return meaning, current if meaning and meaning == current.name else None
+
+    def _remember_sent_text(self, umo: str, sent: str, plan: dict) -> None:
+        """只为送达的正文保存短指纹和意图，不复制私聊内容，不改变原话题配额。"""
+        if not umo or not sent:
+            return
+        now = time.time()
+        data = self.state.get("proactive_sent")
+        kept = {}
+        if isinstance(data, dict):
+            for target in data:
+                if target != umo and (existing := self._sent_history(target, now)):
+                    kept[target] = existing
+        rows = self._sent_history(umo, now)
+        scene = plan.get("_scene") if plan.get("_scene_text") == sent else None
+        rows.append({
+            "key": proactive_fb.fingerprint(sent), "ts": now,
+            "intent": self._proactive_intent(umo, sent, scene)[0],
+        })
+        kept[umo] = rows[-TOPIC_KEEP:]
+        self.state["proactive_sent"] = dict(list(kept.items())[-24:])
+
+    def _proactive_repeat(self, umo: str, text: str, *, history=None, scene=None) -> str:
+        rows = self._sent_history(umo, time.time()) if history is None else history
+        if not rows:
+            return ""
+        key = proactive_fb.fingerprint(text)
+        if any(r["key"] == key for r in rows):
+            return "最近已经这样说过了，换一个不同的开场"
+        meaning, scene = self._proactive_intent(umo, text, scene)
+        if meaning:
+            for row in rows[-3:]:
+                if row.get("intent") == meaning:
+                    if scene and scene.ts > self._coerce_ts(row.get("ts")):
+                        continue
+                    return "最近已经聊过这个方向，换个话题"
+            if scene and any(
+                r.get("intent") == meaning and self._coerce_ts(r.get("ts")) >= scene.ts for r in rows
+            ):
+                return "这件事已经问过，等对方有新消息再接话"
+        return ""
+
+    def _pick_local_line(self, umo, candidates, check, *, scene=None, source="专属", shuffle=True):
+        history = self._sent_history(umo, time.time())
+        fresh = []
+        repeated = 0
+        for line in proactive_fb.unique(candidates):
+            if self._proactive_repeat(umo, line, history=history, scene=scene):
+                repeated += 1
+            elif not check(line):
+                fresh.append(line)
+        if not fresh:
+            self._dbg("[主动消息] 本地候选=%s 无可用句，历史去重=%d", source, repeated)
+            return ""
+        chosen = random.choice(fresh) if shuffle else fresh[0]
+        ctx = self._delivery_ctx.get()
+        if scene and ctx and ctx.get("umo") == umo:
+            ctx["plan"]["_scene"] = scene
+            ctx["plan"]["_scene_text"] = chosen
+        self._dbg("[主动消息] 本地兜底=%s 场景=%s 历史去重=%d",
+                  source, scene.name if scene else "无", repeated)
+        return chosen
+
     def _pick_fallback(
-        self, kind: str, rows: list[dict] | None = None, lane: str = "", *, last: str = ""
+        self, kind: str, rows: list[dict] | None = None, lane: str = "", *,
+        last: str = "", umo: str = "", checkin: str = "", contextual: bool = True,
     ) -> str:
-        """兜底台词：避开上一句、避开同样的开头，也避开被自检判冲突的句子。
+        """先找同会话仍有效的话题，再按动机、时段、闲聊逐层退让。"""
+        group = self._is_group(umo)
+        timeline = rows or []
+        scene = proactive_fb.recent_scene(timeline, umo, time.time(), group=group, checkin=bool(checkin))
+        if scene.phase in {"quiet", "closed"}:
+            self._dbg("[主动消息] 已收尾或请勿打扰，取消本地兜底")
+            return ""
 
-        有话题线时先放这条线的兜底，保证 LLM 不可用也不会句句都是「想你」。
-        """
-        lines = list(FALLBACK_LINES.get(kind, FALLBACK_LINES[KIND_WHIM]))
-        if lane in LANE_FALLBACK:
-            lines = list(LANE_FALLBACK[lane]) + lines
+        def check(line):
+            return self._draft_conflict(line, timeline, last, use_owner_call=not group)
 
-        def clash(x: str) -> bool:
-            if last and x == last:
-                return True
-            if last and len(x) >= 4 and x[:4] == last[:4]:
-                return True
-            if ("忙" in last or "有空" in last) and ("忙" in x or "有空" in x):
-                return True
-            return False
+        if checkin and scene.phase != "done" and scene.name in {"吃饭", "洗漱", "休息", "出门", "回家", "陪伴"}:
+            return ""
+        if contextual and scene.name:
+            lines = proactive_fb.suggestions(scene, kind, lane, group)
+            chosen = self._pick_local_line(
+                umo, lines, check, scene=scene, source="上下文承接", shuffle=False
+            )
+            if chosen:
+                return chosen
+        if checkin:
+            lines = _CHAT_CHECKIN_FALLBACK.get(checkin) or _CHAT_CHECKIN_FALLBACK[MODE_CALM]
+            return self._pick_local_line(umo, lines, check, source="停聊轻问")
+        lines = list(LANE_FALLBACK.get(lane, ())) + list(FALLBACK_LINES.get(kind, FALLBACK_LINES[KIND_WHIM]))
+        chosen = self._pick_local_line(umo, lines, check, source="心情话题")
+        if chosen or kind == KIND_ANGRY:
+            return chosen
+        daytime = {
+            "早上": ("新的一天，你最期待什么呀？", "今天想怎么安排呀？"),
+            "下午": ("下午留点时间给自己歇歇呀。", "今天有没有哪一刻让你特别开心？"),
+            "晚上": ("晚上想怎么放松一下呀？", "今天有没有想跟我分享的小事？"),
+            "深夜": ("夜深了，不用急着回我。",),
+        }
+        return self._pick_local_line(
+            umo, daytime.get(self._daypart(self._now_for(umo)), ()), check, source="日常作息"
+        ) or self._pick_local_line(
+            umo, ("想到你了", "没什么事，就是想跟你说句话", "给你留个小小的问候。"),
+            check, source="自然闲聊",
+        )
 
-        pool = [
-            x for x in lines
-            if not clash(x) and not self._draft_conflict(x, rows or [], last)
-        ]
-        if pool:
-            return random.choice(pool)
-        # 所有模板都被判冲突时，选一句不声称任何近况、也不追问的话。
-        # 「想你」今天说过（或上一条就是）时避开同类型，别一天里听到两句一样的想念。
-        if (last and _MISS_LIKE_RE.search(last)) or not self._miss_allowed():
-            return "没什么事，就是想跟你说句话"
-        return "想到你了"
-
-    # ---------------- 主动消息记忆桥接（可选） ----------------
 
     def _memory_recall_enabled(self) -> bool:
         """主动发言前是否向外部记忆插件召回远期背景（默认关闭；兼容旧键 memory_bridge）。"""
@@ -25101,7 +25160,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         `lane` 是这次挑中的话题线（见 LANE_DESC）；空串表示不启用，
         沿用 0.4.0 的旧走向。
         """
-        persona_sp = await self._persona_system_prompt(umo)
+        generation = self._generation_for(umo)
+        persona_sp = await generation.prepare("人设", self._persona_system_prompt, umo)
         blocks = self._delivery_blocks(umo, persona_sp, regular=special_item is None)
         st = self.state
         is_grp = self._is_group(umo)
@@ -25302,7 +25362,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if external_activities is not None:
                 ext_entries = list(external_activities)
             else:
-                ext_entries = await self._collect_external_activities(umo, now_dt=now)
+                ext_entries = await generation.prepare("外部活动", self._collect_external_activities, umo, now_dt=now, default=[])
         activity_proactive = bool(ext_entries and activity_adapters_mod is not None)
         memory_block = (
             ""
@@ -25314,7 +25374,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 or nap_check_proactive
                 or activity_proactive
             )
-            else await self._proactive_memory_block(umo, kind)
+            else await generation.prepare("记忆召回", self._proactive_memory_block, umo, kind)
         )
         adapt_pro = (
             self._adapt_prompt_pronouns_only if is_grp else self._adapt_prompt
@@ -25475,8 +25535,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 私聊优先用带 ts 的 recent；完全没有记录才退回 AstrBot 历史。
         # 群聊绝不回退私聊 recent，避免私聊过往外溢进公开群。
         # 历史没有时间戳时会标 [时间不详]，不会假装知道“刚刚”。
-        transcript = await self._real_transcript(
-            umo, limit=PROACTIVE_TRANSCRIPT_LIMIT, now=now
+        transcript = await generation.prepare(
+            "近期对话", self._real_transcript, umo, limit=PROACTIVE_TRANSCRIPT_LIMIT, now=now
         )
         if not transcript and not is_grp:
             transcript = self._recent_transcript(
@@ -25633,169 +25693,80 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         system_prompt = "\n\n".join(b for b in blocks if b) or None
 
-        def clean_reply(raw: str) -> str:
-            return _clean_llm_reply(raw)
+        max_len = 80 if (dream_proactive or morning_with_dream) else (75 if activity_proactive else 60)
 
-        async def ask_llm(ask_prompt: str) -> str:
-            resp = await self._call_proactive_llm(
-                provider,
-                prompt=ask_prompt,
-                system_prompt=system_prompt,
-            )
-            self._commit_mood_injection(mood_receipt)
-            return clean_reply(getattr(resp, "completion_text", "") or "")
-
-        try:
-            provider = await self._get_using_provider_compat(umo)
-            if provider is None:
-                raise RuntimeError("no provider")
-            text = await ask_llm(prompt)
-            if not text:
-                raise RuntimeError("empty draft")
-            max_len = (
-                80
-                if (dream_proactive or morning_with_dream)
-                else (75 if activity_proactive else 60)
-            )
-            reason = ""
+        def check_draft(text: str) -> str:
             if len(text) > max_len:
-                reason = f"超过 {max_len} 字"
-            else:
-                reason = self._draft_conflict(
-                    text,
-                    timeline_rows,
-                    last_text,
-                    allow_sleep_catch=allow_sleep_catch,
-                    allow_nap_check=nap_check_proactive,
-                    allow_dream=(dream_proactive or morning_with_dream),
-                    allow_morning=morning_proactive,
-                    allow_external_activity=activity_proactive,
-                    use_owner_call=not is_grp,
-                )
-            if not reason:
-                if activity_proactive and used_activity_ids is not None:
-                    used_activity_ids.extend(
-                        e.activity_id for e in ext_entries if getattr(e, "activity_id", "")
-                    )
-                return text, bool(memory_block)
+                return f"超过 {max_len} 字"
+            return self._draft_conflict(
+                text, timeline_rows, last_text,
+                allow_sleep_catch=allow_sleep_catch,
+                allow_nap_check=nap_check_proactive,
+                allow_dream=(dream_proactive or morning_with_dream),
+                allow_morning=morning_proactive,
+                allow_external_activity=activity_proactive,
+                use_owner_call=not is_grp,
+            )
 
-            self._dbg("主动草稿自检未过（%s），重写一次：%s", reason, text[:40])
-            retry_prompt = (
-                prompt
-                + f"\n\n你刚才写的是：「{text[:80]}」\n"
-                + f"这句的问题：{reason}。\n"
-                + "请重写一条，必须避开这个问题；不要解释，只输出重写后的那句话。"
-            )
-            retry = await ask_llm(retry_prompt)
-            if (
-                retry
-                and len(retry) <= max_len
-                and not self._draft_conflict(
-                    retry,
-                    timeline_rows,
-                    last_text,
-                    allow_sleep_catch=allow_sleep_catch,
-                    allow_nap_check=nap_check_proactive,
-                    allow_dream=(dream_proactive or morning_with_dream),
-                    allow_morning=morning_proactive,
-                    allow_external_activity=activity_proactive,
-                    use_owner_call=not is_grp,
-                )
-            ):
-                if activity_proactive and used_activity_ids is not None:
-                    used_activity_ids.extend(
-                        e.activity_id for e in ext_entries if getattr(e, "activity_id", "")
-                    )
-                return retry, bool(memory_block)
-            self._dbg("重写后仍不合规，用兜底台词：%s", retry[:40])
-        except Exception as e:
-            logger.warning("[鱼的心] 生成主动消息失败，用兜底台词: %s", _fmt_exc(e))
+        if self._proactive_quiet(umo):
+            self._dbg("[主动消息] 对方明确要求暂不打扰，取消发送")
+            return "", False
+
+        label = "特别日" if special_item is not None else (
+            "午睡轻问" if nap_check_proactive else KIND_CN.get(kind, "普通") + "/" + LANE_CN.get(lane, "日常")
+        )
+        text = await generation.draft(
+            self, umo, label, prompt, system_prompt, mood_receipt, check_draft
+        )
+        if text is not None:
+            if activity_proactive and used_activity_ids is not None:
+                used_activity_ids.extend(e.activity_id for e in ext_entries if getattr(e, "activity_id", ""))
+            return text, bool(memory_block)
+
+        def dedicated(lines, *, shuffle=False):
+            return self._pick_local_line(umo, lines, check_draft, shuffle=shuffle), False
+
         if special_item is not None and special_days_mod is not None:
-            return special_days_mod.fallback_wish_line(special_item, met_days=met_days), False
+            return dedicated([special_days_mod.fallback_wish_line(special_item, met_days=met_days)])
         if nap_check_proactive:
-            nap_part = self._daypart(now)
-            nap_fb = (
-                f"现在都{nap_part}啦，你午觉还没睡醒呀",
-                f"睡这么久还没醒吗，醒了记得叫我呀",
-            )
-            for cand in nap_fb:
-                if cand != last_text and not self._draft_conflict(
-                    cand, timeline_rows, last_text, allow_nap_check=True
-                ):
-                    return cand, False
-            return nap_fb[0], False
+            return dedicated((
+                f"现在都{self._daypart(now)}啦，你午觉还没睡醒呀",
+                "睡这么久还没醒吗，醒了记得叫我呀",
+            ))
         if morning_proactive and morning_mod is not None:
-            m_fb = morning_mod.pick_fallback(
-                is_group=is_grp,
-                mode=morning_mode,
-                sleep_info=morning_sleep_info,
-                intimate=False if is_grp else morning_intimate,
-                dream_state=None if is_grp else morning_dream_state,
-                last_text=last_text,
-            )
-            if m_fb and not self._draft_conflict(
-                m_fb,
-                timeline_rows,
-                last_text,
-                allow_dream=morning_with_dream,
-                allow_morning=True,
-            ):
-                return m_fb, False
-            if m_fb:
-                m_fb2 = morning_mod.pick_fallback(
-                    is_group=is_grp,
-                    mode=morning_mode,
-                    sleep_info=morning_sleep_info,
+            previous = last_text
+            for dream in (morning_dream_state, None):
+                line = morning_mod.pick_fallback(
+                    is_group=is_grp, mode=morning_mode, sleep_info=morning_sleep_info,
                     intimate=False if is_grp else morning_intimate,
-                    dream_state=None,
-                    last_text=m_fb,
+                    dream_state=None if is_grp else dream, last_text=previous,
                 )
-                if m_fb2 and not self._draft_conflict(
-                    m_fb2,
-                    timeline_rows,
-                    last_text,
-                    allow_morning=True,
-                ):
-                    return m_fb2, False
-                return m_fb, False
+                if line and dedicated([line])[0]:
+                    return line, False
+                previous = line or previous
+            return "", False
         if dream_proactive:
             d_obj = self._dream_state()
             d_label = str(d_obj.get("label") or "奇怪的梦")
             d_when = "刚才补睡" if (d_obj.get("snapshot") or {}).get("nap") else "昨晚"
-            dream_fb = (
+            return dedicated((
                 f"{d_when}做了个{d_label}，醒来迷迷糊糊还记得一点，好想跟你说说",
                 f"刚刚想起来{d_when}做了个{d_label}，虽然只是梦但醒来脑子里一直在转",
-            )
-            for cand in dream_fb:
-                if cand != last_text and not self._draft_conflict(
-                    cand, timeline_rows, last_text, allow_dream=True
-                ):
-                    return cand, False
-            return dream_fb[0], False
+            ))
         if unsat_proactive:
             u_lines = (
                 ("好想被你按在怀里抱紧不放，快过来嘛", "憋得心痒痒的，好想被你欺负一下")
                 if unsat_mode == "be_pushed"
                 else ("快过来嘛，我现在特别想把你按住抱紧", "忍不太住了，好想现在就把你拉到身边")
             )
-            u_pool = [
-                x for x in u_lines
-                if x != last_text and not self._draft_conflict(x, timeline_rows, last_text)
-            ]
-            if u_pool:
-                return random.choice(u_pool), False
+            return dedicated(u_lines, shuffle=True)
         if doubt_proactive and doubt_mod is not None:
-            d_lines = doubt_mod.fallback_proactive_lines(self._doubt_kind())
-            d_pool = [
-                x for x in d_lines
-                if x != last_text
-                and not self._draft_conflict(
-                    x, timeline_rows, last_text, allow_sleep_catch=allow_sleep_catch
-                )
-            ]
-            if d_pool:
-                return random.choice(d_pool), False
-        return self._pick_fallback(kind, timeline_rows, lane=lane, last=last_text), False
+            return dedicated(doubt_mod.fallback_proactive_lines(self._doubt_kind()), shuffle=True)
+        return self._pick_fallback(
+            kind, timeline_rows, lane=lane, last=last_text, umo=umo,
+            contextual=not (is_angry or unfulfilled_debt_proactive or allow_sleep_catch)
+            and (cur_mode if is_grp else owner_mode) == MODE_CALM,
+        ), False
 
     @staticmethod
     def _extract_persona_prompt(persona: Any) -> str:
@@ -30094,8 +30065,34 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return {}
         return dict(self._pref_outgoing(umo, time.time(), regular=regular, bedtime=bedtime))
 
+    def _proactive_checkpoint(self, umo: str) -> tuple:
+        st = self.state
+        group = self._is_group(umo)
+        recent = self._scope_recent(umo)
+        latest = next((r for r in reversed(recent) if r.get("r") in ("owner", "user")), {})
+        return (
+            id(st), self._current_persona_id(), st.get("last_private_msg"),
+            st.get("last_owner_group_msg") if group else None,
+            latest.get("ts"), st.get("last_proactive"),
+            (st.get("chat_checkin") or {}).get("last_sent_ts"),
+            (st.get("goodnight_notice") or {}).get("last_sent_ts"),
+            (st.get("doubt_meta") or {}).get("sleep_catch_dm_last_ts"),
+        )
+
+    def _reroute_plan(self, plan: dict, umo: str) -> dict:
+        # 换收件人只继承计时，不带入原会话的提示、台词或偏好凭据。
+        generation = plan.get("_generation")
+        if generation and not generation.failure and generation.remaining() < 3.0:
+            generation.stage = "回落群聊"
+            generation.failure = "回落时间不足"
+        return {"_generation": generation, "_before": self._proactive_checkpoint(umo)}
+
     async def _compose_delivery(self, plan: dict, generator, umo: str, *args, **kwargs):
         """一次选人只生成一份偏好提示，生成、重写和发送共用同一份时效凭据。"""
+        if not plan.get("_generation"):
+            plan["_generation"] = _ProactiveGeneration(self._proactive_generation_timeout())
+        if "_before" not in plan:
+            plan["_before"] = self._proactive_checkpoint(umo)
         saved = self._delivery_ctx.set({"umo": umo, "plan": plan})
         try:
             return await generator(umo, *args, **kwargs)
@@ -30202,6 +30199,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         media_meta: dict | None = None,
     ) -> bool:
         """代发只能确认整体结果。内置发送逐段收据，不把未送出的动作写入成长或历史。"""
+        if "_before" in plan and plan["_before"] != self._proactive_checkpoint(umo):
+            plan["cancelled"] = True
+            self._dbg("[主动消息] 取消发送，生成期间有新消息或会话已变化")
+            return False
         token = plan.get("token")
         if (
             (self._is_group(umo) and plan.get("private"))
@@ -30234,6 +30235,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         plan["sent"] = sent
         plan["reference"] = sent[:120]
         plan["log_preview"] = sent[:40]
+        self._remember_sent_text(umo, sent, plan)
         if token is not None and not plan.get("cancelled") and self._pref_valid(token):
             self._pref_delivered(token, sent, time.time())
         return True
