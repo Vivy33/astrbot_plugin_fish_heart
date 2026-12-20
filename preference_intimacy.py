@@ -319,8 +319,16 @@ def terms(text, *, boundaries=False):
 
 def observed(text):
     """只接受她当前主动做出的行为，不从背景物品、愿望和对方的动作取证。"""
-    if _UNREAL.search(text) or not re.search(r'我|你', text):
+    if _UNREAL.search(text):
         return []
+    if not re.search(r'我|你', text):
+        # 「调暗了灯光」一类省主语的已完成动作必须整句命中。双人动作仍需核实对象。
+        step = re.sub(r'^(?:又|再|慢慢地?|轻轻地?|悄悄地?)', '', text)
+        if '了' not in step:
+            return []
+        return [k for k in ('x_light', 'x_outfit', 'x_stockings', 'x_cosplay', 'x_collar',
+                            'x_lead', 'x_vary', 'x_soft', 'x_firm', 'x_faster')
+                if _ACTIONS[k].fullmatch(step)]
     result = []
     for key in terms(text):
         if (key.startswith('var:') or key in (
@@ -332,7 +340,7 @@ def observed(text):
         if key == 'x_lead' and '你来主导' in text:
             continue
         if key in ('x_side', 'x_face', 'x_top', 'x_rear', 'x_oral', 'x_penetration') and not re.search(
-                r'和你|与你|给你|为你|替你|帮你|对你|[在到]你|贴着你|搂着你|抱着你|进入了?你|插入了?你|'
+                r'和你|与你|给你|为你|替你|帮你|对你|[在到]你|贴着你|贴合你|搂着你|抱着你|进入了?你|插入了?你|'
                 r'我.{0,6}(?:换成|换到|改成|换了|采取|采用|转为|转身|进行|开始|跨坐)', text):
             continue
         result.append(key)

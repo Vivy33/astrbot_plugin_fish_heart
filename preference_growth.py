@@ -143,7 +143,12 @@ def actions(text):
 def _boundary_keys(clause, adult, *, limit=False):
     """提取分句中的具体高亲密方式与日常动作键，避免重叠重复计数。"""
     specific = ix.boundary_terms(clause, adult, limit=limit)
-    keys = specific + actions(ix.replace_terms(clause, specific))
+    rest = ix.replace_terms(clause, specific)
+    keys = specific + actions(rest)
+    if limit:
+        for key, _ in _embraces_to_me(rest):
+            if key not in keys:
+                keys.append(key)
     high = adult or re.search(r'亲密|床上|事前|事后|前戏', clause)
     if limit and not high and ix.unrelated(clause):
         return [k for k in keys if k != 'pace']
@@ -253,7 +258,10 @@ def _merge_action_blocks(text):
 
 def _key_spans(clause, key):
     if key in _VERB_RES:
-        return [m.span() for m in _VERB_RES[key].finditer(clause)]
+        spans = [m.span() for m in _VERB_RES[key].finditer(clause)]
+        if key in _HUGS:
+            spans.extend(span for action, span in _embraces_to_me(clause) if action == key)
+        return spans
     place, action = ix.setting_parts(key)
     if place:
         spans = []
@@ -769,16 +777,38 @@ _OTHER_ACTOR = re.compile(
     r'[我她他]的(?:手|耳边|名字|昵称|头|脸|肩|腰|背)|在[我她他]耳边|自己(?:的|抱|牵|摸)'
 )
 _CUT = re.compile(r'[，,。；;！!\n、（）()*]|(?<=[?？])')
-_REQUEST = re.compile(r'^(?:你|请|想让你|希望你|来|可以|能不能|快|可不可以|帮我|亲爱的|现在|今天|这次|再|也|好想|要你|我想要|我想让你|想要|我想你|还是|继续|多|给我|给|主动|从背后|从正面|先|轻轻|好好|就|只)*'
-                      r'(?:抱|牵|握|摸|亲|吻|搂|陪|听|哄|安慰|夸|拍|叫|喊|唤|在我|贴|靠|放慢|带着|敲|画|写|逗|撩|和我|说晚安|对我|揉|抚|从后面|低声|轻声|小声|凑)')
+_REQUEST = re.compile(
+    r'^(?:你|请|想让你|希望你|来|可以|能不能|快|可不可以|帮我|亲爱的|现在|今天|这次|再|也|好想|要你|'
+    r'我想要|我想让你|想要|我想你|还是|继续|多|给我|给|主动|从背后|从身后|从正面|面对面|先|轻轻|好好|就|只)*'
+    r'(?:抱|拥抱|牵|握|摸|亲|吻|搂|陪|听|哄|安慰|夸|拍|叫|喊|唤|在我|贴|靠|放慢|带着|敲|画|写|逗|撩|'
+    r'和我|说晚安|对我|揉|轻抚|抚|从后面|低声|轻声|小声|凑)'
+)
+# 「那我想要小汐抱抱我」中的称呼只用于识别请求，不作为行动证据，也不保存。
+_NAMED_REQUEST = re.compile(
+    r'^(?:那就?)?(?:我?想要|我?想让|能不能让|好想要|我?希望)'
+    r'(?:(?![他她它猫狗]|别人|自己|朋友|同事|同学|室友|家人|妈妈|爸爸|让|被|给)[\u4e00-\u9fffA-Za-z]){0,4}?'
+    r'(?:从背后|从身后|从正面|面对面|轻轻)?'
+    r'(?:拥?抱|搂|亲|吻|牵|握|摸|揉|拍|抚|陪|听|哄|夸|叫|喊|唤|逗|安慰|轻抚|靠在|在)[一下住紧着起好抱亲牵握摸揉拍陪听哄夸逗]{0,3}我'
+)
+_ASK_FOR = re.compile(
+    r'(?:那就?)?(?:我?想要|我要|来|(?:能|可以)?给我|我?好?想被你?)(?:一?[个次])?'
+    r'(?:(?P<hug>拥抱|抱抱)|(?P<kiss>亲亲|吻))[呀啊嘛呢吗？?]*'
+)
+_PET_NAME = r'(?:宝贝|宝宝|亲爱的|乖乖|哥哥|姐姐|老公|老婆)'
+_OTHER_REQUEST = re.compile(
+    r'(?:抱|搂|亲|吻|牵|握|摸|揉|拍|抚|陪|听|哄|夸|逗)(?:住|紧|着|起|了|一[下口])?'
+    r'(?:[他她它]|自己|别人|[你我](?:的|家的?)?(?:小?猫|小?狗|宠物|朋友|同事|同学|室友|哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|玩偶|娃娃|抱枕))'
+)
 _TARGETLESS = {'goodnight', 'pace'}
 _HUGS = {'hug', 'back_hug', 'front_hug'}
 
 
-def _parts(text, *, mark_gaps=False):
+def _parts(text, *, mark_gaps=False, for_actions=False):
     # 引号内的转述不取证，保留独立的括号动作。
     text = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"', '', str(text or '')[:5000])
     for raw in re.split(r'[。；;！!\n]', text):
+        if for_actions:
+            yield None
         if _REPORTED.search(raw):
             if mark_gaps:
                 yield ''
@@ -787,7 +817,8 @@ def _parts(text, *, mark_gaps=False):
             part = part.strip(' ~～.…—-[]【】')
             if not part:
                 continue
-            if not _NEGATIVE.search(part):
+            # 只有 TA 的整句「没有松开手」可以延续拥抱线索，其他否定照常截断。
+            if not _NEGATIVE.search(part) or (for_actions and _HUG_PAUSE.fullmatch(part)):
                 yield part
             elif mark_gaps:
                 yield ''
@@ -819,15 +850,23 @@ def _specific_targets(keys):
 def requests(text):
     result = set()
     for part in _parts(text):
+        if ask := _ASK_FOR.fullmatch(part):
+            result.add(ask.lastgroup)
+            continue
+        if _OTHER_REQUEST.search(part):
+            continue
         if (not re.search(r'喜欢|习惯|刚才|刚刚|反感|了我|我来|我也|我主动|我给你|我帮你', part)
                 and re.search(r'^(?:你|请|想让你|我?希望你|我要你|能不能|可以|要不|帮我|给我|我想|换|穿|戴|系|套|披|留|来|再|用|快|慢|把|和我|主动|继续|加|放|轻|重|让|试|做|跟|在|侧|对我|为我)', part)):
             req_hits = ix.terms(part, boundaries=True)
             if 'x_ribbon' in req_hits:
                 req_hits = [k for k in req_hits if not k.startswith('x_tool_')]
             result.update(req_hits)
-        if _REQUEST.search(part[:80]) and not re.search(r'喜欢|一直|习惯|反感|刚才|过我|了我|你说|抱你|回握|回抱', part):
+        if ((_REQUEST.match(part[:80]) or _NAMED_REQUEST.match(part))
+                and not re.search(r'喜欢|一直|习惯|反感|刚才|过我|了我|你说|抱你|回握|回抱', part)):
             candidate = _novel(part)
             result.update(_keys(part) if not candidate else {base(candidate)})
+            if re.search(r'[叫喊唤]我一声' + _PET_NAME, part):
+                result.add('name')
     return result
 
 
@@ -854,25 +893,205 @@ def offered(key, keys):
     return all(k in keys for k in key.split('>')[0].split('+'))
 
 
-def _action_parts(text, kind):
-    for part in _parts(ix.join_phase(text.replace('鱼主', '你'))):
-        if (_WANT.search(part) or _OTHER_ACTOR.search(part)
-                or re.search(r'[?？]|吗|么|怎么办|每次|总是|平时|也许|可能|会不会|我会|会去|会再|让我|提醒|注意|请|应该', part)):
+# 对象和动作可以分在相邻两句。只传递明确指向的动作类别，不把整段拼在一起，
+# 也不把「你」补进原文，防止跨句串上地点、亲密方式或其他对象。
+_ACTION_CUES = {
+    'hug': r'(?:向|朝|对着)你(?:伸出|张开|展开)(?:双臂|手臂|双手)|(?:走|凑|贴|蹭)到你(?:身边|跟前)',
+    'back_hug': r'(?:绕|走|来到|站|挪|溜)(?:到|在)?你(?:的)?(?:身后|背后|后面)',
+    'front_hug': r'(?:走|来到|站|挪)(?:到|在)?你(?:的)?(?:面前|正面)|和你面对面',
+    'hand': r'(?:向|朝)你伸出手|(?:接过|碰到|伸向|拉过|托起|碰了碰)你的?(?:小?手|手指|指尖)|你把手递给我|走到你身边',
+    'pat': r'(?:放在|落在|搭在|贴上|覆上)你的?(?:后?背上?|肩背|肩膀|肩上)',
+    'head': r'(?:放在|落在|搭在|覆上|伸向|贴上)你的?(?:头上|头顶|脑袋上?|发顶|头发|发间)',
+    'whisper': r'(?:到|在|近|贴着|靠着)你的?耳(?:边|畔|旁|朵)',
+    'company': r'(?:坐在|坐到|靠在|靠着|待在|留在)你的?(?:身边|身旁|肩上|旁边)',
+    'listen': r'你(?:慢慢|接着|继续|尽管)(?:讲|说)吧?|^你?[讲说]吧',
+    'caress': r'(?:捧着|捧住|托着|抬起|贴上|落在|放在)你的?(?:脸颊?|面颊|侧脸|手背)上?',
+    'kiss': r'(?:捧着|捧住|凑到|靠近|在|贴近)你的?(?:脸颊?|侧脸|额头|眉心|唇边|嘴唇)(?:上|边|旁)?',
+}
+_ACTION_CUES = {k: re.compile('(?:' + v + r')$') for k, v in _ACTION_CUES.items()}
+_SHORT_ACTION = re.compile(
+    r'(?:我就?(?:在这[儿里])?)?(?:伸手|用手|指尖|指腹|低头|再|又|就)?'
+    r'(?:轻轻地?|紧紧地?|静静地?|安静地?|温柔地?|认真地?|慢慢地?|悄悄地?|轻声|一下下地?)?'
+    r'(?:(?P<hug>抱紧|抱住|抱好|抱上|搂紧|搂住|环抱住|抱了抱|抱抱)'
+    r'|(?P<hand>牵住|牵紧|牵好|牵起了?手|握紧|握住|握了握|十指(?:相|紧|交)?扣)'
+    r'|(?P<pat>轻?拍(?:了拍|拍|两下|了两下|了几下)(?:后?背)?)'
+    r'|(?P<head>摸摸头?|摸了摸头?|揉了揉|揉揉头?|顺了顺头发)'
+    r'|(?P<whisper>(?:(?:低声|小声|悄悄|压低声音)(?:说|唤|喊|叫)|低语|呢喃|耳语|说了?(?:句|一句)?悄悄话)[^他她它]{0,12})'
+    r'|(?P<company>陪着|陪在身边|陪在这里|陪在这儿)'
+    r'|(?P<listen>听着|在听|倾听着|在听着)'
+    r'|(?P<lean>靠过来|靠上来|贴过来|挨过来)'
+    r'|(?P<praise>(?:做得|干得|表现得)(?:很|真|太|非常)(?:棒|好|出色))'
+    r'|(?P<tease>(?:故意|俏皮地?)?逗了(?:逗|一下))'
+    r'|(?P<caress>轻?抚过|轻?抚了抚|抚摸着|摩挲着?)'
+    r'|(?P<comfort>哄着|哄了哄|安慰着)|(?P<lull>哄睡|哄着入睡)'
+    r'|(?P<kiss>亲了亲|吻了吻|亲亲|(?:亲|吻)了?一[口下]|亲上|吻上))'
+    r'[了啦呢呀哦哟啊嘛]*'
+)
+_PRAISE = re.compile(
+    r'你(?:今天|这次|刚才|已经)?(?:真的?|实在|也|做得|干得|表现得|一直都)?'
+    r'(?:真|很|太|好|特别|非常|超级|真是)?(?:棒|厉害|优秀|出色|了不起|能干|出彩|做得很好)[啦了呀啊哦呢]*'
+)
+
+
+def _embrace_pattern(target, actor):
+    """回复中的「圈住你的腰」和用户拒绝的「圈住我的腰」共用动作和身体部位。"""
+    return re.compile(
+        rf'(?:圈|环|揽|勾)(?:住|着|上)了?{target}的?(?:脖子|脖颈|颈项|肩膀|双肩|腰间|腰身|腰|后背)(?!带|包|链|上挂)'
+        rf'|{actor}挂(?:在|到|上)?了?{target}的?身上|(?:和|与){target}相拥'
+        rf'|(?:把|将){target}(?:紧紧地?)?(?:揽|拥|圈|拉)(?:进|在|入)怀里'
+    )
+
+
+_EMBRACE = _embrace_pattern('你', r'(?:整个人|我)(?:都)?')
+_EMBRACE_ME = _embrace_pattern('我', r'(?:(?:整个人|你)(?:都)?|(?<=[别要再许准止欢感厌]))')
+
+
+def _embraces_to_me(clause):
+    """定向拒绝只撤回同一对象、同一方向的动作。否定范围仍按原文位置核对。"""
+    for match in _EMBRACE_ME.finditer(clause):
+        before = clause[:match.start()]
+        if re.search(r'(?:[他她它]|别人|同事|朋友|小?猫|小?狗|围巾|项链)(?:从(?:背后|身后|正面))?(?:轻轻地?|伸手)?$', before):
             continue
-        if kind == 'xp' and part.startswith('我') and _LINK.search(part) and ix.terms(part):
+        key = 'hug'
+        direction = re.search(r'(背后|身后|后面|正面|面对面)(?:轻轻地?|伸手|紧紧地?)*$', before)
+        if direction:
+            key = 'front_hug' if direction[1] in ('正面', '面对面') else 'back_hug'
+        yield key, match.span()
+
+
+_OTHER_TARGET = re.compile(
+    r'^(?:小?猫|小?狗|朋友|同事|室友|妈妈|爸爸|哥哥|姐姐)(?:伸手|抬手|抱|搂|环|圈|亲|吻|拉|牵|摸|拍)|'
+    r'(?:把|将|抱|搂|牵|握|夸|亲|吻|摸|揉|拍|抚|陪)(?:紧|住|起|着|了|奖|过|了下|了把|了拍|了摸|了揉)*'
+    r'你(?:的|家的?|给我的)(?:小?猫|小?狗|宠物|玩偶|娃娃|抱枕|枕头|外套|毛毯|手机|手柄|背包|朋友|同事|家人|同学|室友|妹妹|弟弟|姐姐|哥哥)'
+)
+_NOT_ACTING = re.compile(
+    r'^(?:然后|此时|这时)?她|[?？]|吗|么|每次|总是|平时|也许|可能|会不会|我会|会去|会再|让我|提醒|注意|请|应该|'
+    r'一会儿?(?:再|给|帮|抱|牵|亲)|等会儿?|等下|待会儿?|我(?:也|就|正)?要|并未|尚未|不曾|还没(?!有?松开?(?:你的?)?手)|'
+    r'(?:没|不)(?:再|曾)?(?:伸手|抬手|用手|轻轻|紧紧|环|圈|勾|挂|揽|搂|握|揉|拍|陪|哄|夸|吻|抚|在你|向你)'
+)
+_ACK = re.compile(r'好[的呀啊啦嘞]?|嗯+|(?:我?这就)?来啦?|我来啦|当然(?:可以)?|可以|这还不简单')
+_HUG_PAUSE = re.compile(r'我?(?:低下头|闭上眼睛|笑了笑|(?:始终|一直|仍然|依然|依旧|还)?没有?松开?(?:你的?)?手)')
+_ACTOR_CHANGE = re.compile(
+    r'^(?:然后|此时|这时|接着|而)?(?:你|他|她|别人|(?:[你我他她]的?)?(?:小?猫|小?狗|朋友|同学|同事|室友|'
+    r'哥哥|姐姐|妈妈|爸爸)|小(?!心|声|步)[\u4e00-\u9fff]{1,2})'
+    r'(?:也|又|先|就|正|慢慢地?|轻轻地?)?(?:从|走|起|站|转|坐|蹲|跑|跳|进|推|拿|伸|抬|拉|抱|搂|环|圈|握|牵|摸|亲|吻|拍|靠|把|将)'
+)
+_OBJECT_THEN = re.compile(r'(?:之后|以后|然后|后|再|接着|随即|顺手|就又|又)(?=.{0,16}你)')
+_MOTION_PREFIX = re.compile(
+    r'(?:我|我的(?=双臂|手臂))?(?:轻轻地?|紧紧地?|温柔地?|慢慢地?|悄悄地?|轻声|顺势|伸手|抬手|'
+    r'(?:用|张开|伸出)?(?:双臂|手臂|双手)|仍然|仍旧|依然|一直|已经|还在|又|再|就|也|先|才|主动|'
+    r'从(?:你的?)?(?:背后|身后|正面)|面对面){0,6}'
+)
+_DIRECT_MOTIONS = {
+    'hug': _EMBRACE,
+    'hand': re.compile(r'(?:和你|与你|跟你|你的?手)十指紧扣'),
+    'lean': re.compile(r'(?:靠上|靠着|倚在|倚着|挨着|(?:脑袋|头)搁在)了?你的?(?:肩膀|肩头|肩上|身旁|身边|怀里)'),
+    'name': re.compile(r'[叫唤喊]了?你一声' + _PET_NAME),
+}
+_SPOKEN_WORDS = re.compile(r'我?(?:轻声|小声|低声)?说了(?:一?句|几句)[^他她它]{0,12}')
+
+
+def _stage_action(match):
+    # 动作描写中的「（靠过来）」有明确施事，正文中的「靠过来」可能是在叫对方。
+    block = match[0]
+    body = block[1:-1].strip()
+    if _SHORT_ACTION.fullmatch(body) and not body.startswith('我'):
+        return block[0] + '我' + body + block[-1]
+    return re.sub(r'^([（(*])\s*[她他](?!说|们|的)(?=.{0,32}你)', r'\1我', block)
+
+
+def _hug_direction(part, previous=()):
+    if re.search(r'背后|身后|后面', part):
+        return 'back_hug'
+    if re.search(r'面对面|正面|面前', part):
+        return 'front_hug'
+    return next((k for k in ('back_hug', 'front_hug') if previous and k in previous), 'hug')
+
+
+def _action_parts(text):
+    text = _ACTION_BLOCK.sub(_stage_action, text[:5000].replace('鱼主', '你'))
+    # 直接邀请对方开口，不能被当作「你说……」引述。
+    text = re.sub(r'(^|[。；;！!\n])你说吧(?=[，,]我(?:在|认真|听))', r'\1说吧', text)
+    # 明说是别人做的，或还在计划中，后接的省主语动作不能默认算给 TA。
+    blocked = False
+    for part in _parts(ix.join_phase(text), mark_gaps=True, for_actions=True):
+        if part is None:
+            blocked = False
+            continue
+        if _ACK.fullmatch(part):
+            yield part
+            continue
+        blocked = bool((blocked and not part.startswith('我'))
+                       or (_ACTOR_CHANGE.match(part) and part != '你把手递给我')
+                       or re.search(r'^我?(?:也|还|很|好)?(?:想(?!你[呀啊啦了]*$)|希望|打算|准备|会|要)', part))
+        if (not part or blocked or _WANT.search(part) and not re.fullmatch(
+                r'我?(?:轻声|小声|低声)?说了(?:一?句)我?喜欢你[呀啊啦]?', part)
+                or _NOT_ACTING.search(part)
+                or (_OTHER_ACTOR.search(part) and not (_PRAISE.fullmatch(part)
+                    or _ACTION_CUES['listen'].fullmatch(part) or part == '你把手递给我'))):
+            yield ''
+            continue
+        other = _OTHER_TARGET.search(part)
+        if other:
+            # 「把你的手机放下后抱住你」只取后一个谓语，不能把手机当作上一动作的对象传递。
+            link = _OBJECT_THEN.search(part, other.end()) if other[0].startswith(('把', '将')) else None
+            yield ''
+            if not link or _OTHER_TARGET.search(part, link.end()):
+                continue
+            part = part[link.end():]
+            if _OTHER_ACTOR.search(part) or _ACTOR_CHANGE.match(part):
+                continue
+        if _LINK.search(part):
             # 同一主语的两个动作保留独立编号，仍由复核判断是否组成偏好。
-            pair = re.fullmatch(r'我(?:一边(.+?)一边(.+)|先(.+?)再(.+))', part)
+            pair = re.fullmatch(r'我?(?:一边(.+?)一边(.+)|先(.+?)再(.+)|(.+?)同时(.+))', part)
             if pair:
                 for step in pair.groups():
-                    if step and not _OTHER_ACTOR.search(step):
-                        yield '我' + step.removeprefix('我')
+                    if step and not _OTHER_ACTOR.search(step) and not _ACTOR_CHANGE.match(step):
+                        yield '我' + step.removeprefix('我') if part.startswith('我') else step
                 continue
         yield part
 
 
-def _observed(text, kind, settings=None):
+def _short_reply(part, cues, *, adjacent):
+    """仅核对完整短答，不凭引导或意愿推测已发生的动作。"""
+    if _PRAISE.fullmatch(part):
+        return 'praise'
+    if not cues:
+        return ''
+    if 'name' in cues and re.fullmatch(_PET_NAME + r'[呀啊哦]*', part):
+        return 'name'
+    if adjacent and 'whisper' in cues and _SPOKEN_WORDS.fullmatch(part):
+        return 'whisper'
+    short = _SHORT_ACTION.fullmatch(part)
+    if not short:
+        return ''
+    key = short.lastgroup
+    # 「握紧，别松手」「靠过来，我告诉你」「听着」也可能是在指挥对方。
+    if key in ('hug', 'hand', 'lean', 'listen', 'kiss') and re.fullmatch(
+            r'(?:轻轻地?|紧紧地?|再|就)?(?:抱紧|抱住|抱好|搂紧|搂住|牵住|牵紧|牵好|握紧|握住|靠过来|靠上来|贴过来|挨过来|听着|亲一口|亲一下)[呀啊哦嘛]*', part):
+        return ''
+    if key == 'whisper' and re.search(r'说(?:吧|实话|说看|什么|不出)', part):
+        return ''
+    if key == 'hug' and _HUGS.intersection(cues):
+        return 'hug'
+    return key if key in cues else ''
+
+
+def _observed(text, kind, settings=None, *, requested=()):
     found = {}
-    for part in _action_parts(text, kind):
+    # 本轮明确请求可以补首个短答的对象。换话题、换对象、否定或转述都会截断。
+    cues = None
+    for part in _action_parts(text):
+        if not part:
+            cues = set()
+            continue
+        if cues is None and _ACK.fullmatch(part):
+            continue
+        if cues and _HUG_PAUSE.fullmatch(part) and _HUGS.intersection(cues):
+            cues = cues.intersection(_HUGS)
+            continue
+        previous = cues
+        cues = {k for k, pat in _ACTION_CUES.items() if pat.search(part)}
         # 具体方式优先。未授权、非成人场景、被动描述都不回退成日常亲吻或轻抚。
         if (ix.terms(part) if kind == 'xp' else ix.explicit(part)):
             if kind == 'xp':
@@ -882,19 +1101,37 @@ def _observed(text, kind, settings=None):
                         settings[action] = ix.settings(part)
                     found[action] = action
             continue
+        short = _short_reply(part, requested if previous is None else previous, adjacent=previous is not None)
+        # 统一按原文位置合并词表与补充动作，避免「先牵手再环腰」被倒序结算。
+        positions = {short: 0} if short else {}
         keys = _keys(part)
+        if _HUGS.intersection(keys) and not _VERB_RES['hug'].search(part):
+            keys.difference_update(_HUGS)
+        for match in _WORD.finditer(part):
+            if match.lastgroup in keys and ('你' in part or match.lastgroup in _TARGETLESS):
+                positions.setdefault(match.lastgroup, match.start())
+        for key, pattern in _DIRECT_MOTIONS.items():
+            match = pattern.search(part)
+            if match and (key != 'hug' or _MOTION_PREFIX.fullmatch(part, 0, match.start())):
+                positions.setdefault(key, match.start())
+        if 'whisper' in keys:
+            positions.pop('name', None)
+        # 请求只补对象。方向必须来自 TA 的实际动作或紧邻的铺垫。
+        if 'hug' in positions:
+            pos = positions.pop('hug')
+            positions.setdefault(_hug_direction(part, previous), pos)
         novel = _novel(part) if kind == 'xp' and '你' in part else ''
         if novel:
             found[base(novel)] = novel
-            keys.discard('rhythm')
-        for key in actions(part):
-            if key not in keys or key not in _POOLS[kind]:
-                continue
-            if '你' not in part and key not in _TARGETLESS:
+            positions.pop('rhythm', None)
+        for key in sorted(positions, key=positions.get):
+            if key not in _POOLS[kind]:
                 continue
             if key == 'whisper' and not re.search(r'说|道|呢喃|耳语|喊|叫|唤|念|悄悄话|低语|咬耳朵|轻语', part):
                 continue
-            if key == 'name' and not re.search('唤|喊|叫|念', part):
+            if key == 'name' and key != short and not re.search('唤|喊|叫|念', part):
+                continue
+            if key == 'pat' and re.search(r'手背|椅背|背包|背心|背带|背影|背景', part):
                 continue
             if key == 'listen' and re.search(r'听你说过|听你说的|听说|听到了', part):
                 continue
@@ -904,6 +1141,8 @@ def _observed(text, kind, settings=None):
                 continue
             if kind == 'xp' and settings is not None and key not in found:
                 settings[key] = ix.settings(part)
+            if key in _HUGS:
+                cues.add(key)
             found[key] = key
     return found
 
@@ -945,8 +1184,10 @@ def _settle(pref, kind, key, group):
 
 
 def _release(pref, pending, text):
+    # 无标点时也让「没有松开手后来又松开了」的后半句独立参与结算。
+    text = re.sub(r'(没有(?:松开|放开)(?:你的?)?手)(?=后来|然后|接着|现在)', r'\1，', text)
     for part in _parts(text):
-        if not re.search(r'松开|放开|分开|收回|退开|拉开距离|离开怀抱', part) or _WANT.search(part):
+        if not re.search(r'(?<![没不未])(?:松开|放开)|分开|收回|退开|拉开距离|离开怀抱', part) or _WANT.search(part):
             continue
         targets = _keys(part)
         if '手' in part:
@@ -967,7 +1208,7 @@ def act(pref, pending, text, *, scene, scenes, now, active=True, guided=(), requ
     kind = 'xp' if scene == 'adult' else 'daily'
     _release(pref, pending, text)
     settings = {}
-    observed = _observed(text, kind, settings)
+    observed = _observed(text, kind, settings, requested=requested)
     result = []
     prompts = {base(part) for k in [*guided, *requested] for part in k.split('>')[0].split('+')}
     if kind == 'xp':
@@ -1062,7 +1303,10 @@ def wish_actions(wish, events, delivered):
     for event in events:
         if place and place not in event.get('settings', ()):
             continue
-        if event['kind'] != wish['kind'] or event['feature'] != own[len(matched)]:
+        if event['kind'] != wish['kind']:
+            continue
+        if event['feature'] != own[len(matched)] and not (
+                wish['key'] == 'hug' and event['feature'] in _HUGS):
             continue
         if wish['key'] == 'whisper>name' and 'name' not in _event_targets(event):
             continue

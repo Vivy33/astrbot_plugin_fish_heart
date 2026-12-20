@@ -558,7 +558,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -2542,13 +2542,29 @@ _STOP_ACTION_BLOCK_RE = re.compile(r"[（(][^（()）]*[）)]|\*[^*]*\*")
 _STOP_MID_CLAUSE_SPLIT_RE = re.compile(r"(?<=[?？])|[，,。！!；;\n、]|…+|\.{2,}|—{2,}")
 # 中等停词白名单祈使整子句（不放裸「我」也不接「动作/手/脚步/呼吸」等宾语，防 RP 叙述误判）
 _STOP_MID_IMPERATIVE_RE = re.compile(
-    r"^(?:你|我们|请|求你|麻烦|能不能|可不可以|可以|我想|我要|我需要|我先|"
+    r"^(?:但是?|可是|不过)?(?:你|我们|请|求你|麻烦|能不能|可不可以|可以|我想|我要|我需要|我先|"
     r"先|现在|今天|今晚|真的|快|快点|赶紧|立刻|马上|给我|就|暂时|稍微)*"
     r"(?:停下来|停下|停一下|停一停|停止)"
     r"[吧啊啦呀哦哈嘛了]*$"
 )
 ADULT_ASK_RE = re.compile(
     r"想不想继续|想继续吗|可以继续吗|要继续吗|愿意吗|想要吗|可以吗|想吗"
+)
+# 只补以亲近为明确对象的邀请。「要不要」等本身是问句，其余需有问句结尾。
+_WARM_CLOSER = r"(?:让我|和我|跟我|和你|跟你)?(?:再|更)(?:亲近|亲密)你?(?:一?点点?|一?些)儿?"
+_WARM_INVITE_RE = re.compile(
+    r"(?:^|[，,。！？!?…~～\n）)*])\s*(?:那|所以|接下来)?(?:你|我们|我)?(?:还|也)?"
+    rf"(?:(?:想不想|要不要|愿不愿意|能不能){_WARM_CLOSER}"
+    rf"|(?:想|愿意|可以)?{_WARM_CLOSER}[，, ]*(?:吗|么|嘛|好不好|好吗|行吗|可以吗|[？?]))"
+    r"[呀啊呢？?~～…\s]*$"
+)
+_WARM_REPORT_RE = re.compile(
+    r"例如|比如|举个?例|转述|翻译|译文|台词|对白|(?:(?<!没等)你|[他她]|朋友|别人|昨天|之前|上次)(?:刚才|曾经|又)?(?:说|问)"
+)
+_WARM_YES = ADULT_WEAK_YES + ("好呀", "好哇", "嗯好", "想", "想呀", "想啊", "愿意", "愿意呀", "愿意啊", "可以啊")
+_WARM_FEEDBACK_RE = re.compile(
+    r"(?:嗯+|嘿嘿)?[，, ]*(?:这样|我)?(?:真的?|特别|很|好|太|超|非常){0,2}"
+    r"(?:舒服|享受|心动|喜欢(?:你?这样)?)[了呀啊呢哦啦嘛~～！!…。]*"
 )
 # 成人场景里明确表达“想要她/亲密互动动作”的话，标记本轮已进入亲密互动。
 # 普通“抱抱 / 贴贴 / 摸摸头 / 晚安亲一口 / 亲戚脖子疼 / 吃太饱解开腰带 / 我要你帮我”等日常表达不命中这里，避免日常聊完说晚安误触贤者期。
@@ -2558,6 +2574,18 @@ _WANT_YOU_EXCL_RE_SUFFIX = (
     r"陪(?!我睡|我一晚|我过夜|在我身边)|"
     r"的(?!(?:吻|唇|身|怀|抱|亲|贴|体|温柔|一切|全部)))"
 )
+# 「我想要你抱抱我」里的「你」是动作主语。仅在入场前排除明确的日常请求，
+# 不吞掉后面的独立邀请，也不改变场内续接和软收尾的原有口径。
+_WANT_YOU_ENTRY_SUFFIX = _WANT_YOU_EXCL_RE_SUFFIX + (
+    r"(?!(?:别|不要|只|就|再|先|主动|好好|轻轻地?|紧紧地?|温柔地?|过来|从(?:背后|身后|后面|正面)|面对面){0,3}(?:"
+    r"(?:拥?抱|搂)(?:住|紧|着)?我(?!去床上|上床|到床上|一起睡)|抱(?:一?抱|一?下|一会儿?)|"
+    r"(?:把|将)我(?:紧紧地?)?(?:抱|揽|拥|圈|搂)(?:进|在|入)怀里|"
+    r"(?:牵|握)(?:一?牵|一?握|起|住|紧|着|一?下)?(?:我的?)?手|牵(?:一?牵|住|着)?我|"
+    r"(?:摸(?:一?摸)?|揉(?:一?揉)?|拍(?:一?拍)?|轻抚)(?:一下)?(?:我的?)?(?:头|脑袋|后?背|肩膀|脸颊?)|"
+    r"哄(?:一?哄|着|一?下)?我|哄睡|安慰我|夸(?:一?夸)?我|逗一?逗我|"
+    r"靠在我的?肩(?:上|膀|头)|在我耳边说|叫我一声|对我说晚安))"
+)
+_WANT_YOU_ENTRY = r"(?:我想|想|我)要你" + _WANT_YOU_ENTRY_SUFFIX
 _STOP_KEEP_NON_INTIMATE_RE = re.compile(
     r"脚本|代码|程序|循环|服务|系统|进程|任务|构建|编译|部署|打包|测试|"
     r"音乐|歌|播放|下载|更新|视频|直播|游戏|算法|话题|聊天|讲|工作|项目|学习|"
@@ -2670,8 +2698,7 @@ _GENITAL_TIER4_FRAG = (
     rf"(?:在|到|着|住|上|进|过|入|了)?{_CHEST_MOD}(?:{_GENITAL_EXTRA_BODY})"
 )
 ADULT_DESIRE_RE = re.compile(
-    r"(?:我)?想要你" + _WANT_YOU_EXCL_RE_SUFFIX + r"|"
-    r"我要你" + _WANT_YOU_EXCL_RE_SUFFIX + r"|想亲你|想吻你|想抱你|想靠近你|"
+    _WANT_YOU_ENTRY + r"|想亲你|想吻你|想抱你|想靠近你|"
     r"抱紧你|搂紧你|亲吻你|吻你|深吻|舌吻|唇齿交缠|唇舌(?:交缠|纠缠|交织|相交|交融)|吻上去|吻住你|吻着你|轻吻|低头亲你|轻亲你|"
     r"(?:吻|封住|堵住)(?:上|住|着|过|落|进)?你(?:的)?(?:唇|嘴唇|唇瓣|下唇)|"
     r"吻遍你(?:的)?(?:全身|身体)|"
@@ -2729,8 +2756,7 @@ _REACTIVE_HEAD_NEG_RE = re.compile(
 _TURN_CONJ_RE = re.compile(r"(?:(?<!不)但(?:是)?|不过|可是)")
 # 私聊 4 档亲密举动分级识别（单句按 4→3→2→1 取最高档，不叠加）
 _INTIMATE_TIER4_RE = re.compile(
-    r"(?:我)?想要你" + _WANT_YOU_EXCL_RE_SUFFIX + r"|"
-    r"我要你" + _WANT_YOU_EXCL_RE_SUFFIX + r"|要了你|独占你|"
+    _WANT_YOU_ENTRY + r"|要了你|独占你|"
     r"做爱(?!做的)|(?<![可喜恋热疼宠溺恩最真深偏挚友仁关母父博大爱])爱爱(?![豆心护情好人国屋家慕戴吃上爱])|啪啪啪|(?<![打脸拍掌噼劈响])啪啪(?![打响声鼓掌作拍啦脸])|滚床单|"
     r"(?:把你|将你|被你)(?:压|按|摁|抵|欺身压)(?:在|到)(?:身下|床上|床单上|床榻上|枕头上|墙上|沙发上|桌面上)|"
     r"(?:把|将)?你?(?:压|按|摁|欺身压)(?:在|到)身下|欺身(?:压|覆)(?:上|住|下)(?:去|来|你)?|覆身(?:压|吻|贴)(?:上|住|着)?(?:你)?|"
@@ -2771,6 +2797,7 @@ _INTIMATE_TIER4_RE = re.compile(
 )
 # 仅在已真正进入成人情景后才算 Tier 4 的短促/语境依赖词，避免日常聊代码/工作/生活误开场或误加欲
 _INTIMATE_TIER4_SCENE_RE = re.compile(
+    r"(?:我想|想|我)要你" + _WANT_YOU_EXCL_RE_SUFFIX + r"|"
     r"别停|不要停|别停下来|不要停下来|不想停|继续不要停|"
     r"插入|插进(?:去|来)?|插进来|挺入|顶入|贯入|刺入|没入|挤入|滑入|埋入|深入|"
     r"顶进去|顶进来|挺进去|挤进去|埋进去|滑进去|捅进去|送进去|进去了|进来了|"
@@ -3036,6 +3063,16 @@ ADULT_SCENE_REACTIVE_RE = re.compile(
     r"抱紧我|抱紧点|亲我|吻我|抱我|靠近点|再近一点|贴紧我|"
     r"^(?:唔|呜|嗯哼|嗯啊|哈啊|啊嗯)[…\.。~～!！唔呜嗯啊哈]*$"
 )
+# 只在私聊开场时整句匹配。不能截取「好喜欢这首歌」「还想要一杯奶茶」里的片段。
+_MORE_FEEDBACK = r"我?(?:还想?要(?:更多|多一?点点?儿?)?|再多一?点点?儿?)"
+_FEEDBACK_LEAD = r"(?:嗯+|唔+|嘿嘿)?[，,~～…]*"
+_FEEDBACK_DEGREE = r"(?:这样|我)?(?:真的?|特别|很|好|太|超|非常){0,2}"
+_SCENE_POSITIVE_REPLY_RE = re.compile(
+    rf"{_FEEDBACK_LEAD}(?:{_FEEDBACK_DEGREE}"
+    r"(?:喜欢(?:你?这样|这样的感觉|这个吻)?|舒服|享受|心动)"
+    rf"(?:[了呀啊呢哦啦嘛~～！!…。]*[，,]?{_MORE_FEEDBACK})?|{_MORE_FEEDBACK})"
+    r"[了呀啊呢哦啦嘛~～！!…。]*"
+)
 _SCENE_REACTIVE_SHORT_RE = re.compile(
     r"慢点|慢一点|快点|快一点|好软|好痒|好烫|好深|好胀|好满|好湿热|好湿|好紧|受不了了|忍不住了|要坏掉了|再来|继续|来吧|开始吧"
 )
@@ -3044,6 +3081,79 @@ _SCENE_REACTIVE_DAILY_TOPIC_RE = re.compile(
     r"手机|电脑|内存|硬盘|空间|天气|空调|太阳|蚊子|猫|狗|枕头|被子|衣服|裤子|鞋|裙子|帽子|"
     r"走路|开车|车|地铁|公交|路|时间|行程|日程|任务|套路|水深|河|海|池|井|坑|"
     r"明天|下次|刚才的|那个|问题|话题|聊天|消息|出门|回家|睡觉|写|看|买|发"
+)
+# 长期授权待命时，普通拥抱、安慰和明确落在日常部位的触碰不能单独开启场景。
+_BOT_DAILY_TARGET = r"[你我]?的?(?:头发|头顶|脑袋|发顶|发丝|发梢|(?:额前的?)?碎发|太阳穴|脸颊?|肩(?!带)膀?|后背|背上|双?手|掌心|指缝)"
+# TA 的动作和用户指明部位的反馈共用同一份日常落点。
+_DAILY_KISS_SITE = (
+    r"(?:(?:柔软|柔顺|温热|温暖)的)?"
+    r"(?:额头|前额|额角|太阳穴|眉[心间梢毛眼]|眼[角尾睑皮睛]|睫毛|鼻[尖梁子]|"
+    r"脸[颊蛋侧庞]|侧脸|面颊|[嘴唇][角边]|脑袋|头顶|发[顶梢间尾]|发际线?|"
+    r"(?:额前的?)?(?:[头长短碎]发|发丝)|手[心背掌]|掌心|手?指[尖节腹背]|手指(?![尖节腹背])|"
+    r"[脸手头](?=上|\b))"
+)
+_BOT_DAILY_KISS_TARGET = rf"(?:[你我]的?)?{_DAILY_KISS_SITE}"
+# 「好喜欢你亲我的额头」里的「亲我」不是独立请求。只排除整句指向日常部位的反馈。
+_DAILY_KISS_ACTION = (
+    r"你?(?:这样|再)?(?:轻轻地?)?(?:亲亲?|亲吻|轻吻|吻)(?:了?[亲吻]|了?一下|一口|在)?"
+    rf"(?:我的?)?{_DAILY_KISS_SITE}[上里]?"
+)
+_DAILY_KISS_FEEDBACK_RE = re.compile(
+    rf"{_FEEDBACK_LEAD}(?:(?:{_FEEDBACK_DEGREE}喜欢|{_MORE_FEEDBACK}){_DAILY_KISS_ACTION}"
+    rf"|{_DAILY_KISS_ACTION}[，,~～…]*{_FEEDBACK_DEGREE}(?:喜欢|舒服|享受|心动))[了呀啊呢哦啦嘛~～！!…。]*"
+)
+_BOT_KISS_DIRECTION = r"了?(?:[上过][来去]|下去)"
+_BOT_DAILY_KISS_RE = re.compile(
+    # 遮掉有明确日常落点的动作，保留同句中另外发生的接吻。
+    rf"(?:在|向|往|朝着?|[贴对照盯顺]着|对准|凑到){_BOT_DAILY_KISS_TARGET}[上前里]?[，,]?"
+    rf"(?:我|就|直接|低下?头|轻轻地?|慢慢地?|吧唧一下|啵地?){{0,3}}吻{_BOT_KISS_DIRECTION}|"
+    rf"在{_BOT_DAILY_KISS_TARGET}上(?:轻轻地?)?吻住了?你(?=\W|$)|"
+    r"(?:轻吻吻?|吻了吻|亲吻|(?<![深舌热湿])吻|唇瓣(?:轻轻地?)?贴)"
+    rf"(?:上|住|着|在|过|到)?了?(?:一?下)?{_BOT_DAILY_KISS_TARGET}"
+    rf"(?:[和与及、到至]{_BOT_DAILY_KISS_TARGET})*(?![和与及、到至])|"
+    rf"(?:在{_BOT_DAILY_KISS_TARGET}[，,]|{_BOT_DAILY_KISS_TARGET}(?:[上里][，,]?)?)"
+    r"(?:(?:轻轻地?)?(?:落下?|印下?|留下?)了?(?:一?[个记])?轻吻|"
+    r"轻?轻吻(?:了?一?下去?|了?吻)?(?=[，,。！？!?；;…~～）)*]|$))|"
+    rf"(?:吻住?了?你|(?:轻?吻|唇(?:就|便)?[贴覆]){_BOT_KISS_DIRECTION})[，,]"
+    rf"(?:轻轻地?|只是?)?(?:落在|印在|贴着|亲在|亲了(?:亲|一?下)|亲的是|吻的是|在){_BOT_DAILY_KISS_TARGET}"
+)
+# 混合回复里，遮掉日常轻吻后仍要认出「再吻你的唇」等独立动作。
+_BOT_OTHER_KISS_RE = re.compile(
+    r"(?:亲?吻到?|亲上)了?(?:你的?)?(?:[嘴双上下]唇|[嘴唇](?![角边])|脖|后?颈|锁骨|耳垂|耳根|后背|肩|腰)|"
+    r"(?:亲?吻了?你|(?<!\w)我?(?:再|又|然后)?[贴覆]上了?你的?[嘴双上下]?唇瓣?)(?=\W|$)"
+)
+# 只核对动作之前的语气，不能把「没忍住」「没有犹豫」当成否定动作。
+_BOT_UNREAL_HEAD_RE = re.compile(
+    r"差一?点|险些|假装|装作|仿佛|想象|打算|准备(?!好)|[昨明]天|下次|改天|等会儿?|等[我你].{0,6}再|梦[里见到]|"
+    r"(?:没有?(?:能|敢|办?法|机会)?|未曾?|不[曾会想能敢]|不可能|不是[要在]|想[要过]?|[刚正将]要|本来要|试图|我会|可以)"
+    r"(?:再|去|真的?|真正|就|要|在|来得及|等我|主动|低下?头|靠过去|轻轻地?|用(?:手指)?|把你|亲|深|轻|舌){0,4}$"
+)
+# 仅在被动接吻判断中将明确的「亲上来、亲住你」按「吻」处理。亲亲、亲一口等仍属日常。
+_BOT_DIRECT_QIN_RE = re.compile(
+    rf"(?:(?<![亲相父母双至探近远表成联老])|(?<=[凑靠贴]近))亲(?={_BOT_KISS_DIRECTION}|(?:住|上)了?你|在了?一起)"
+)
+# 只补已经发生的接吻。动作须收在分句末尾，不能截断「吻住你的脸颊」等宾语。
+_BOT_LIPS = r"你的?(?:嘴唇?|双唇|唇瓣?)"
+_BOT_KISS_RE = re.compile(
+    rf"(?:(?<!口)吻(?:{_BOT_KISS_DIRECTION}|(?:住|上)了?你|着你)|回吻了?你|"
+    r"(?:低头|抬头|仰起?头|俯身|凑近|凑[过上][去来]|主动|忍不住)亲?吻了?你|"
+    r"(?:和你|与你|跟你|我们|我俩)(?:紧紧|相拥)?(?:接(?:了个)?吻|亲(?:了个)?嘴|拥吻|热吻|湿吻|相拥而吻|吻在了?一起)|"
+    r"(?:紧紧)?拥吻在了?一起|"
+    rf"(?:亲|吻)(?:上|住|在|着)?了?{_BOT_LIPS}上?|"
+    rf"(?:在{_BOT_LIPS}上?|嘴对嘴)(?:轻轻地?)?(?:(?:落下|印下|留下)了?一个?吻|亲了?(?:亲|一下|一口))|"
+    rf"(?:嘴?唇|双唇)(?:轻轻地?)?(?:贴上|覆上|印上|贴在|贴着|落在|碰上|堵住|封住)了?{_BOT_LIPS}上?|"
+    r"唇(?:就|便|轻轻地?)?(?:贴|覆)了?上来|"
+    r"(?:双唇|嘴唇|唇与唇)(?:相贴|相接|相触|相吻|(?:紧紧)?贴在了?一起))"
+    r"(?:不放|不松开|了|起来)?[呀啊呢啦哦]*$"
+)
+_BOT_DAILY_TOUCH_RE = re.compile(
+    r"轻贴近(?=你的?(?:嘴?唇|双唇))|"
+    r"圈进怀里|(?:轻贴|轻蹭蹭?)(?:在|着|了|过)?[你我]?的?(?:肩(?!带)|手指)|"
+    r"(?:(?:指尖|手指|手掌)(?:轻轻地?|慢慢地?|温柔地?)?(?:摩挲|轻抚摸?|揉着|捏着|揉搓|搓揉|拨弄)|"
+    rf"揉搓|搓揉|按揉|拨弄|包裹住)(?:着|了)?(?={_BOT_DAILY_TARGET})|"
+    rf"(?:在|沿着|顺着){_BOT_DAILY_TARGET}(?:心|背|指|上)?(?:轻轻地?)?(?:摩挲|轻抚|打圈|画圈)|"
+    r"滑进[你我]?的?指缝|抚慰[你我]的?情绪|(?<=毯子|被子|毛毯)包裹住[你我]|"
+    r"(?<=帮你|帮我)(?:脱掉|解开|拉下)外套"
 )
 # 鱼鱼自身在身体层允许期间写出的明确肢体亲密回复（用于识别被动鱼主参与的亲密场景，日常暖聊/害羞耳根发烫/安慰零误判）。
 _BOT_INTIMATE_DIRECT_RE = re.compile(
@@ -4524,7 +4634,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
     def _pref_explicit(self, text):
         return self._has_affirmative_adult_phrase(
-            re.sub(r"\s+", "", text), ADULT_NATURAL_INVITE + ADULT_STRONG_YES
+            re.sub(r"\s+", "", text), ADULT_NATURAL_INVITE + ADULT_STRONG_YES,
+            in_adult_scene=bool(self.state.get("adult_scene_intimate")),
         )
 
     def __init__(self, context: Context, config: dict | None = None):
@@ -4551,8 +4662,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._adult_doc_missing_logged = False
         # 文件缺失时 60 秒后再查，避免每个请求都 stat 三个路径
         self._adult_doc_retry_ts = 0.0
-        # 按会话记录她在身体层允许期间连续写出亲密互动回复的 (次数, 首次时间, 最近时间)
-        self._adult_bot_intimate_state: dict[str, tuple[int, float, float]] = {}
+        # 次数、首次时间、最近时间、可接正向回应的消息片段（仅内存，与 recent 核对）。
+        self._adult_bot_intimate_state: dict[str, tuple[int, float, float, str]] = {}
         # 本轮已由软收尾/短场景完成关闭的会话（umo -> 关闭时间戳），on_llm_response 跳过为该收尾回复开窗或计互动
         self._adult_scene_closed_umos: dict[str, float] = {}
         # 本轮是否触发场内短暂停顿（动作停、场景保留；仅当轮瞬态，不落盘）
@@ -9886,11 +9997,18 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 先结算已到期的贤者期 / 暂停冷静期与过期场景残留，防止陈旧锁或数小时前的旧场景误判。
         self._expire_adult_pause()
 
-        ask_until = self._pref_take_ask(event, umo)
+        ask_until, warm_until = self._pref_take_ask(event, umo)
+        # 新邀请只接本人紧接着给出的整句肯定，不让「抱我」或一般动作借这个窗口开场。
+        warm_yes = (
+            warm_until > time.time() and not choice_expanded and raw.strip("。.!！~～…") in _WARM_YES
+            and not self._event_recent_text(event)[1] and self._warmth_allowed(umo)
+        )
         other_scene = self._pref_other_scene(pref_turn)
         scene_here = self._adult_scene_active() and not other_scene and self._pref_layer_allowed(umo)
         if pref_turn is not None:
-            pref_turn["answered_ask"] = ask_until > time.time()
+            pref_turn["answered_ask"] = warm_yes or ask_until > time.time()
+        if not is_group and not scene_here and not st.get("adult_scene_intimate") and _DAILY_KISS_FEEDBACK_RE.fullmatch(raw):
+            return False
 
         # 先摘掉肯定短语和“不要紧/不用/没事”这类非暂停用法。
         probe = raw
@@ -10283,7 +10401,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         # 自然的邀请：只在身体层硬条件全成立时才算“打开”，不靠
         # “打开成人模式”这种口令；问句不算，普通的“抱我”也不会被升级（按子句排除问句与否定，不整句误杀多子句转折）。
-        if self._has_affirmative_adult_phrase(raw, ADULT_NATURAL_INVITE):
+        in_intimate_scene = bool(
+            not other_scene and float(st.get("desire", 0.0) or 0.0) >= DESIRE_ADULT_AT
+            and (scene_here or st.get("adult_scene_intimate") or scene_grace)
+        )
+        if self._has_affirmative_adult_phrase(raw, ADULT_NATURAL_INVITE, in_adult_scene=in_intimate_scene):
             if self._adult_body_ready(umo):
                 self._grant_adult_scene("自然邀请", mark_intimate=not is_group_non_owner, umo=umo)
                 return False
@@ -10292,10 +10414,6 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 按动作强度分层联动场景入场：先对动作块内按 identity.fish_gender 做安全代词归一化（普通裸句不动）。
         # 仅当欲已达标（≥60）且真正已处于亲密情景内（活跃临时场景 / 已点亮亲密互动 / 收尾宽限期）时，才启用短促/语境依赖的场景动作词表；
         # 长期授权 /adult on 待命期间或低欲预授期间尚未开场时绝不用「深入/快到了/换了个姿势」误开场。
-        in_intimate_scene = bool(
-            not other_scene and float(st.get("desire", 0.0) or 0.0) >= DESIRE_ADULT_AT
-            and (scene_here or st.get("adult_scene_intimate") or scene_grace)
-        )
         norm_raw = self._normalize_intimate_action_text(raw)
         action_tier = (
             0
@@ -10334,7 +10452,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         can_mark_intimate = (not is_group_non_owner) and cur_desire_val >= DESIRE_ADULT_AT
 
         # 强肯定：明确进入成人语境，可直接给场景同意；同子句问句、否定与日常使役句（「我要你帮我...」）不算。
-        if self._has_affirmative_adult_phrase(raw, ADULT_STRONG_YES):
+        if self._has_affirmative_adult_phrase(raw, ADULT_STRONG_YES, in_adult_scene=in_intimate_scene):
             self._grant_adult_scene("自然语言肯定", mark_intimate=can_mark_intimate, umo=umo)
             return False
 
@@ -10382,7 +10500,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return False
 
         # 弱肯定：只有她刚问过，且整句就是“嗯/好/行/可以”才算。
-        if ask_until > time.time() and raw.strip("。.!！~… ") in ADULT_WEAK_YES:
+        if warm_yes or (ask_until > time.time() and raw.strip("。.!！~… ") in ADULT_WEAK_YES):
             self._grant_adult_scene("同意窗口内弱肯定", mark_intimate=can_mark_intimate, umo=umo)
             return False
         return False
@@ -10742,7 +10860,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return True
 
     @classmethod
-    def _has_affirmative_adult_phrase(cls, raw: str, phrases: tuple[str, ...]) -> bool:
+    def _has_affirmative_adult_phrase(
+        cls, raw: str, phrases: tuple[str, ...], *, in_adult_scene: bool = False
+    ) -> bool:
         """按子句检查是否包含肯定的自然邀请/强肯定短语（排除同子句问句、否定、使役/属格与非亲密「停」）。"""
         if not raw:
             return False
@@ -10765,10 +10885,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     return True
                 continue
             if p in ("我要你", "想要你", "我想要你"):
-                for m in re.finditer(
-                    re.escape(p) + _WANT_YOU_EXCL_RE_SUFFIX,
-                    raw,
-                ):
+                suffix = _WANT_YOU_EXCL_RE_SUFFIX if in_adult_scene else _WANT_YOU_ENTRY_SUFFIX
+                for m in re.finditer(re.escape(p) + suffix, raw):
                     clause, head = cls._affirmative_clause_slice(raw, m.start())
                     if re.search(r"(?:[?？]|[吗么])\s*$", clause) or _SOFT_EXIT_CLAUSE_Q_RE.search(clause):
                         continue
@@ -11090,15 +11208,23 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return False
 
     @classmethod
-    def _is_scene_reactive(cls, raw: str) -> bool:
+    def _is_scene_reactive(cls, raw: str, *, opening: bool = False) -> bool:
         """判断鱼主消息是否属于场景内互动回应（排除裸「嗯/嗯嗯/啊」、子句否定与日常工作/饮食长句）。"""
         if not raw:
+            return False
+        if opening and re.search(r"只(?:想|要)?(?:抱抱|抱一会儿?|抱着|牵手|贴贴)(?:就好|就行|而已)?[啦呀啊哦了。！!~～…]*$", raw):
             return False
         for m in ADULT_SCENE_REACTIVE_RE.finditer(raw):
             clause, head = cls._affirmative_clause_slice(raw, m.start())
             if any(p in clause for p in ADULT_INVITE_NEGATION):
                 continue
             if _REACTIVE_HEAD_NEG_RE.search(head):
+                continue
+            # 仅在私聊开场前排除问句和明确在评价日用品的「好舒服」。不拦「开着空调吻我好舒服」。
+            if opening and m[0] == "好舒服" and (
+                clause.endswith(("吗", "么", "？", "?"))
+                or re.search(r"(?:空调|风扇|枕头|被子|床垫|沙发|椅子|衣服|鞋)(?:吹|枕|盖|躺|坐|穿|靠|开)?[得着了]?$", head)
+            ):
                 continue
             return True
         if len(raw) <= 12 and not _SCENE_REACTIVE_DAILY_TOPIC_RE.search(raw):
@@ -11321,6 +11447,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._expire_adult_pause()
         self._expire_adult_scene()
         is_group = self._is_group(umo)
+        if (not is_group and not st.get("adult_scene_intimate") and _DAILY_KISS_FEEDBACK_RE.fullmatch(raw)
+                and not self._is_adult_scene_active_readonly()):
+            return 0.0
         norm_raw = self._normalize_intimate_action_text(raw)
 
         # 1) 私聊鱼主亲密举动分级加欲：不要求先开成人层或同意，日常贴贴仅推到 40，
@@ -11406,17 +11535,29 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             # 方案2：她刚在身体层里推进过亲密互动（15 分钟内），鱼主紧接着给出场景内互动回应
             # （如「轻一点 / 抱紧我 / 好舒服 / 慢一点 / 唔」），双向确认已进亲密互动（不额外刷欲）；
             # 若已在亲密场景内，继续互动也会刷新 adult_scene_last_ts 避免长场景被 60 分钟空闲清理误清。
+            opening = not is_group and not in_intimate_scene
+            reactive = self._is_scene_reactive(raw, opening=opening)
             if (
                 float(st.get("desire", 0.0) or 0.0) >= DESIRE_ADULT_AT
-                and self._is_scene_reactive(raw)
+                and (reactive or (opening and _SCENE_POSITIVE_REPLY_RE.fullmatch(raw)))
                 and not self._sleep_info(self._now_for(umo) if umo else self._now()).get("asleep")
             ):
                 self._prune_adult_bot_intimate_state(now_ts)
                 tkey = self._adult_track_key(umo)
-                bot_hits, bot_first_ts, bot_last_ts = self._adult_bot_intimate_state.get(
-                    tkey, (0, 0.0, 0.0)
+                bot_hits, bot_first_ts, bot_last_ts, direct = self._adult_bot_intimate_state.get(
+                    tkey, (0, 0.0, 0.0, "")
                 )
-                recent_bot_intimate = bot_hits >= 1 and (now_ts - bot_last_ts) <= 15 * 60.0
+                fresh = 0 <= now_ts - bot_last_ts <= 15 * 60.0
+                recent_bot_intimate = reactive and bot_hits >= 1 and fresh
+                if opening and fresh and bot_last_ts > 0:
+                    # 私聊开场只接本人紧随动作的回应。旧回应不要求命中新增的短答词表。
+                    rows = self._scope_recent(umo)
+                    recent_bot_intimate = bool(
+                        rows and rows[-1].get("r") == "bot"
+                        and bot_last_ts >= self._safe_nonneg_float(st.get("adult_mode_opened_ts"))
+                        and not self._event_recent_text(event)[1] and self._warmth_allowed(umo)
+                        and (reactive or (direct and rows[-1].get("t") == direct))
+                    )
                 if recent_bot_intimate or bool(st.get("adult_scene_intimate")):
                     old_started = float(st.get("adult_scene_started_ts", 0.0) or 0.0)
                     if old_started <= 0 or (now_ts - old_started) > SAGE_SOFT_MAX_SCENE_HOURS * 3600.0:
@@ -11795,16 +11936,50 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
 
     @classmethod
-    def _is_bot_intimate_reply(cls, text: str) -> bool:
+    def _bot_action_unreal(cls, raw: str, pos: int, clause: str, head: str) -> bool:
+        """待命时逐个排除未发生的动作。保留同一条回复里其他已经做出的动作。"""
+        # 动作块后的问话不否定已经发生的动作，如「（低头深吻你）喜欢吗？」。
+        lead = re.split(r"[（(*]", head)[-1]
+        rest = clause[len(head):]
+        tail = re.split(r"[）)*]", rest, 1)[0]
+        if (_BOT_UNREAL_HEAD_RE.search(lead) or re.search(r"[?？]|[吗么][呀啊呢~～…]*$", tail)
+                or _SOFT_EXIT_CLAUSE_Q_RE.search(lead)
+                or _INSTANT_HYPOTHETICAL_HEAD_RE.search(lead)
+                or _INSTANT_HYPOTHETICAL_CLAUSE_RE.search(tail)
+                or _INTIMATE_FICTION_REPORT_RE.search(lead) or _WARM_REPORT_RE.search(lead)):
+            return True
+        if lead == head and re.match(r"^(?:他|她|别人|朋友|同事|[男女]主角?)", lead) and "你" in clause:
+            return True
+        start, end = cls._clause_bounds(raw, pos)
+        prev = cls._prev_same_sentence_clause(raw, start) if lead == head else ""
+        return bool(
+            (tail == rest and _PURE_TRAIL_QUESTION_CLAUSE_RE.match(cls._next_same_sentence_clause(raw, end)))
+            or _INSTANT_HYPOTHETICAL_HEAD_RE.search(prev) or re.search(r"[你他她](?:说|问)$", prev)
+        )
+
+    def _is_bot_intimate_reply(self, text: str) -> bool:
         """判断鱼鱼在身体层允许期间的回复是否包含明确肢体亲密互动（排除普通安慰、日常聊天、害羞耳根发烫与抱抱）。"""
         raw = re.sub(r"\s+", "", text or "")
         if not raw:
             return False
-        for pat in (_BOT_INTIMATE_DIRECT_RE, _BOT_INTIMATE_PAIR_RE):
-            for m in pat.finditer(raw):
-                clause, head = cls._affirmative_clause_slice(raw, m.start())
+        direct = paired = raw
+        opening = not (self.state.get("adult_scene_intimate") or self._is_adult_scene_active_readonly())
+        if opening:
+            # 等长遮掉日常吻，避免「用唇瓣轻吻手心」又被部位配对命中。触碰仍按原文配对。
+            if "吻" in raw or "唇瓣" in raw:
+                paired = _BOT_DAILY_KISS_RE.sub(lambda m: "·" * len(m[0]), raw)
+            direct = _BOT_DAILY_TOUCH_RE.sub(lambda m: "·" * len(m[0]), paired)
+        checks = [(_BOT_INTIMATE_DIRECT_RE, direct), (_BOT_INTIMATE_PAIR_RE, paired)]
+        # 只保留原来就计次的混合动作，不能让普通亲吻变成连续推进。
+        if paired != raw and _BOT_INTIMATE_DIRECT_RE.search(raw):
+            checks.append((_BOT_OTHER_KISS_RE, paired))
+        for pat, source in checks:
+            for m in pat.finditer(source):
+                clause, head = self._affirmative_clause_slice(raw, m.start())
                 matched = m.group(0)
                 if _DESIRE_HEAD_NEG_RE.search(head) or _REACTIVE_HEAD_NEG_RE.search(head):
+                    continue
+                if opening and self._bot_action_unreal(raw, m.start(), clause, head):
                     continue
                 _bot_matched_chest = bool(_CHEST_WORD_RE.search(matched))
                 _bot_matched_clit = bool(_CLIT_GENITAL_WORD_RE.search(matched))
@@ -11818,8 +11993,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         )
                     )
                 )
-                cs_b, _ = cls._clause_bounds(raw, m.start())
-                prev_b = cls._prev_same_sentence_clause(raw, cs_b) if "你" not in clause else ""
+                cs_b, _ = self._clause_bounds(raw, m.start())
+                prev_b = self._prev_same_sentence_clause(raw, cs_b) if "你" not in clause else ""
                 if _bot_matched_chest and (
                     _INTIMATE_CHEST_MEDICAL_RE.search(raw)
                     or _INTIMATE_CHEST_NON_SEX_RE.search(clause)
@@ -11869,6 +12044,36 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return True
         return False
 
+    def _bot_initiated_action(self, text: str, umo: str, *, kiss_only: bool) -> bool:
+        """补记接吻，或复核原有推进记录里可接正向短答的实际亲密动作。"""
+        if "亲" in text:
+            text = _BOT_DIRECT_QIN_RE.sub("吻", text)
+        if kiss_only and not any(c in text for c in "吻唇嘴"):
+            return False
+        if not self._direct_warm_reply(text, self._scope_recent(umo)):
+            return False
+        if (_INTIMATE_THIRD_PARTY_RE.search(_INTIMATE_ACTION_BLOCK_RE.sub(pg._stage_action, text))
+                or _PURE_TRAIL_QUESTION_CLAUSE_RE.match(re.split(r"(?<![）)*])[，,]", text)[-1].strip())
+                or re.search(r"剧情|想象|[这那]两个人|^那就吻上来[呀啊]?$|"
+                             r"^[(（*]?(?:你[^，,。]{1,16}|来嘛?|听话)[，,](?!我)[^，,。]{0,6}吻", text)):
+            return False
+        text = _BOT_DAILY_KISS_RE.sub("·", text)
+        for part in pg._action_parts(re.sub(r"(?<=[…~～])(?=[（(*])", "。", text)):
+            match = _BOT_KISS_RE.search(part)
+            if not kiss_only and not match:
+                # 原有推进计数也会记录贴紧、喘息等描写，单凭这些不接「好喜欢」。
+                match = (_BOT_INTIMATE_PAIR_RE.search(part)
+                         or re.search(r"(?:深吻|轻吻|舌吻)(?:住|着|上)?了?你(?:不放)?$|唇齿交缠", part))
+            if not match:
+                continue
+            head = part[:match.start()]
+            if not _BOT_UNREAL_HEAD_RE.search(head) and not re.search(
+                r"几乎|试图|提到|见过|写的|等着?你|叫你|"
+                r"有本事|有种|好像|^你的|(?<!不)说$|能|敢|要|会|让|被|[不快口]$", head
+            ):
+                return True
+        return False
+
     def _note_bot_adult_intimate(
         self, text: str, umo: str, for_owner: bool = True
     ) -> bool:
@@ -11884,17 +12089,28 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             self._adult_bot_intimate_state.pop(tkey, None)
             return False
         st = self.state
-        if not self._is_bot_intimate_reply(text):
-            self._adult_bot_intimate_state.pop(tkey, None)
-            return False
+        strong = self._is_bot_intimate_reply(text)
+        # 用完整回复判断动作，避免 recent 的 200 字截断改变语义。仅在待命私聊里复核。
+        direct = ""
+        if (not self._is_group(umo) and not st.get("adult_scene_intimate")
+                and not self._is_adult_scene_active_readonly()
+                and self._bot_initiated_action(text, umo, kiss_only=not strong)):
+            direct = text[:200]
         now_ts = time.time()
-        old_hits, first_ts, last_ts = self._adult_bot_intimate_state.get(tkey, (0, 0.0, 0.0))
+        if not strong:
+            self._adult_bot_intimate_state.pop(tkey, None)
+            if direct:
+                # 连续推进次数为零，只记录接吻时刻，等本人的直接回应。
+                self._adult_bot_intimate_state[tkey] = (0, now_ts, now_ts, direct)
+                self._prune_adult_bot_intimate_state(now_ts)
+            return False
+        old_hits, first_ts, last_ts = self._adult_bot_intimate_state.get(tkey, (0, 0.0, 0.0, ""))[:3]
         if old_hits <= 0 or (now_ts - last_ts) > _ADULT_BOT_INTIMATE_TTL_SEC:
             hits, first_ts = 1, now_ts
         else:
             hits = old_hits + 1
         self._adult_bot_intimate_state.pop(tkey, None)
-        self._adult_bot_intimate_state[tkey] = (hits, first_ts, now_ts)
+        self._adult_bot_intimate_state[tkey] = (hits, first_ts, now_ts, direct)
         self._prune_adult_bot_intimate_state(now_ts)
         changed = False
         old_started = float(st.get("adult_scene_started_ts", 0.0) or 0.0)
@@ -12277,6 +12493,41 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
         return True
 
+    def _warmth_allowed(self, umo: str) -> bool:
+        """只在已授权、尚未进入场景的私聊里接应日常亲近。"""
+        return (not self._is_group(umo) and not self.state.get("adult_scene_intimate")
+                and not self._is_adult_scene_active_readonly() and self._adult_layer_allowed(umo))
+
+    @staticmethod
+    def _direct_warm_reply(reply: str, recent: list[dict]) -> bool:
+        """转述、举例、译文都不算 TA 本人的动作或邀请，译文也可能没有标题。"""
+        if _WARM_REPORT_RE.search(reply) or _INTIMATE_FICTION_REPORT_RE.search(reply):
+            return False
+        source = next((r.get("t") for r in reversed(recent) if r.get("r") == "user"), "")
+        return not pref_runtime._MATERIAL.search(str(source or ""))
+
+    def _welcomed_touch(self, umo: str, text: str) -> bool:
+        """正面感受只回应同一会话里刚刚发生的动作，不作为同意或推进计数。"""
+        feedback = text.strip()
+        if "喜欢" in feedback and (alias := self._fish_alias_regex()):
+            feedback = alias.sub("你", feedback)
+        if not _WARM_FEEDBACK_RE.fullmatch(feedback) or not self._warmth_allowed(umo):
+            return False
+        rows = self._scope_recent(umo)
+        last = rows[-1] if rows else {}
+        ts = self._safe_nonneg_float(last.get("ts"))
+        if (last.get("r") != "bot" or ts < self._safe_nonneg_float(self.state.get("adult_mode_opened_ts"))
+                or not 0 <= time.time() - ts <= _ADULT_BOT_INTIMATE_TTL_SEC):
+            return False
+        reply = str(last.get("t") or "")
+        # 对方只评价了当下的动作，没有接下邀请时，不再鼓励追问。
+        if (self._is_bot_intimate_reply(reply) or _WARM_INVITE_RE.search(reply)
+                or (ADULT_ASK_RE.search(reply) and ADULT_CONTEXT_RE.search(reply))
+                or not self._direct_warm_reply(reply, rows)):
+            return False
+        touches = {"hug", "back_hug", "front_hug", "hand", "head", "kiss", "caress", "lean", "pat"}
+        return not touches.isdisjoint(pg._observed(reply, "daily"))
+
     def _note_adult_ask(self, text: str, umo: str, for_owner: bool = True, *, sender_id: str = "") -> None:
         """弱肯定只能答复本会话中刚向该发送者提出的询问。"""
         sid = sender_id or ("" if self._is_group(umo) else umo.rsplit(":", 1)[-1])
@@ -12306,7 +12557,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         ):
             return
         body = text or ""
-        if ADULT_ASK_RE.search(body) and ADULT_CONTEXT_RE.search(body):
+        standard = ADULT_ASK_RE.search(body) and ADULT_CONTEXT_RE.search(body)
+        warm = (for_owner and _WARM_INVITE_RE.search(body) and self._warmth_allowed(umo)
+                and self._direct_warm_reply(body, self._scope_recent(umo)))
+        if standard or warm:
             minutes = max(
                 0.0,
                 float(
@@ -12317,7 +12571,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return
             now_ts = time.time()
             asks = {k: until for k, until in st.get("adult_ask_by_turn", {}).items() if until > now_ts}
-            asks[key] = now_ts + minutes * 60.0
+            until = now_ts + minutes * 60.0
+            if standard:
+                asks[key] = until
+            if warm:
+                asks[self._pref_warm_ask_key(key)] = until
             st["adult_ask_by_turn"] = asks
             st["adult_ask_until"] = max(asks.values())
             if for_owner and float(st.get("adult_scene_started_ts", 0.0) or 0.0) > 0:
@@ -16580,6 +16838,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
             if pref_turn and not self._pref_valid(pref_turn):
                 return
+            # 转发、上轮未获回复或中途重新授权，不能沿用之前的连续推进次数。
+            if not is_group and not self.state.get("adult_scene_intimate") and not self._is_adult_scene_active_readonly():
+                track_key = self._adult_track_key(umo)
+                track = self._adult_bot_intimate_state.get(track_key)
+                if track:
+                    rows = self._scope_recent(umo)
+                    if (has_forward or not rows or rows[-1].get("r") != "bot"
+                            or track[2] < self._safe_nonneg_float(self.state.get("adult_mode_opened_ts"))):
+                        self._adult_bot_intimate_state.pop(track_key, None)
             pref_full_halt = bool(pref_turn and pref_turn.get("full_halt"))
             previous_until = self.state.get("adult_scene_consent_until", 0)
             adult_scene_closed = self._update_adult_consent(
@@ -16921,6 +17188,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 if group_direct:
                     woken = bool(self._note_woken(now))
             self.state["mode"] = mode_of(float(self.state.get("blame_pressure", 0.0)))
+            welcomed_touch = (
+                owner_sender and not is_group and not has_forward and not choice_expanded
+                and not adult_scene_closed and not has_blame_turn and self._cfg("inject.enabled", True)
+                and self._welcomed_touch(umo, text)
+            )
             if not is_group:
                 # 最近对话只记私聊：主动说话是发给私聊的，别把群聊混进去
                 self._push_recent("user", recent_text, umo=umo)
@@ -17056,6 +17328,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
             if turn_had_desire:
                 self._dbg("已注入主动的欲: %s", desire_block.replace("\n", " / "))
+
+            if welcomed_touch:
+                self._attach_injection(request, self._adapt_desire_partner(
+                    "他喜欢刚才的亲近。顺着自己的性子和此刻的心情，你可以享受当下的温存，"
+                    "也可以主动流露想再靠近的心意，留给他回应的余地。"
+                    "喜欢当下不代表答应更进一步，不必反复询问，迟疑就放慢，拒绝就停下。"
+                ))
 
             # 睡眠状态单独注入：它不受心境节流影响，睡着或陪聊过点时每一轮都要让她知道。
             # 群聊未直接 @ 她或引用回复她时：陪聊过点改走中性晚睡提示（不泄露私聊陪聊），
@@ -17297,6 +17576,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             or self._has_affirmative_adult_phrase(
                                 raw_sp_carry,
                                 ADULT_NATURAL_INVITE + ADULT_STRONG_YES,
+                                in_adult_scene=True,
                             )
                         )
                     )
@@ -29534,10 +29814,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return body
 
     def _push_recent(
-        self, role: str, text: str, *, umo: str = ""
+        self, role: str, text: str, *, umo: str = "", tracked_reply: bool = False
     ) -> None:
         if not text:
             return
+        # 主动插话即使与上条回复开头相同，也不能承接旧动作。
+        if (role == "bot" and not tracked_reply and not self.state.get("adult_scene_intimate")
+                and not self._is_adult_scene_active_readonly()):
+            self._adult_bot_intimate_state.pop(self._adult_track_key(umo), None)
         rows = list(self.state.get("recent", []))
         rows.append({"r": role, "t": text[:200], "ts": time.time(), "umo": umo})
         self.state["recent"] = rows[-self._recent_cap:]
@@ -30692,7 +30976,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             ask_before = float(self.state.get("adult_ask_until", 0.0) or 0.0)
             owner_for_adult = not self._is_group(umo) or self._adult_owner_ok(event, umo)
             scene_closed_this_turn = self._consume_adult_scene_closed(umo)
-            if scene_closed_this_turn or self._scene_elsewhere(umo):
+            tracked_reply = not scene_closed_this_turn and not self._scene_elsewhere(umo)
+            if not tracked_reply:
                 bot_intimate_changed = False
                 bot_climax_changed = False
             else:
@@ -30729,7 +31014,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     self._save_state()
                 return
             self._pref_delivered(pref_turn, text, time.time())
-            self._push_recent("bot", text, umo=umo)
+            self._push_recent("bot", text, umo=umo, tracked_reply=tracked_reply)
             if dreams_mod is not None and dreams_mod.mentions_dream(text):
                 self._mark_dream_shared("chat")
             # 她的普通回复也算"说过话"，用于主动说话时算时间差

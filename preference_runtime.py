@@ -24,7 +24,9 @@ owner_mood: Any
 _DAILY_IDLE = 1800
 _CONTEXT_TTL = 900
 _COOLDOWN = 4
-_CHAT_RATES = {"daily": .18, "comfort": .18, "soft": .45, "close": .60, "group": .08}
+_DAILY_HINT_GAP = 2
+_CHAT_RATES = {"daily": .05, "comfort": .15, "soft": .25, "close": .35, "xp": .60, "group": .08}
+_DAILY_WISH_RATES = {"daily": .18, "comfort": .20, "soft": .35, "close": .45}
 # 主题名仅用于定位谈论的对象。是否正在处理任务另看当前分句的意图。
 _SUBJECT = re.compile(
     r"工作(?:安排|计划|报告|任务|流程)|"
@@ -83,6 +85,11 @@ _CHEER = re.compile(r"(?:真是|真的|真|可)?(?:太好了?|[真好很]棒|真
 _TOPIC_BREAK = re.compile(r"[，,。！!；;\n]|(?<=[?？])|但是|不过|可是|(?<!不)而是|(?<=了)(?=我?正?在|又|还要|还得|接着|准备|需要)")
 _CASUAL = re.compile(r"换个话题|聊点别的|不聊这个|说点别的|下班|闲聊|散步|逛街|晚安|吃什么|吃啥|天气怎么样")
 _SOFT = re.compile(r"撒个娇|撒撒娇|贴贴|想(?:抱抱|亲亲|抱住|抱一抱)你|忙着想你|想你了|想你啦|想你嘛|你[好真]可爱")
+_WALK_INVITE = re.compile(
+    r"(?:^|[，,。！!]\s*)(?:今天|今晚|明天|待会儿?|等会儿?|饭后|吃完饭)?"
+    r"(?:我们|咱们|咱俩|我想和你|想跟你|想和你)?(?:要不要|想不想|要不)?(?:和我|跟我)?(?:一起)?"
+    r"(?:出去|去)?(?:散散?步|逛街|走走)(?:吧|呀|嘛|吗|好不好|怎么样)?[？?。！!~～\s]*$"
+)
 _DISTRESS = re.compile(
     r"不(?:太|大|是很|怎么)?舒服|(?:身体|有点|有些)不适(?!合)|发烧|生病|感冒|发高烧|头晕|恶心想吐|"
     r"(?:头|胃|肚子|腹|嗓子|牙|喉咙|腰)(?:有点|很|好|特别|又)?[痛疼]|"
@@ -132,6 +139,26 @@ _SCENE_MATCHES = {
     "bedtime": {"goodnight", "lull", "company"},
     "flirt": {"tease", "whisper", "name"},
     "affection": {"hug", "front_hug", "lean", "head"},
+}
+# 日常闲聊中，已有偏好和心愿只用原来的候选。新尝试和培养中的偏好另有少量选择。
+_CASUAL_OPTIONS = {
+    "quiet": set(), "chat": {"name", "company"}, "reserved": {"name", "company"},
+    "walk": {"company", "hand"},
+    "achievement": {"name", "praise"}, "joke": {"name", "tease"},
+    "bedtime": _SCENE_MATCHES["bedtime"], "reconcile": _SCENE_MATCHES["reconcile"],
+}
+_CASUAL_EXTRAS = {
+    "chat": {"tease"}, "walk": {"name", "lean", "tease"},
+    "achievement": {"company", "head"}, "joke": {"company"},
+    "bedtime": {"name", "whisper", "head"}, "reconcile": {"name", "lean"},
+}
+# 只有当轮明确呼应的心愿才提高概率。普通闲聊能轻唤昵称，不代表每句话都适合提醒这条心愿。
+_WISH_MATCHES = {
+    "walk": _CASUAL_OPTIONS["walk"], "achievement": {"praise"}, "joke": {"tease"},
+    "bedtime": _SCENE_MATCHES["bedtime"], "reconcile": _SCENE_MATCHES["reconcile"],
+    "comfort": _SCENE_MATCHES["comfort"], "flirt": _SCENE_MATCHES["flirt"],
+    "soft": _SCENE_MATCHES["affection"] | {"hand", "company", "name"},
+    "close": _SCENE_MATCHES["affection"] | {"hand", "back_hug", "caress", "kiss", "whisper"},
 }
 _STOP = re.compile(r"^(?:请|我们|我想|先|快|马上|给我)*(?:停下(?:来)?|停一停|停一下|停|到此为止|不要了|不愿意|不想继续|撤回同意)[呀啦吧了啊！!。…\s]*$")
 _CONTACT_NO = re.compile(r"少(?:给我)?发(?:消息|信息)|消息少|别(?:总|再|老)?(?:主动)?(?:来找我|联系我|发消息)|(?:联系|发消息|来找我).{0,8}(?:打扰|太频繁|烦|少一点)|(?:被|你又|你这样)打扰")
@@ -416,6 +443,41 @@ def _guidance_contexts(contexts, topic, pause_xp, skip_comfort=False):
     if pause_xp and contexts[0] == "adult":
         return [*(contexts[1:] or ["daily"]), "adult"]
     return contexts
+
+
+def _casual_topic(text, scene):
+    """只筛选普通私聊里适合提醒的举动，不限制 TA 自发行动或心愿结算。"""
+    if re.search(r"(?<!不)想(?:自己|独自|一个人)(?:静静|待|走|出去|去|散步|逛街)|让我静静|"
+                 r"(?:别|不要)(?:再)?(?:开玩笑|逗我)|不想(?:跟你|和你)?和好", text):
+        return "quiet"
+    if scene == "bedtime":
+        if (pg._REPORTED.search(text) or pg._NEGATIVE.search(text)
+                or re.search(r"[？?]|还不睡|[他她]|朋友|同事|同学|(?:对|给|跟)(?!你).{1,8}(?:道|说)晚安", text)):
+            return "reserved"
+        return "bedtime"
+    if scene == "reconcile" and re.search(
+            r"(?:^|[，,。！!])(?:我们|咱们|我想和你|我想跟你)和好(?:吧|吗|好不好)?[。！!？?~～\s]*$", text):
+        return "reconcile"
+    if _WALK_INVITE.search(text):
+        return "walk"
+    if pg._NEGATIVE.search(text) or _QUOTED.search(text):
+        return "reserved"
+    if re.search(r"(?:^|[，,。！!])我(?:终于|也|刚)?(?:学会|做到|成功|考过|获奖|得奖)了", text):
+        return "achievement"
+    if re.search(r"(?:^|[，,。！!])(?:哈哈|嘿嘿|我?开玩笑的)", text):
+        return "joke"
+    return "chat"
+
+
+def _daily_wish_matches(key, topic, casual, scene, text):
+    """气氛分类也会命中转述和否定，这些措辞不额外提高心愿的提示概率。"""
+    if topic in ("soft", "close"):
+        if (pg._REPORTED.search(text) or pg._NEGATIVE.search(text)
+                or re.search(r"歌词|台词|(?:他|她|朋友|同事|同学)(?:也|又|正|在|刚|轻轻|紧紧)*(?:抱|牵|亲|吻|靠|贴|想你)", text)):
+            return False
+        if topic == "soft" and scene == "flirt":
+            return key in _WISH_MATCHES["flirt"]
+    return key in _WISH_MATCHES.get(casual or topic, ())
 
 
 def _preference_tilt(pref, drives):
@@ -965,6 +1027,11 @@ class PreferenceRuntime:
             return ""
         return self._llm_turn_key(umo, sid)
 
+    @staticmethod
+    def _pref_warm_ask_key(key):
+        # 同一张会话表、同一个有效期，区分只接受明确短答的私聊邀请。
+        return key + "\x00warm"
+
     def _pref_forget_ask(self, umo, sid=""):
         st = self.state
         asks = st.get("adult_ask_by_turn")
@@ -972,24 +1039,27 @@ class PreferenceRuntime:
             return
         key = self._pref_ask_key(umo, sid or ("" if self._is_group(umo) else umo.rsplit(":", 1)[-1]))
         asks.pop(key, None)
+        asks.pop(self._pref_warm_ask_key(key), None)
         st["adult_ask_until"] = max(asks.values(), default=0.)
 
     def _pref_take_ask(self, event, umo):
+        """一次性取出本人常规询问、私聊亲近邀请各自的截止时间。"""
         st = self.state
         sid = self._sender_id(event)
         key = self._pref_ask_key(umo, sid)
         if not key:
-            return 0.
+            return 0., 0.
         asks = st.get("adult_ask_by_turn")
         if isinstance(asks, dict):
             deadline = asks.get(key, 0.)
+            warm_until = asks.get(self._pref_warm_ask_key(key), 0.)
             self._pref_forget_ask(umo, sid)
-            return deadline
+            return deadline, warm_until
         if not self._is_group(umo) and self._owner_ids() == {sid}:
             deadline = st.get("adult_ask_until", 0.)
             st["adult_ask_until"] = 0.
-            return deadline
-        return 0.
+            return deadline, 0.
+        return 0., 0.
 
     @staticmethod
     def _pref_discard_xp(session):
@@ -1160,7 +1230,7 @@ class PreferenceRuntime:
             pace.update(last=token.get("pace_turn", pace.get("turn", 0)), answered=False, at=now)
 
     @staticmethod
-    def _pref_rate(token, kind):
+    def _pref_rate(token, kind, *, matched_wish=False):
         """静默期只留必要提示。没接话只短暂降频，不写成长分或联系意愿。"""
         pace, topic = token["pace"], token["topic"]
         turn = pace.get("turn", 0)
@@ -1169,8 +1239,9 @@ class PreferenceRuntime:
             pace["answered"] = True
         if topic == "focus":
             return 0.
-        scene = "close" if kind == "xp" else topic
-        rate = _CHAT_RATES["group" if token.get("group") else scene]
+        scene = "xp" if kind == "xp" else topic
+        rate = (_DAILY_WISH_RATES[topic] if matched_wish
+                else _CHAT_RATES["group" if token.get("group") else scene])
         if since is not None:
             if since <= _COOLDOWN:
                 return 0.
@@ -1391,10 +1462,16 @@ class PreferenceRuntime:
             pending = session.setdefault("pending", {})
             private_action = intimate and not xp
             if not private_action:
+                requested = token["requested"]
+                # 「我要你抱抱我」也能给日常短答「抱紧啦」补对象。场内仍用原请求归因。
+                if not xp and not requested:
+                    ask = re.match(r"^(?:那就?)?我要你(.+)$", token.get("interaction", ""))
+                    if ask:
+                        requested = pg.requests(ask[1])
                 events = pg.act(
                     pref, pending, evidence, scene=contexts[0], scenes=contexts, now=now,
                     active=self.state["drives"].get("attachment", 0) >= 62,
-                    guided=token["guided"], requested=token["requested"],
+                    guided=token["guided"], requested=requested,
                 )
                 if token["topic"] == "focus":
                     for event in events:
@@ -1457,7 +1534,7 @@ class PreferenceRuntime:
             actions += ("name",)
         return not any(action in recent for action in actions)
 
-    def _pref_pick(self, pref, session, kind, contexts, now, *, explore=True, exclude=None):
+    def _pref_pick(self, pref, session, kind, contexts, now, *, explore=True, exclude=None, casual=None):
         pools = {k: [] for k in _SOURCE_WEIGHTS}
         recent = {a["action"] for a in session.get("pending", {}).get("actions", [])
                   if not a.get("closed")}
@@ -1467,6 +1544,9 @@ class PreferenceRuntime:
         for group, key, name, value in pg.candidates(pref, kind, explore=explore):
             if key == exclude:
                 continue
+            if casual and key not in _CASUAL_OPTIONS[casual]:
+                if group == "known" or key not in _CASUAL_EXTRAS.get(casual, ()):
+                    continue
             if group == "new" and fish_gender == "male" and key in pg.ix.MALE_SKIP_EXPLORE:
                 continue
             if not self._pref_suitable(session, kind, key, contexts, now, group != "known", recent):
@@ -1564,26 +1644,44 @@ class PreferenceRuntime:
             contexts, topic, pace.get("pause_xp"), token.get("skip_comfort")
         )
         kind = "xp" if xp and contexts[0] == "adult" else "daily"
-        rate = self._pref_rate(token, kind)
-        quiet = token["quiet"] = not rate
         drives = self.state["drives"]
+        daily_chat = chat and not group and kind == "daily"
+        casual = _casual_topic(token["user"], contexts[0]) if daily_chat and topic == "daily" else None
+        wish_source = (pg.source(pref, kind, wish["key"])
+                       if wish and wish["kind"] == kind and kind in self._pref_kinds() else None)
+        wish_ready = (
+            wish_source and not wish.get("paid") and wish["expires"] > now
+            and (not casual or wish["key"] in _CASUAL_OPTIONS[casual])
+            and min(drives["intimacy"], drives["attachment"]) >= 66
+            and not (wish.get("attempted") or wish.get("expressed"))
+            and self._cfg("thought.enabled", True)
+            and self._pref_suitable(session, kind, wish["key"], contexts, now, wish_source != "known")
+        )
+        # 每轮只抽一次。先确定是否有匹配的心愿，再统一应用冷却和未接话降频。
+        matched = daily_chat and wish_ready and _daily_wish_matches(
+            wish["key"], topic, casual, contexts[0], token["user"]
+        )
+        rate = self._pref_rate(token, kind, matched_wish=matched)
+        quiet = token["quiet"] = not rate
         blocked = (drives["attachment"] < 62 or self.state.get("adult_paused")
                    or self.state.get("blame_pressure", 0) >= 20 or self._doubt_high())
         if not ((xp_active if kind == "xp" else daily) and not blocked and not quiet and regular
                 and not token["requested"] and (not chat or random.random() < rate)):
             return ""
-        wish_source = (pg.source(pref, kind, wish["key"])
-                       if wish and wish["kind"] == kind and kind in self._pref_kinds() else None)
-        if (wish_source and not wish.get("paid") and wish["expires"] > now
-                and min(drives["intimacy"], drives["attachment"]) >= 66
-                and not (wish.get("attempted") or wish.get("expressed"))
-                and self._cfg("thought.enabled", True)
-                and self._pref_suitable(session, kind, wish["key"], contexts, now, wish_source != "known")):
+        if wish_ready:
             chosen = wish["key"], pg.label(kind, wish["key"])
             token.update(wish=True, wish_ref=wish, private=True)
         elif chat:
+            # 只间隔普通提示。心愿沿用独立重试，实际动作和邀请沿用四轮冷却。
+            if daily_chat and pace["turn"] <= pace.get("daily_hint_until", 0):
+                return ""
             exclude = deferred["key"] if deferred and deferred["kind"] == kind else None
-            chosen = self._pref_pick(pref, session, kind, contexts, now, explore=not group, exclude=exclude)
+            # 不合话题的心愿不能借扩展候选变成普通引导，改变真实行动的计分归属。
+            if (casual and wish and wish["kind"] == kind and wish["expires"] > now
+                    and not wish.get("paid") and wish["key"] not in _CASUAL_OPTIONS[casual]):
+                exclude = wish["key"]
+            chosen = self._pref_pick(pref, session, kind, contexts, now, explore=not group,
+                                     exclude=exclude, casual=casual)
         else:
             chosen = None
         if not (chosen and chosen[1]):
@@ -1600,11 +1698,21 @@ class PreferenceRuntime:
                 token["scene_required"] = True
                 lines.append("仅在当前阶段合适时表达兴趣。先询问对方是否愿意接受这一具体方式，"
                              "没有得到明确同意前不要实施。以往的互动不代表这次同意。")
-        intro = "你心里正惦记着" if token.get("wish") else "你有时会很想"
-        if exploring:
-            intro = "你有点好奇，气氛合适时可以考虑尝试" if source == "new" else "你有点感兴趣，气氛合适时可以考虑"
-        lines.append(intro + chosen[1].replace("你", "对方") +
-                     "。顺其自然，不必每次都做，不要代写对方的反应或索要回应。")
+        action = chosen[1].replace("你", "对方")
+        if daily_chat:
+            if not token.get("wish"):
+                pace["daily_hint_until"] = token["pace_turn"] + _DAILY_HINT_GAP
+            action = action.removeprefix("主动")
+            inclination = ("你心里正惦记着" if token.get("wish") else "你平时喜欢") + action
+            if exploring:
+                inclination = f"你对「{action}」" + ("有点好奇" if source == "new" else "有点感兴趣")
+            lines.append(f"先回应对方正在聊的事。{inclination}。顺着话题自然流露就好，完全可以略过。"
+                         "不要为此转移话题、代写对方的反应或索要回应。")
+        else:
+            intro = "你心里正惦记着" if token.get("wish") else "你有时会很想"
+            if exploring:
+                intro = "你有点好奇，气氛合适时可以考虑尝试" if source == "new" else "你有点感兴趣，气氛合适时可以考虑"
+            lines.append(intro + action + "。顺其自然，不必每次都做，不要代写对方的反应或索要回应。")
         if not token.get("wish"):
             token["guided"].add(chosen[0])
         return "【相处提示，不复述】\n" + "\n".join(lines)
