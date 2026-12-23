@@ -96,22 +96,22 @@ _VERBS = {
     'back_hug': r'(?:(?:背后|身后|后面|背面|后边).{0,6}?(?:拥?抱|搂)|背抱)',
     'front_hug': r'(?:正面|面前|前面|面对面|前边).{0,6}?(?:拥?抱|搂)',
     'hug': r'拥抱|抱(?!怨|歉|负|憾|病|团|拳|枕|头|有|紧佛脚|' + _NON_PERSON_HUG_OBJ + r')|搂(?!' + _NON_PERSON_HUG_OBJ + r')|揽.{0,6}?(?:怀|腰|肩|臂)|依偎|偎进|拥.{0,5}?入怀',
-    'hand': r'回握|反握|握回|十指(?:交|相)?扣|(?:牵|握|拉).{0,8}?(?:(?<!把|扶|拉)手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|续|段|艺|工|术|册|帐|账|稿|写|办|游|绘|枪|雷|榴)|指尖)|牵着(?!狗|小狗|宠物|绳|风筝)|牵住(?!狗|小狗|宠物|绳)|牵起(?!狗|小狗|宠物|绳)|牵[你我]|(?<=[别再要被])牵|手心相贴',
-    'pat': r'拍.{0,7}?背|拍一拍[你我](?:的肩)?|拍.{0,6}?肩',
-    'head': r'(?:摸|揉|抚|顺)(?!.{0,4}(?:自己|猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)).{0,7}?(?:(?<!枕|床|石|木|砖|骨|罐|箭|念|矛|尽|源|开|带|抬|低|回|点|摇|猫|狗|馒|芋|镜|话|插|龙|蓬)头(?!痛|疼|晕|昏|脑|衔|条|像|等|盔|套|巾|饰|绳|花|灯)|脑袋|发顶|头发|发丝)',
+    'hand': r'回握|反握|握回|十指(?:交|相)?扣|(?:牵|握|拉).{0,8}?(?:(?<!把|扶|拉)手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|续|段|艺|工|术|册|帐|账|稿|写|办|游|绘|枪|雷|榴|铐)|指尖)|(?:把|将)[你我](?:的)?(?:小?手|手指|指尖)(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|铐).{0,4}?(?:牵|握|拉|攥|扣)(?:紧|住|好|起|着|了|在|过来|起来)|扶(?:住|着|起)(?:了)?[你我](?:的)?(?:手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|铐)|手指|指尖)|牵着(?!狗|小狗|宠物|绳|风筝)|牵住(?!狗|小狗|宠物|绳)|牵起(?!狗|小狗|宠物|绳)|牵[你我]|(?<=[别再要被])牵|手心相贴',
+    'pat': r'拍.{0,7}?背|拍一拍[你我](?:的肩)?|拍.{0,6}?肩|(?:把|将)[你我](?:的)?(?:后?背|肩(?:膀|头)?)(?!包|心|带|景|影).{0,4}?拍(?!下)(?:了拍|拍|一拍|一下|两下|了几下)?',
+    'head': r'(?:摸|揉|抚|顺(?!手|便|利|畅|路|带))(?!.{0,4}(?:自己|猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)).{0,7}?(?:(?<!枕|床|石|木|砖|骨|罐|箭|念|矛|尽|源|开|带|抬|低|回|点|摇|猫|狗|馒|芋|镜|话|插|龙|蓬)头(?!痛|疼|晕|昏|脑|衔|条|像|等|盔|套|巾|饰|绳|花|灯)|脑袋|发顶|头发|发丝)|(?:把|将)[你我](?:的)?(?:头发|发丝|发顶|脑袋|头顶|头)(?!痛|疼|晕|昏|脑|盔|套|巾|饰|绳|花|灯).{0,5}?(?:揉|摸|抚|顺(?!手|便|利|畅|路|带))(?:乱|顺|了揉|了摸|了顺|一下|着|好)?',
     'whisper': r'耳语|耳畔|耳旁|耳边|耳根|贴耳|咬耳朵|悄悄话|(?:低声|轻声|小声|压低声音).{0,3}?(?=[唤喊叫说念道])',
     'name': r'(?:互相|相互|互)称呼|互叫|昵称|爱称|小名|(?:唤|叫|喊|念).{0,8}?(?:名字|称呼|名儿)|[唤喊叫]回[你我她他]|(?<=声)[唤叫喊][你我她他]|[叫唤喊][你我](?:小(?!气|丑|偷|人|鬼|屁孩|傻|笨|坏|懒|贪|馋|胆|可怜|孩|朋友|家伙)|宝|亲爱|乖|哥哥|姐姐|弟弟|妹妹|老公|老婆)',
-    'company': r'陪伴|陪着(?!我?熬夜|我?加班|我?淋雨|我?受冻|我?饿肚子|他们|别人)|陪[你我](?!熬夜|加班|淋雨|受冻|饿肚子|受苦|受罪)|陪在|陪一会儿|陪陪',
+    'company': r'陪伴|陪着(?!我?熬夜|我?加班|我?淋雨|我?受冻|我?饿肚子|他们|别人)|陪[你我](?!熬夜|加班|淋雨|受冻|饿肚子|受苦|受罪)|陪在|陪一会儿|陪陪|待在[你我](?:的)?(?:身边|身旁|旁边).{0,2}不走',
     'listen': r'倾听|听(?!.{0,4}(?:胡说|瞎说|乱说|废话|谣言|别人|他们|她们|外人|八卦)).{0,5}?(?:倾诉|说|讲|诉苦)|听完|听一听',
     'goodnight': r'晚安|道安',
-    'tease': r'逗弄|逗[你我](?!笑|乐|开心)|调戏|撩拨|撩[你我]',
+    'tease': r'逗弄|逗(?:了|着|逗|一下)?[你我](?!笑|乐|开心)|调戏|撩拨|撩[你我]',
     'pace': r'(?:控制|主导|带领|放慢|掌控|带着|加快|调整|慢下).{0,6}?节奏',
-    'kiss': r'亲吻|亲亲(?!猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)|(?<![父母双相探近])亲[你我]|亲了(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|(?<!口)吻(?!合)|亲一[口下](?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|亲上(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))',
-    'lean': r'靠近(?!火|火炉|炉|灶|锅|水|河|海|湖|崖|悬崖|边|马路|车道|路边|车|墙|门|窗|空调|风扇|屏幕|电脑|电视|电源|插座|电器|危险|陌生)|靠过来|靠上来|贴近|凑近|贴贴|靠在(?!墙|门|窗|柱|树|桌|椅|沙发|床头|床边|栏杆|柜|车|椅背|墙边|门边|门框|窗边|窗台|走廊|角落|边缘|一边|一旁|旁边)|贴过来',
-    'caress': r'轻抚|抚摸|抚过|摩挲|摸摸[你我]',
+    'kiss': r'亲吻|亲亲(?!猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔)|(?<![父母双相探近])亲[你我]|亲了(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|(?<!口)吻(?!合)|亲一[口下](?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|亲上(?!.{0,3}(?:猫|小猫|猫咪|狗|小狗|狗狗|宠物|玩偶|娃娃|公仔))|(?<![鸡鸭鹅鸟鹊雀])(?<!鸭子|鸽子|燕子|鹦鹉)(?<!啄木鸟)啄(?:了一下|了一口|了啄|了|着)?[你我]',
+    'lean': r'靠近(?!火|火炉|炉|灶|锅|水|河|海|湖|崖|悬崖|边|马路|车道|路边|车|墙|门|窗|空调|风扇|屏幕|电脑|电视|电源|插座|电器|危险|陌生)|靠过来|靠上来|贴近|凑近|贴贴|靠在(?!墙|门|窗|柱|树|桌|椅|沙发|床头|床边|栏杆|柜|车|椅背|墙边|门边|门框|窗边|窗台|走廊|角落|边缘|一边|一旁|旁边)|贴过来|窝(?:进|在|到)(?:了)?[你我]的?(?:怀里|怀中|身旁|身边)|缩(?:进|在|到)(?:了)?[你我]的?(?:怀里|怀中|身旁|身边)|趴(?:在|到)(?:了)?[你我]的?(?:肩上|肩头|肩膀|怀里|背上|腿上)|往[你我](?:身上|身边|怀里|这边)?靠了?靠',
+    'caress': r'轻抚|抚摸|抚过|摩挲|摸摸[你我]|(?:轻?摸着|摸了摸)[你我]的?(?:脸颊?|面颊|侧脸|手背)',
     'praise': r'夸奖|夸夸|夸(?:了|着)?[你我]|表扬|称赞|赞美',
     'lull': r'哄.{0,6}?睡|哄睡',
-    'comfort': r'哄哄|哄[你我]|被哄|哄着|安慰[你我]',
+    'comfort': r'哄哄|哄(?:了|过)?[你我]|被哄|哄着|(?:安慰|安抚)(?:着|了|下|一下)?[你我](?!(?:的|家的?)?(?:小?猫|小?狗|狗狗?|宠物|朋友|同事|同学|室友|家人|孩子|儿子|女儿|玩偶|娃娃|公仔))',
     'rhythm': r'(?:手心|掌心).{0,6}?敲|轻敲.{0,6}?(?:掌心|手心)|敲回',
 }
 _VERB_RES = {k: re.compile(v) for k, v in _VERBS.items()}
@@ -219,6 +219,7 @@ _DAILY_ERRAND_NEXT = re.compile(
     r'(?:我|先)?(?:去|要|得|来)?(?:拿|取|收|接|倒|买|点|换|开|关|查|看|回|找|放|处理)'
     r'(?:个|一下|杯|点|趟|份)?(?:快递|外卖|电话|水|茶|饭|门|衣服|东西|口味|别的|一个|另一|电脑|手机|事|工作|作业)'
     r'|换个|换一|吃饱了|够吃了|太贵了|太甜了|太辣了|不合胃口'
+    r'|写代码|敲代码|调试|开会|加班|工作|上课|学习|写作业|干活|做饭|忙一下|歇会儿|忙完'
 )
 _SOFT_HALT_ONLY = re.compile(
     r'^(?:我|请|先|暂时)?(?:暂停一下|先暂停|暂停|先停一下|停一下|停一停|不要了?)(?:吧|啊|呀|啦|哦|哈)*$'
@@ -765,8 +766,8 @@ _REPORTED = re.compile(
 )
 _NEGATIVE = re.compile(
     r'(?:不|没(?:有)?|未)(?:再|曾)?(?:回握|反握|握回|回抱|抱回|回吻|吻回|亲回)|'
-    r'(?<![特分区级])别(?!人|的|致|扭)|不要|不(?:会|愿|想|能|再|许|让|敢|好|喜欢|要|该|行|'
-    r'抱|牵|亲|握|吻|搂|哄|听|拍|叫|说|陪|喜欢|舒服)|没有|没[有敢想抱牵]|拒绝|禁止|不方便|讨厌|反感'
+    r'(?<![特分区级])别(?!人|的|致|扭)|不要|不(?:会|愿|想|能|再|许|让|敢|好(?!意思)|喜欢|要|该|行|'
+    r'抱|牵|亲|握|吻|搂|哄|听|拍|叫|说|陪|喜欢|舒服)|没有|没[有敢想抱牵]|无法|没(?:办)?法|拒绝|禁止|不方便|讨厌|反感'
 )
 _WANT = re.compile(
     r'想|希望|愿意|期待|要不要|可不可以|能不能|可以|打算|等你|准备|将要|下次|明天|之后再|以后|待会|喜欢'
@@ -778,10 +779,10 @@ _OTHER_ACTOR = re.compile(
 )
 _CUT = re.compile(r'[，,。；;！!\n、（）()*]|(?<=[?？])')
 _REQUEST = re.compile(
-    r'^(?:你|请|想让你|希望你|来|可以|能不能|快|可不可以|帮我|亲爱的|现在|今天|这次|再|也|好想|要你|'
+    r'^(?:你|请|想让你|希望你|来|可以|能不能|能|快|可不可以|帮我|亲爱的|现在|今天|这次|再|也|好想|要你|'
     r'我想要|我想让你|想要|我想你|还是|继续|多|给我|给|主动|从背后|从身后|从正面|面对面|先|轻轻|好好|就|只)*'
-    r'(?:抱|拥抱|牵|握|摸|亲|吻|搂|陪|听|哄|安慰|夸|拍|叫|喊|唤|在我|贴|靠|放慢|带着|敲|画|写|逗|撩|'
-    r'和我|说晚安|对我|揉|轻抚|抚|从后面|低声|轻声|小声|凑)'
+    r'(?:抱|拥抱|牵|握|拉|摸|亲|吻|搂|陪|听|哄|安慰|夸|表扬|称赞|拍|叫|喊|唤|在我|贴|靠|放慢|带着|敲|画|写|逗|撩|'
+    r'和我|跟我|说晚安|道(?:个|一声)?晚安|开(?:个)?玩笑|对我|揉|轻抚|抚|从后面|低声|轻声|小声|凑)'
 )
 # 「那我想要小汐抱抱我」中的称呼只用于识别请求，不作为行动证据，也不保存。
 _NAMED_REQUEST = re.compile(
@@ -796,7 +797,7 @@ _ASK_FOR = re.compile(
 )
 _PET_NAME = r'(?:宝贝|宝宝|亲爱的|乖乖|哥哥|姐姐|老公|老婆)'
 _OTHER_REQUEST = re.compile(
-    r'(?:抱|搂|亲|吻|牵|握|摸|揉|拍|抚|陪|听|哄|夸|逗)(?:住|紧|着|起|了|一[下口])?'
+    r'(?:抱|搂|亲|吻|牵|握|摸|揉|拍|抚|陪|听|哄|夸|表扬|称赞|逗)(?:住|紧|着|起|了|一[下口])?'
     r'(?:[他她它]|自己|别人|[你我](?:的|家的?)?(?:小?猫|小?狗|宠物|朋友|同事|同学|室友|哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|玩偶|娃娃|抱枕))'
 )
 _TARGETLESS = {'goodnight', 'pace'}
@@ -832,7 +833,12 @@ def _keys(part):
         if 'pace' in keys and set(specific).intersection(('x_faster', 'x_vary', 'x_lead', 'x_yield')):
             keys.discard('pace')
     if 'whisper' in keys:
-        keys.difference_update(('name', 'lean'))
+        if re.search(r'耳语|耳畔|耳旁|耳边|耳根|贴耳|咬耳朵|悄悄话', part):
+            keys.difference_update(('name', 'lean'))
+        elif re.search(r'[唤喊叫]了?[你我]一声', part):
+            keys.discard('whisper')
+        else:
+            keys.difference_update(('name', 'lean'))
     if 'lull' in keys:
         keys.discard('comfort')
     if 'head' in keys:
@@ -896,40 +902,43 @@ def offered(key, keys):
 # 对象和动作可以分在相邻两句。只传递明确指向的动作类别，不把整段拼在一起，
 # 也不把「你」补进原文，防止跨句串上地点、亲密方式或其他对象。
 _ACTION_CUES = {
-    'hug': r'(?:向|朝|对着)你(?:伸出|张开|展开)(?:双臂|手臂|双手)|(?:走|凑|贴|蹭)到你(?:身边|跟前)',
-    'back_hug': r'(?:绕|走|来到|站|挪|溜)(?:到|在)?你(?:的)?(?:身后|背后|后面)',
-    'front_hug': r'(?:走|来到|站|挪)(?:到|在)?你(?:的)?(?:面前|正面)|和你面对面',
-    'hand': r'(?:向|朝)你伸出手|(?:接过|碰到|伸向|拉过|托起|碰了碰)你的?(?:小?手|手指|指尖)|你把手递给我|走到你身边',
-    'pat': r'(?:放在|落在|搭在|贴上|覆上)你的?(?:后?背上?|肩背|肩膀|肩上)',
-    'head': r'(?:放在|落在|搭在|覆上|伸向|贴上)你的?(?:头上|头顶|脑袋上?|发顶|头发|发间)',
+    'hug': r'(?:(?:向|朝|对着)你(?:伸出|张开|展开)(?:双臂|手臂|双手)|(?:把|伸出|张开|展开)(?:双臂|手臂)(?:张开|展开)?|(?:双臂|手臂|胳膊)(?:一紧|收紧)|(?:走|凑|贴|蹭)到你(?:身边|跟前))',
+    'back_hug': r'(?:绕|走|来到|站|挪|溜|贴|挨)(?:到|在)?你(?:的)?(?:身后|背后|后面)|从你(?:的)?(?:身后|背后|后面)',
+    'front_hug': r'(?:走|来到|站|挪|贴|靠)(?:到|在)?你(?:的)?(?:面前|正面)|和你面对面|面对面(?:地)?',
+    'hand': r'(?:向|朝)你伸出手|(?:接过|碰到|伸向|拉过|托起|碰了碰|握住?|牵住?|拉住?|扶住?)你的?(?:小?手|手指|指尖)|(?:把|将)你的?(?:小?手|手指|指尖)|你把手递给我|走到你身边',
+    'pat': r'(?:放|落|搭|贴|覆)(?:在|到|上)你的?(?:后?背上?|肩背|肩膀|肩上)',
+    'head': r'(?:放|落|搭|覆|伸|贴)(?:在|到|向|上)你的?(?:头上|头顶|脑袋上?|发顶|头发|发间)',
     'whisper': r'(?:到|在|近|贴着|靠着)你的?耳(?:边|畔|旁|朵)',
     'company': r'(?:坐在|坐到|靠在|靠着|待在|留在)你的?(?:身边|身旁|肩上|旁边)',
     'listen': r'你(?:慢慢|接着|继续|尽管)(?:讲|说)吧?|^你?[讲说]吧',
-    'caress': r'(?:捧着|捧住|托着|抬起|贴上|落在|放在)你的?(?:脸颊?|面颊|侧脸|手背)上?',
+    'caress': r'(?:捧着|捧住|托着|抬起|贴上|落(?:在|到)|放(?:在|到))你的?(?:脸颊?|面颊|侧脸|手背)上?',
     'kiss': r'(?:捧着|捧住|凑到|靠近|在|贴近)你的?(?:脸颊?|侧脸|额头|眉心|唇边|嘴唇)(?:上|边|旁)?',
 }
 _ACTION_CUES = {k: re.compile('(?:' + v + r')$') for k, v in _ACTION_CUES.items()}
 _SHORT_ACTION = re.compile(
     r'(?:我就?(?:在这[儿里])?)?(?:伸手|用手|指尖|指腹|低头|再|又|就)?'
     r'(?:轻轻地?|紧紧地?|静静地?|安静地?|温柔地?|认真地?|慢慢地?|悄悄地?|轻声|一下下地?)?'
-    r'(?:(?P<hug>抱紧|抱住|抱好|抱上|搂紧|搂住|环抱住|抱了抱|抱抱)'
+    r'(?:(?P<hug>抱紧|抱住|抱好|抱上|搂紧|搂住|环抱住|抱了抱|抱抱|挂在你身上'
+    r'|把(?:胳膊|双臂|手臂)收(?:得更紧(?:了?些)?|紧(?:了?些|了一点)?)'
+    r'|(?:双臂|手臂|胳膊)收(?:得更紧(?:了?些)?|紧(?:了?些)?)'
+    r'|把人(?:整个(?:都)?|轻轻地?|紧紧地?)?(?:收|拢|揽|拥|圈|搂|抱)(?:进(?:怀里|来)?|入(?:怀里|怀)?|过来))'
     r'|(?P<hand>牵住|牵紧|牵好|牵起了?手|握紧|握住|握了握|十指(?:相|紧|交)?扣)'
-    r'|(?P<pat>轻?拍(?:了拍|拍|两下|了两下|了几下)(?:后?背)?)'
-    r'|(?P<head>摸摸头?|摸了摸头?|揉了揉|揉揉头?|顺了顺头发)'
-    r'|(?P<whisper>(?:(?:低声|小声|悄悄|压低声音)(?:说|唤|喊|叫)|低语|呢喃|耳语|说了?(?:句|一句)?悄悄话)[^他她它]{0,12})'
-    r'|(?P<company>陪着|陪在身边|陪在这里|陪在这儿)'
+    r'|(?P<pat>轻?拍(?:了拍|拍|一拍|两下|了两下|了几下|一下|着)(?:后?背|肩(?:膀|头)?)?)'
+    r'|(?P<head>摸摸头?|摸了摸头?|摸一摸头?|揉了揉头?|揉揉头?|揉一揉头?|顺了顺(?:头发)?|顺一顺(?:头发)?)'
+    r'|(?P<whisper>(?:(?:低声|小声|悄悄|压低声音)(?:说|唤|喊|叫|嘀咕|道)|轻轻说|低语|呢喃|耳语|说了?(?:句|一句)?悄悄话)[^他她它]{0,12})'
+    r'|(?P<company>陪着|陪在身边|陪在这里|陪在这儿|不走了?)'
     r'|(?P<listen>听着|在听|倾听着|在听着)'
     r'|(?P<lean>靠过来|靠上来|贴过来|挨过来)'
     r'|(?P<praise>(?:做得|干得|表现得)(?:很|真|太|非常)(?:棒|好|出色))'
-    r'|(?P<tease>(?:故意|俏皮地?)?逗了(?:逗|一下))'
-    r'|(?P<caress>轻?抚过|轻?抚了抚|抚摸着|摩挲着?)'
-    r'|(?P<comfort>哄着|哄了哄|安慰着)|(?P<lull>哄睡|哄着入睡)'
+    r'|(?P<tease>(?:故意|俏皮地?)?逗(?:了逗|逗|了一下|一下))'
+    r'|(?P<caress>轻?抚过|轻?抚了抚|抚摸着|摩挲着?|蹭了?蹭)'
+    r'|(?P<comfort>哄着|哄了哄|哄一哄|安慰着?|安慰一下|安抚着?|安抚一下)|(?P<lull>哄睡|哄着入睡)'
     r'|(?P<kiss>亲了亲|吻了吻|亲亲|(?:亲|吻)了?一[口下]|亲上|吻上))'
     r'[了啦呢呀哦哟啊嘛]*'
 )
 _PRAISE = re.compile(
     r'你(?:今天|这次|刚才|已经)?(?:真的?|实在|也|做得|干得|表现得|一直都)?'
-    r'(?:真|很|太|好|特别|非常|超级|真是)?(?:棒|厉害|优秀|出色|了不起|能干|出彩|做得很好)[啦了呀啊哦呢]*'
+    r'(?:真|很|太|好|特别|非常|超级|真是|最)?(?:棒|厉害|优秀|出色|了不起|能干|出彩|做得很好)[啦了呀啊哦呢]*'
 )
 
 
@@ -983,9 +992,12 @@ _MOTION_PREFIX = re.compile(
     r'从(?:你的?)?(?:背后|身后|正面)|面对面){0,6}'
 )
 _DIRECT_MOTIONS = {
-    'hug': _EMBRACE,
+    'hug': re.compile(
+        _EMBRACE.pattern
+        + r'|从(?:背后|身后|后面)把人(?:整个(?:都)?|轻轻地?|紧紧地?)?(?:收|拢|揽|拥|圈|搂|抱)(?:进(?:怀里|来)?|入(?:怀里|怀)?|过来)'
+    ),
     'hand': re.compile(r'(?:和你|与你|跟你|你的?手)十指紧扣'),
-    'lean': re.compile(r'(?:靠上|靠着|倚在|倚着|挨着|(?:脑袋|头)搁在)了?你的?(?:肩膀|肩头|肩上|身旁|身边|怀里)'),
+    'lean': re.compile(r'(?:靠上|靠着|倚在|倚着|挨着|窝进|窝在|缩进|缩在|趴在|(?:脑袋|头|下巴|脸)(?:搁|枕|靠|埋|抵)(?:在|进))了?你的?(?:肩膀|肩头|肩上|身旁|身边|怀里|怀中)'),
     'name': re.compile(r'[叫唤喊]了?你一声' + _PET_NAME),
 }
 _SPOKEN_WORDS = re.compile(r'我?(?:轻声|小声|低声)?说了(?:一?句|几句)[^他她它]{0,12}')
@@ -998,6 +1010,99 @@ def _stage_action(match):
     if _SHORT_ACTION.fullmatch(body) and not body.startswith('我'):
         return block[0] + '我' + body + block[-1]
     return re.sub(r'^([（(*])\s*[她他](?!说|们|的)(?=.{0,32}你)', r'\1我', block)
+
+
+_OWNER_ACTION_SPAN_RE = re.compile(r'（[^（）]*）|\([^()]*\)|\*[^*]*\*')
+_OWNER_CLAUSE_SEP_RE = re.compile(r'[。！？!?\n；;]')
+_OWNER_THIRD_PARTY_RE = re.compile(
+    r'别人|他人|朋友|同事|同学|室友|家人|爸爸?|妈妈?|哥哥?|姐姐?|弟弟?|妹妹?|'
+    r'男主|女主|小?猫|小?狗|宠物|玩偶|娃娃|抱枕|路人|大家|各位|群友|'
+    r'老板|老师|领导|医生|护士|邻居|前任|闺蜜|发小|顾客|客人|'
+    r'男子|女子|男孩|女孩|大叔|阿姨|儿子|女儿|小孩|孩子'
+)
+_OWNER_TA_WORD_RE = re.compile(r'(?<![A-Za-z])TA(?![A-Za-z])', re.IGNORECASE)
+_OWNER_OBJ_GUARD_TAIL = (
+    r'(?!的?家?的?(?:小?猫|小?狗|宠物|玩偶|娃娃|公仔|抱枕|枕头|外套|毛毯|'
+    r'手机|手柄|背包|朋友|同事|家人|同学|室友|妹妹|弟弟|姐姐|哥哥|'
+    r'老板|老师|领导|医生|护士|邻居|前任|闺蜜|发小|顾客|客人|'
+    r'男子|女子|男孩|女孩|大叔|阿姨|儿子|女儿|小孩|孩子|房间|衣服|杯子|书))'
+)
+_OWNER_SAFE_PREFIX = (
+    r'(?:跟|和|与|同|朝|向|对着|对|给|替|为|帮|往|到|在|把|将|'
+    r'(?:挨|贴|靠|倚|望|看|盯|趴)着?|'
+    r'(?:凑|贴|靠|拉)(?:近|到|上|过)|'
+    r'(?:埋|窝|缩|钻)(?:进|在|到)|(?:枕|搁|趴)(?:在|到)|(?:望|看|盯)进|'
+    r'(?:牵|握|拉|扶|挽|抱|搂|揽|环|圈|勾|亲|吻|摸|揉|拍|抚|顺|捏|啄|攥|扣|摩挲|捧|托|哄|陪|逗|夸|叫|唤|喊|听|安慰|安抚|系|绑|捆|缠|戴|套|舔|咬|吮|含|爱抚|抚弄|揉捏|揉抚)'
+    r'(?:住|紧|着|起|了|过|完|好|上|下|了拍|了摸|了揉|了抱|了搂|了亲|了吻|了把|了声|了顺|了捏|了啄|了逗|了夸|了哄|一[下口拍揉顺捏摸声]|了一下|了一口)?|'
+    r'(?:抱抱|搂搂|牵牵|握握|拉拉|摸摸|揉揉|拍拍|顺顺|捏捏|亲亲|吻吻|抚抚|哄哄|逗逗|夸夸|安慰安慰|安抚安抚)|'
+    r'(?:轻抚|轻拍|轻吻|深吻|轻碰|轻捏|轻啄|轻顺|轻哄|轻逗|轻夸|轻唤|低唤|呼唤|抚摸|碰了?碰|(?:轻|低)声(?:喊|叫|唤)了?))'
+)
+_OWNER_PRON_PATTERNS = {}
+_OWNER_UNPROTECTED_PRON_RE = {}
+for _gp in ('他', '她'):
+    _comp_pre = r'(?<!其)(?<!吉)(?<!利)(?<!排)(?<!无)(?<!马耳)' if _gp == '他' else ''
+    _comp_post = (
+        r'(?!们|人|妈|乡|国|处|日|年|杀|山|俩|方|(?<=维他)(?:命|奶))'
+        if _gp == '他' else r'(?!们|俩)'
+    )
+    _OWNER_UNPROTECTED_PRON_RE[_gp] = re.compile(_comp_pre + _gp + _comp_post)
+    _OWNER_PRON_PATTERNS[_gp] = re.compile(
+        r'(' + _OWNER_SAFE_PREFIX + r'[^，,。！!？?；;\n我你]{0,2}?)'
+        + _comp_pre + _gp + _comp_post + _OWNER_OBJ_GUARD_TAIL
+    )
+
+
+def normalize_owner_pronoun_in_actions(text, owner_gender):
+    """仅在括号/半角星号动作块内，按 owner_gender（仅 male/female）安全将宾语指代归一为「你」。
+
+    严格跳过：neutral/未知性别、块外纯正文、含「你」/第三方名词/跨性别代词/TA、同子句块外含第三方或代词、
+    以及块内出现任意非宾语位置（如主语「（他抱住我）」「（他跟他十指扣住）」）的动作块。
+    """
+    if not text or owner_gender not in ('male', 'female'):
+        return text
+    if not _OWNER_ACTION_SPAN_RE.search(text):
+        return text
+    pron = '他' if owner_gender == 'male' else '她'
+    other = '她' if pron == '他' else '他'
+    unprot_re = _OWNER_UNPROTECTED_PRON_RE[pron]
+    obj_re = _OWNER_PRON_PATTERNS[pron]
+
+    def _clause_outside(start, end):
+        cs = max((m.end() for m in _OWNER_CLAUSE_SEP_RE.finditer(text, 0, start)), default=0)
+        cm = _OWNER_CLAUSE_SEP_RE.search(text, end)
+        ce = cm.start() if cm else len(text)
+        return _OWNER_ACTION_SPAN_RE.sub('', text[cs:start] + text[end:ce])
+
+    def _repl(match):
+        block = match[0]
+        inner = block[1:-1]
+        if not inner or pron not in inner:
+            return block
+        if other in inner or '你' in inner or _OWNER_THIRD_PARTY_RE.search(inner) or _OWNER_TA_WORD_RE.search(inner):
+            return block
+        unprot_spans = [m.span() for m in unprot_re.finditer(inner)]
+        if not unprot_spans:
+            return block
+        outside = _clause_outside(match.start(), match.end())
+        if outside and (
+            other in outside or pron in outside
+            or _OWNER_THIRD_PARTY_RE.search(outside)
+            or _OWNER_TA_WORD_RE.search(outside)
+        ):
+            return block
+        # 若块内存在任意未受宾语前缀保护的代词（如主语「他抱住我」「他跟他十指扣住」），整块跳过。
+        matched_spans = {}
+        for om in obj_re.finditer(inner):
+            ps = om.end() - 1
+            matched_spans[ps] = om.start(1)
+        if any(s not in matched_spans for s, _ in unprot_spans):
+            return block
+        chars = list(inner)
+        for s, _ in unprot_spans:
+            chars[s] = '你'
+        return block[0] + ''.join(chars) + block[-1]
+
+    return _OWNER_ACTION_SPAN_RE.sub(_repl, text)
 
 
 def _hug_direction(part, previous=()):
@@ -1105,6 +1210,8 @@ def _observed(text, kind, settings=None, *, requested=()):
         # 统一按原文位置合并词表与补充动作，避免「先牵手再环腰」被倒序结算。
         positions = {short: 0} if short else {}
         keys = _keys(part)
+        if 'whisper' in (previous or ()) and 'whisper' in actions(part):
+            keys.add('whisper')
         if _HUGS.intersection(keys) and not _VERB_RES['hug'].search(part):
             keys.difference_update(_HUGS)
         for match in _WORD.finditer(part):
@@ -1115,7 +1222,12 @@ def _observed(text, kind, settings=None, *, requested=()):
             if match and (key != 'hug' or _MOTION_PREFIX.fullmatch(part, 0, match.start())):
                 positions.setdefault(key, match.start())
         if 'whisper' in keys:
-            positions.pop('name', None)
+            if 'whisper' in (previous or ()) or re.search(r'耳语|耳畔|耳旁|耳边|耳根|贴耳|咬耳朵|悄悄话', part):
+                positions.pop('name', None)
+            elif re.search(r'[唤喊叫]了?[你我]一声', part):
+                positions.pop('whisper', None)
+            else:
+                positions.pop('name', None)
         # 请求只补对象。方向必须来自 TA 的实际动作或紧邻的铺垫。
         if 'hug' in positions:
             pos = positions.pop('hug')
@@ -1127,7 +1239,7 @@ def _observed(text, kind, settings=None, *, requested=()):
         for key in sorted(positions, key=positions.get):
             if key not in _POOLS[kind]:
                 continue
-            if key == 'whisper' and not re.search(r'说|道|呢喃|耳语|喊|叫|唤|念|悄悄话|低语|咬耳朵|轻语', part):
+            if key == 'whisper' and not re.search(r'说|道|呢喃|耳语|喊|叫|唤|念|悄悄话|低语|咬耳朵|轻语|嘀咕', part):
                 continue
             if key == 'name' and key != short and not re.search('唤|喊|叫|念', part):
                 continue
@@ -1277,7 +1389,7 @@ def _approves_action(part):
     """只接受评价动作、明确回指或直接感受。另有评价对象时不能借给上一动作。"""
     match = _APPROVAL.search(part)
     if not match or re.search(r'来找我|发消息|收到消息|主动联系|来陪我|看到你来|平时|一直|以后|每次|习惯|'
-                              r'我喜欢你(?:主动)?(?:抱|牵|亲|吻|拍|摸|在|哄|陪)', part):
+                              r'我喜欢你(?:主动)?(?:抱|牵|亲|吻|拍|摸|在|哄|陪|叫|唤|喊|夸|表扬|称赞|安慰|安抚|逗|跟|对|说|道|靠|贴|挨|听|轻抚|抚)', part):
         return False
     keys = _keys(part)
     if match[0] in ('喜欢', '享受'):
@@ -1317,10 +1429,10 @@ def wish_actions(wish, events, delivered):
 
 
 _RETURN = {
-    'hand': r'回握|握回|反握|紧了紧你的手|也.{0,3}握住.{0,3}手',
+    'hand': r'回握|握回|反握|紧了紧你的手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|铐)|也.{0,3}握住.{0,3}手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|铐)|(?:我也?|我紧紧)(?:拉|握)(?:紧|住|好)?了?你的?(?:小?手(?!机|柄|刹|电|套|表|链|镯|帕|纸|巾|铐)|手指|指尖)',
     'hug': r'回抱|抱回|也抱(?:住|紧|了)|依偎|偎进|靠进.{0,5}怀',
-    'name': r'(?:轻声|低声|小声|我也|我又|跟着|也|回|我).{0,5}[叫喊唤念].{0,6}(?:名字|昵称|小名|爱称|称呼)|[叫喊唤念]回.{0,4}(?:你|她)',
-    'kiss': r'回吻|吻回|亲回|也亲|也吻',
+    'name': r'(?:轻声|低声|小声|我也|我又|跟着|也|回|我).{0,5}[叫喊唤念].{0,6}(?:名字|昵称|小名|爱称|称呼)|[叫喊唤念]回.{0,4}(?:你|她)|我也?[叫喊唤念]了?你' + _PET_NAME,
+    'kiss': r'回吻|吻回|亲回|(?:也亲|也吻)(?!.{0,5}(?:小?猫|猫咪|小?狗|狗狗?|宠物|玩偶|娃娃|公仔|抱枕|枕头))|我也?(?:轻轻|温柔地?)?(?:亲|吻)(?:了|了一下|了一口|上)?(?:你(?!的?(?:小?猫|猫咪|小?狗|狗狗?|宠物|玩偶|娃娃|公仔|抱枕|枕头)|家|养)|你的(?:唇|嘴唇|脸颊?|额头))',
     'whisper': r'我也.{0,5}耳边.{0,4}(?:说|低语)|在你耳边.{0,4}(?:回|说|低语)',
     'lean': r'我(?:主动|也)?(?:靠|贴|挨)(?:得)?更近|主动贴近',
     'rhythm': r'敲回|叩回|跟着.{0,8}敲|回敲|也(?:轻)?敲|也.{0,5}打起拍子',
@@ -1343,6 +1455,94 @@ def _returns(part):
 def reciprocates(text):
     """识别当下实际回握、回抱等回应。只用于判断聊天气氛，不据此加分。"""
     return any(_returns(part) for part in _parts(text))
+
+
+_WISH_DONE_TEXT_BLOCK_RE = re.compile(
+    r'才怪|开玩笑|逗你|骗你|说着玩|闹着玩|小说|剧本|昨天|前天|上次|之前|那天'
+)
+_WISH_DONE_BLOCK_RE = re.compile(
+    r'[?？]|吗|(?<![这那多])么|没(?!那么(?:冷|累|难过|难受|害怕|紧张|慌|委屈|伤心|烦)|事|关系)|'
+    r'不(?!止|仅|光|松|放|错|赖|冷|累|痛|疼|难过|难受|害怕|紧张|孤单|孤独|哭|委屈|伤心|烦|焦虑|生气|慌|困)|'
+    r'(?<![特分区级])别(?!致|扭)|算了|希望|'
+    r'想(?:要|被|让|和|跟|你)|要你|快(?:抱|牵|亲|吻|摸|拍|陪|哄)|'
+    r'下次|明天|以后|改天|如果|要是|假如|肯定|应该|一定|'
+    r'我来|我给你|我主动|我[抱牵亲吻摸拍搂][你他她]|[他她]|'
+    r'(?:朋友|同事|室友|猫|狗|玩偶|抱枕)'
+)
+_WISH_DONE_RECEIVED_RE = re.compile(
+    r'被你|刚被|听你(?:叫|唤|喊|说|道)|(?:听到|收到)你的?(?:晚安|声音|悄悄话|耳语|昵称|称呼|夸奖)|'
+    r'你(?:刚才|刚刚|已经|刚|一直在|一直|轻轻|紧紧|温柔地?|正|跟我|对我|向我|在(?:我)?耳边)*'
+    r'(?:抱|搂|环|揽|牵|握|摸|揉|拍|亲|吻|抚|陪|哄|听|靠|贴|夸|表扬|称赞|叫|唤|喊|逗|安慰|安抚|道(?:了|句)?晚安|说(?:了|句)?晚安|在(?:我)?耳边)|'
+    r'(?:抱|搂|环|揽|牵|握|摸|揉|拍|亲|吻|抚|陪|哄|安慰|安抚|逗)(?:住|紧|着|完|好)?我(?:了|啦)|'
+    r'(?:抱|搂|牵|握|摸|揉|拍|亲|吻|抚|陪|哄|夸|表扬|逗|安慰|安抚|叫|唤|喊)了我|'
+    r'你(?:刚才|刚刚)?的(?:拥抱|抱抱|牵手|摸头|揉头|拍背|轻抚|抚摸|亲亲|吻|耳语|悄悄话|称呼|晚安|陪伴|倾听|夸奖|安慰|安抚|哄睡|依靠|倚靠|玩笑)|'
+    r'在你耳边|谢谢你'
+)
+_WISH_DONE_PASSIVE_RE = {
+    'name': re.compile(
+        r'(?:被你|听你|你(?:刚才|刚刚|轻轻|温柔地?)?)(?:叫|唤|喊)(?:了|着)?(?:我)?'
+        r'(?:' + _PET_NAME + r'|名字|昵称|小名|爱称|称呼)|你的称呼'
+    ),
+    'praise': re.compile(r'被你(?:夸|表扬|称赞|赞美)|(?:夸|表扬|称赞)了我|你(?:刚才|刚刚)?(?:夸|表扬)(?:了)?我'),
+    'lean': re.compile(r'被你(?:靠着|倚着|挨着)|你(?:贴|靠|挨)(?:在|着)?我'),
+    'comfort': re.compile(r'被你(?:安慰|安抚|哄)|(?:安慰|安抚)了我|你(?:刚才|刚刚)?(?:安慰|安抚|哄)(?:了)?我|你的(?:安慰|安抚)'),
+    'tease': re.compile(r'被你逗|逗了我|你(?:刚才|刚刚)?逗(?:了|着)?我'),
+    'whisper': re.compile(r'在你耳边|你在(?:我)?耳边|你的(?:耳语|悄悄话)'),
+    'goodnight': re.compile(r'(?:听到|收到)?你的?(?:晚安|道安)|(?:跟我|对我|向我)(?:道|说)(?:了|句)?晚安'),
+    'listen': re.compile(r'你的倾听|(?:听|耐心听)我说完'),
+    'caress': re.compile(r'你的(?:轻抚|抚摸)'),
+    'lull': re.compile(r'被你哄(?:睡|着|入睡)|哄我(?:睡|入睡)'),
+}
+
+
+def _approves_passive_wish(part):
+    m = _APPROVAL.search(part)
+    if not m or m[0] in ('喜欢', '享受'):
+        return False
+    return not re.search(r'平时|一直|以后|每次|习惯|来找我|发消息|收到消息|主动联系|来陪我|看到你来', part)
+
+
+def confirms_wish_done(key, text):
+    """仅在用户明确说出「被你/你刚做了该动作 + 正向感受」时确认日常心愿已完成，排除愿望/否定/疑问/反讽/往事/纯感受。"""
+    if not key or not text or key not in _POOLS['daily']:
+        return False
+    if _WISH_DONE_TEXT_BLOCK_RE.search(text):
+        return False
+    passive_re = _WISH_DONE_PASSIVE_RE.get(key)
+    prev_hit = False
+    for part, keys, _, explicit in _feedback_parts(text):
+        if not part or _WISH_DONE_BLOCK_RE.search(part):
+            prev_hit = False
+            continue
+        passive_hit = passive_re is not None and bool(passive_re.search(part))
+        has_action = (
+            key in keys
+            or (key == 'hug' and bool(_HUGS.intersection(keys)))
+            or passive_hit
+        )
+        received = has_action and bool(_WISH_DONE_RECEIVED_RE.search(part))
+        approved = explicit or (passive_hit and _approves_passive_wish(part))
+        if (received or prev_hit) and approved:
+            return True
+        prev_hit = received
+    return False
+
+
+def confirm_wish_action(pref, pending, wish, text, *, now, active=True):
+    """用户端显式确认日常心愿已完成时补记一条 level=2 日常动作事件并结算日常点数。"""
+    key = str(wish.get('key') or '')
+    if not key or wish.get('kind') != 'daily' or key not in _POOLS['daily']:
+        return []
+    e = {
+        'id': secrets.token_hex(8), 'action': key, 'feature': key, 'kind': 'daily',
+        'scene': 'daily', 'scenes': ['daily'], 'at': now, 'level': 0,
+        'guided': True, 'active': bool(active), 'closed': False,
+        'targets': list(elements(key)), 'need_review': False, 'confirmed_by_user': True,
+    }
+    pending.setdefault('actions', []).append(e)
+    if active:
+        _reward(pref, e, 2)
+    return [e]
 
 
 def _reward(pref, e, level):
@@ -1456,7 +1656,7 @@ def _by_position(part, candidates, *, numbered_only=False):
 def _feedback_parts(text):
     text = re.sub(r'刚[才刚](?=我(?:说的是|指的是))', '', text)
     for part in _parts(text, mark_gaps=True):
-        if not part or re.search(r'[?？]|吗|么|会不会|不太|一般般|不算|不怎么|不够|没有|还行|不太行|'
+        if not part or re.search(r'[?？]|吗|(?<![这那多])么|会不会|不太|一般般|不算|不怎么|不够|没有|还行|不太行|'
                                  r'(?<!回)[抱牵亲吻摸拍搂](?:住|起|着|了)?[她他]|喜欢[她他]', part):
             # 否定、疑问和转述不计分，也不能让后面的评价跨过这句回指前面的动作。
             yield '', set(), set(), False
@@ -1729,7 +1929,7 @@ def _review_target(pref, pending, events, source, data):
     return [e] if _reward(pref, e, level) else []
 
 
-def review(pref, pending, fragments, result, *, now, final=False):
+def review(pref, pending, fragments, result, *, now, final=False, owner_gender=''):
     """当场只接收反馈消歧。仅收尾能提名新偏好，成长分在 close 中统一结算。"""
     data = _json(result)
     if not data:
@@ -1768,7 +1968,11 @@ def review(pref, pending, fragments, result, *, now, final=False):
             for fragment in source:
                 if fragment['role'] == 'assistant' and event['id'] in fragment['ids']:
                     seen = {}
-                    _observed(fragment['text'], 'xp', seen)
+                    frag_txt = (
+                        normalize_owner_pronoun_in_actions(fragment['text'], owner_gender)
+                        if owner_gender else fragment['text']
+                    )
+                    _observed(frag_txt, 'xp', seen)
                     if place in seen.get(event['feature'], ()):
                         _proposal(event, members, f"at:{place}:{event['feature']}", 2)
                         break
@@ -1778,7 +1982,10 @@ def review(pref, pending, fragments, result, *, now, final=False):
             continue
         if any(e['feature'].startswith('var:') and not any(
                 f['role'] == 'assistant' and e['id'] in f['ids']
-                and e['feature'] in _observed(f['text'], 'xp').values() for f in source
+                and e['feature'] in _observed(
+                    normalize_owner_pronoun_in_actions(f['text'], owner_gender) if owner_gender else f['text'],
+                    'xp',
+                ).values() for f in source
         ) for e in members):
             continue
         if extra and not any(_LINK.search(f['text']) and all(k in f['ids'] for k in ids) for f in source):

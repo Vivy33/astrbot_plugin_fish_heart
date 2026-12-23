@@ -1291,7 +1291,9 @@
           ? `${catCn} · ${label}（自定义${hits > 0 ? `，已触及 ${hits} 次` : ""}）`
           : `${catCn} · ${label}（已摸清${hits > 0 ? `，已触及 ${hits} 次` : ""}）`;
       } else {
-        chip.title = `尚未摸清的${catCn}类敏感偏好 —— 在高亲密情景互动中触及后会点亮`;
+        chip.title = traits.adult_enabled === false
+          ? `尚未摸清的${catCn}类敏感偏好 —— 开启高亲密情景互动后可逐步摸清`
+          : `尚未摸清的${catCn}类敏感偏好 —— 在高亲密情景互动中触及后会点亮`;
       }
 
       list.appendChild(chip);

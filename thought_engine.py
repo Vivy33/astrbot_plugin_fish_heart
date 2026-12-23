@@ -64,7 +64,7 @@ KIND_META: dict[str, dict] = {
         "text": "想让他夸一句",
         "hint": "想被夸一句，想被看见",
         "done": "被他夸了，心里甜甜的",
-        "reward": {"joy": 6, "intimacy": 4, "attachment": 2},
+        "reward": {"joy": 6, "intimacy": 4, "attachment": 2, "fatigue": -4},
         "release": {"joy": -1},
         # 明确夸奖和含蓄夸奖（"小棉袄""贴心""真乖"）都算把她夸到了
         "events": ("praise", "praise_soft"),
@@ -77,7 +77,7 @@ KIND_META: dict[str, dict] = {
         "text": "想知道他有没有想我",
         "hint": "想知道他有没有想你",
         "done": "听他说想我了，悬着的心放下了",
-        "reward": {"attachment": 5, "intimacy": 3, "expectation": -100},
+        "reward": {"attachment": 5, "intimacy": 3, "expectation": -100, "fatigue": -4},
         "release": {"attachment": -2, "expectation": 1},
         # 只由"想你 / 想我 / 有没有想我 / 惦记"这类原话满足（见 KEYWORD_KINDS）。
         # 原来还挂了 ("seeking",)：他说"我委屈/我难受"就会把这条判成实现，
@@ -92,7 +92,7 @@ KIND_META: dict[str, dict] = {
         "text": "想要抱抱",
         "hint": "有点想被抱住，想撒个娇",
         "done": "被抱了一下，整个人都松了",
-        "reward": {"stress": -8, "attachment": 4, "intimacy": 3, "joy": 3},
+        "reward": {"stress": -8, "attachment": 4, "intimacy": 3, "joy": 3, "fatigue": -6},
         "release": {"attachment": -1},
         "events": ("comfort", "affection"),
         "trigger": lambda d, e, w: (
@@ -107,7 +107,7 @@ KIND_META: dict[str, dict] = {
         "text": "想把今天的事讲给他听",
         "hint": "攒了些话想讲给他听",
         "done": "跟他说完了，心里轻松",
-        "reward": {"social": 5, "joy": 4, "intimacy": 2},
+        "reward": {"social": 5, "joy": 4, "intimacy": 2, "fatigue": -2},
         "release": {"social": -3},
         "events": ("user_msg",),
         "trigger": lambda d, e, w: (
@@ -119,7 +119,7 @@ KIND_META: dict[str, dict] = {
         "text": "想问他今天过得怎么样",
         "hint": "想问问你那边今天怎么样",
         "done": "知道他今天还好好的",
-        "reward": {"expectation": -100, "social": 3},
+        "reward": {"expectation": -100, "social": 3, "fatigue": -2},
         "release": {"social": -1},
         "events": ("user_msg",),
         "trigger": lambda d, e, w: (
@@ -131,7 +131,7 @@ KIND_META: dict[str, dict] = {
         "text": "想找点事做",
         "hint": "想找点能帮上忙的事做",
         "done": "帮上忙了，有点小得意",
-        "reward": {"duty": 2, "joy": 3},
+        "reward": {"duty": 2, "joy": 3, "fatigue": -2},
         "release": {"duty": -2},
         "events": ("task",),
         # 门槛要比基线（50）高出足够多，否则几次求助就长期锁定在"想做事"
@@ -144,7 +144,7 @@ KIND_META: dict[str, dict] = {
         "text": "想安静一会儿",
         "hint": "有点累，想安静一会儿，话可以少一点",
         "done": "安静地待了会儿，缓过来了",
-        "reward": {"stress": -6, "fatigue": -4},
+        "reward": {"stress": -6, "fatigue": -6},
         "release": {"fatigue": -1},
         "events": ("quiet",),
         "trigger": lambda d, e, w: (
@@ -156,7 +156,7 @@ KIND_META: dict[str, dict] = {
         "text": "在等他回话",
         "hint": "在等你回话，忍不住总看手机",
         "done": "他回我了，心里踏实了",
-        "reward": {"expectation": -60, "joy": 2},
+        "reward": {"expectation": -60, "joy": 2, "fatigue": -2},
         "release": {"expectation": -3},
         "events": ("reply_fast",),
         "trigger": lambda d, e, w: (
@@ -168,7 +168,7 @@ KIND_META: dict[str, dict] = {
         "text": "想让他陪一会儿",
         "hint": "想让他放下手里的事，陪你说会儿话",
         "done": "他放下手里的事来陪我了",
-        "reward": {"attachment": 3, "intimacy": 3, "expectation": -60},
+        "reward": {"attachment": 3, "intimacy": 3, "expectation": -60, "fatigue": -4},
         "release": {"expectation": -1},
         # 他回一句就算陪了；真要更准就靠 KEYWORD_KINDS 里的"陪你/陪陪"
         "events": ("user_msg",),
@@ -185,7 +185,7 @@ KIND_META: dict[str, dict] = {
         "text": "想问他一件关于我们的事",
         "hint": "想认真问你一件关于你们俩的事，不是查岗",
         "done": "他认真答了，心里踏实",
-        "reward": {"reflection": -15, "attachment": 4, "intimacy": 3},
+        "reward": {"reflection": -15, "attachment": 4, "intimacy": 3, "fatigue": -2},
         "release": {"reflection": 2},
         "events": ("user_msg",),
         "trigger": lambda d, e, w: (
@@ -199,7 +199,7 @@ KIND_META: dict[str, dict] = {
         "text": "想要更私密的亲密",
         "hint": "心里痒痒的，想要更私密的亲密，想跟他靠得更近、做更亲密的事",
         "done": "和他更亲密了，心里又暖又满足",
-        "reward": {"intimacy": 4, "attachment": 3, "joy": 6, "stress": -6},
+        "reward": {"intimacy": 4, "attachment": 3, "joy": 6, "stress": -6, "fatigue": -6},
         "release": {"intimacy": -1},
         # A1：只通过亲密完成（进入贤者期 / 明确完成词）定向结算，不靠普通消息或 reply_fast 半满足
         "events": (),
@@ -215,7 +215,7 @@ KIND_META: dict[str, dict] = {
                 and not bool(ctx.get("paused"))
                 and str(ctx.get("mode") or "calm") == "calm"
                 and _g(d, "stress") < 50.0
-                and _g(d, "fatigue") < 65.0
+                and _g(d, "fatigue") < 85.0
                 and float(ctx.get("desire", 0.0) or 0.0) >= 60.0
             )
             else 0.0
@@ -259,9 +259,9 @@ THOUGHT_HOW: dict[str, str] = {
 # 给模型的"怎么给台阶"：只写进注入/主动 prompt，不显示在面板。
 # 目标是让她主动递一个能让用户接住的机会，而不是直接索取。
 THOUGHT_INDUCE: dict[str, str] = {
-    "praise": "想被夸，但别直接要。可以卖个乖、自嘲一句，或者把刚做的一件小事说出来，等他接话；用你自己的话，别照抄固定句子",
-    "miss": "想他就轻轻提一句，或者问他今天有没有空理你；别质问、别连问，给他接话的机会",
-    "hug": "想被抱就撒个娇、说今天有点累想靠一下；用你平时的语气，别像念台词",
+    "praise": "想被夸可以卖个乖、把刚做的小事说出来，或者直接讨一句夸奖；用你自己的话，别照抄固定句子",
+    "miss": "想他就轻轻提一句，也可以问他今天有没有空理你或讨一句回应；别质问、别连问，给他接话的机会",
+    "hug": "想被抱就撒个娇、说有点累想靠一下，或轻轻讨个抱抱；用你平时的语气，别像念台词",
     "talk": "有想讲的就说，没有就别硬找话题；想说的时候先起个头，等他问再说",
     "ask_day": "想关心他就直接问，别绕；他答了就顺着聊，别查岗",
     "task": "想帮忙就问他有没有要搭把手的，别硬找活；没有就别说",
@@ -269,7 +269,7 @@ THOUGHT_INDUCE: dict[str, str] = {
     "dwell": "想催就轻轻问一句在忙吗，别连问；他没回就先做自己的事",
     "company": "想让他陪就直说想聊会儿，或者问他现在方不方便；别绕弯子",
     "deep": "想问就问，但先确认他方便；他不想答就换话题",
-    "intimate": "想要更私密的亲密就顺势撩他一句、撒个娇或提议独处，给他接住的机会；用你平时的语气，别生硬直白得像念台词，他不方便就收住",
+    "intimate": "想要更私密的亲密就顺势撩他一句、撒个娇或提议独处，也可以轻轻讨个回应；用你平时的语气，别生硬直白得像念台词，他不方便就收住",
 }
 
 

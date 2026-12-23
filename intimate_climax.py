@@ -864,12 +864,18 @@ def advance_on_user_turn(
 
     old_a = _clamp100(_safe_float(cstate.get("arousal"), 0.0))
     continued_ag = bool(cur_ag > 0 and (tier >= 3 or t_lvl > 0 or clit_hit))
-    if tier >= 4 or t_lvl > 0 or bool(clit_hit) or owner_cx:
+    is_tactile_trait = (
+        bool(trait_tactile)
+        if trait_tactile is not None
+        else (t_lvl > 0 and trait_category in ("", "tactile", "both"))
+    )
+    trait_deep = t_lvl > 0 and (is_tactile_trait or trait_category in ("scene", "both"))
+    if tier >= 4 or trait_deep or bool(clit_hit) or owner_cx:
         cstate["deep_engaged"] = True
     deep_now = bool(cstate.get("deep_engaged")) or cnt >= 1
     can_climax = (
         tier >= 4
-        or t_lvl > 0
+        or trait_deep
         or bool(clit_hit)
         or (deep_now and bool(reactive) and old_a >= REACTIVE_CROSS_MIN_AROUSAL)
     )

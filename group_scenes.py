@@ -360,14 +360,19 @@ class GroupScenes:
         # 只认本场实际表达的内容。菜单和私聊的发现进度都不作为证据。
         sources = [text]
         for part in re.split(r"[，,。！？!?\n]", public["action"]):
-            if (not re.search(r"喜欢|偏爱|最爱|我想要|我希望|更想|我想让", part)
-                    or re.search(r"不喜欢|不想|不要|讨厌|别", part) or pg.detect_refusal(part, adult=True)[0]):
+            p_clean = part.strip()
+            if (not re.search(r"喜欢|偏爱|最爱|我想要|我希望|更想|我想让", p_clean)
+                    or re.search(r"不喜欢|不想|不要|讨厌|(?<!特)别", p_clean)
+                    or re.search(r"^(?:他|她|别人|有人|朋友|同事|听说|据说|假设|假如|如果|要是|万一|哪怕|就算)", p_clean)
+                    or re.search(r"(?:他|她|别人|有人|朋友|同事)[^，,。！？!?\n]{0,4}(?:喜欢|偏爱|最爱|想要|希望|更想|想让)", p_clean)
+                    or pg.detect_refusal(p_clean, adult=True)[0]):
                 continue
-            # 预置匹配器按“动作指向你”识别。只转换发言人明确表达偏好的分句。
-            sources.append(re.sub(r"^.*?(?:喜欢|偏爱|最爱|我想要|我希望|更想|我想让)你?", "", part)
-                           .replace("我的", "你的"))
+            # 预置匹配器按“动作指向你”识别。只转换发言人明确指向对方的偏好分句。
+            m_pref = re.search(r"(?:喜欢|偏爱|最爱|我想要|我希望|更想|我想让)(被?你)?", p_clean)
+            if m_pref and m_pref.group(1):
+                sources.append(p_clean[m_pref.end():].replace("我的", "你的"))
             if self._pref_switches()[1]:
-                for action in pg.invitation_keys(part, True):
+                for action in pg.invitation_keys(p_clean, True):
                     if action in pg.XP:
                         public["xp"][action] = pg.label("xp", action)
         for line in sources:

@@ -558,7 +558,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -720,6 +720,7 @@ DIM_DISPLAY_TICK = {
 # 显示满格线改成 80，和这里的解锁门槛一致：两条都满才解锁。
 DESIRE_WARM_AT = 45.0           # 私聊中低欲温和过渡档（消除 30–59 长期无感与跨 60 突兀感）
 DESIRE_ADULT_AT = 60.0          # 成人层开始参与的欲阈值
+DESIRE_FATIGUE_MAX = 85.0       # 欲与成人层拦停的疲惫阈值（不动日常心境与作息的 65）
 DESIRE_UNSATISFIED_AT = 100.0   # 欲触顶进入「欲求不满」状态
 DESIRE_UNSATISFIED_EXIT = 85.0  # 迟滞退出线：避免饱和期心跳 100 → 99.98 一跳就闪退
 DESIRE_UNSATISFIED_REFRESH_MIN = 5.0  # 欲求不满期间缩短刷新间隔，避免聊两句就断档
@@ -770,11 +771,12 @@ DESIRE_DRIFT_DOWN_REASONS = (
 
 # 贤者模式（冷却期）：亲密完成后欲大幅回落，并进入一段不主动推进高亲密情景的冷却期。
 # 和「饱和期」不同：饱和期只压收益、让 100 慢慢退；冷却期把欲直接打到成人层门槛（60）以下，
-# 不再挂暂停锁也不注硬边界，余韵交给人设与上下文，正向涨欲按温和系数回暖，明确再次邀请或 /adult on 可提前恢复。
+# 不再挂暂停锁也不注硬边界，余韵交给人设与上下文，正向涨欲按温和系数回暖，明确再次邀请或 /adult on 可提前结束冷却并将欲单向回暖至 55（仍低于 60）。
 SAGE_DROP_RATIO = 0.6            # 完成时掉多少比例（保留 40%）
 SAGE_FLOOR = 20.0                # 掉完的下限，防止掉到 0 后恢复太慢
 SAGE_HOURS = 2.0                 # 冷却期时长；0 = 只掉欲、不设冷却期
 SAGE_GAIN_SCALE = 0.35           # 冷却期内正向涨欲系数（默认温和 0.35；0 = 暂停正向涨欲）
+SAGE_BREAKOUT_DESIRE = 55.0      # 提前结束冷却期时的最低回暖水位（只升不降，仍低于成人层门槛 60）
 SAGE_MIN_SCENE_MIN = 5.0         # 软收尾算「完成」前场景最少持续多久（分钟）
 SAGE_FINISH_MIN_SCENE_MIN = 2.0  # 明确完成词的最短场景时长上限（分钟）
 SAGE_SOFT_MAX_SCENE_HOURS = 3.0  # 软收尾算「完成」的最大场景跨度（小时），防隔半天说晚安误触
@@ -1206,9 +1208,77 @@ _BLAME_SPEECH_RE = re.compile(
 )
 
 
+_TERM_WORDS_PAT = "|".join(
+    map(
+        re.escape,
+        sorted(
+            set(
+                KW_BLAME_HARD_DIRECT
+                + KW_BLAME_HARD_NEED_YOU
+                + KW_BLAME_MID_DIRECT
+                + KW_BLAME_MID_NEED_YOU
+                + KW_BEN_INSULT
+                + KW_BLAME_MILD
+                + KW_FAKE
+                + ("滚",)
+            ),
+            key=len,
+            reverse=True,
+        ),
+    )
+)
+_QUOTED_TERM_RE = re.compile(
+    r"(?:"
+    r"(?P<quote>“[^”\n]{1,20}”|「[^」\n]{1,20}」|『[^』\n]{1,20}』|‘[^’\n]{1,20}’|\"[^\"\n]{1,20}\"|'[^'\n]{1,20}')"
+    r"|(?P<term>" + _TERM_WORDS_PAT + r")[～~♡♥❤]*"
+    r")"
+    r"[ \t]*(?:"
+    r"(?:[这那]个?|[这那]种|[这那]类|[一两三四]个)(?:词汇|词语|词|字|梗|说法|口癖|句(?:话)?)"
+    r"|(?:是)?什么意思|怎么(?:读|念|写|拼|翻译)|用(?:英文|英语|日语|法语|中文)怎么说"
+    r")"
+)
+_QUOTED_TERM_TARGET_YOU_RE = re.compile(
+    r"(?:形容|指(?:的)?|说(?:的)?|骂|叫|称呼|喊|送给|献给|写给|贴给|扣给|安给|拿来?骂|用来?骂|专门骂|专骂|就是|简直是|像|配得上|最配|最适合|适合|代表|本人|尤其是).{0,4}你"
+    r"|你(?:就是|简直|真是|是个|是(?!不是)|活脱脱|挺配|配得上)"
+)
+_QUOTED_TERM_NEXT_LINK_RE = re.compile(
+    r"^\s*(?:就是|简直|专门|专骂|用来|拿来|形容|指(?:的)?|送给|献给|写给|说(?:的)?|尤其|你(?:就是|简直|真是|是个|是(?!不是)))"
+)
+
+
+def _strip_quoted_terms(text: str) -> str:
+    """引号内或无引号但紧接词例/释义标记的词（如「你学一下傻逼这个词汇，用来骂别人」）不算骂她。"""
+    src = text or ""
+    if not src or not _QUOTED_TERM_RE.search(src):
+        return src
+
+    def _replace(m: re.Match) -> str:
+        group_name = "quote" if m.group("quote") is not None else "term"
+        qs, qe = m.start(group_name), m.end(group_name)
+        if group_name == "term" and qs > 0 and src[qs - 1] == "你":
+            return m.group(0)
+        left = max(src.rfind(ch, 0, m.start()) for ch in "，,。！？!?；;\n") + 1
+        right_hits = [pos for pos in (src.find(ch, m.end()) for ch in "，,。！？!?；;\n") if pos >= 0]
+        right = min(right_hits) if right_hits else len(src)
+        clause = src[left:right]
+        if _QUOTED_TERM_TARGET_YOU_RE.search(clause):
+            return m.group(0)
+        if right < len(src):
+            tail_ends = [pos for pos in (src.find(ch, right + 1) for ch in "，,。！？!?；;\n") if pos >= 0]
+            tail_end = min(tail_ends) if tail_ends else len(src)
+            next_clause = src[right + 1:tail_end]
+            if _QUOTED_TERM_NEXT_LINK_RE.match(next_clause) and _QUOTED_TERM_TARGET_YOU_RE.search(next_clause):
+                return m.group(0)
+        rel_s, rel_e = qs - m.start(), qe - m.start()
+        full = m.group(0)
+        return full[:rel_s] + ("□" * (qe - qs)) + full[rel_e:]
+
+    return _QUOTED_TERM_RE.sub(_replace, src)
+
+
 def _blame_speech(text: str) -> str:
     """规则、敷衍和模型复核共用同一份净文本，其余判断沿用原话。"""
-    return _strip_defense(_BLAME_SPEECH_RE.sub(" ", text or ""))
+    return _strip_defense(_strip_quoted_terms(_BLAME_SPEECH_RE.sub(" ", text or "")))
 
 
 def _blame_probe(text: str) -> str:
@@ -7233,14 +7303,21 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if isinstance(raw_ts, dict):
             intimate_traits_mod.reset_scene_state(raw_ts)
 
-    def _desire_traits_readonly_view(self, now_ts: float | None = None) -> dict:
-        """只读获取敏感偏好快照：应用静默回落并在暂停/贤者/场景不可用或已过期时隐藏残留本场动摇展示。"""
+    def _desire_traits_readonly_view(
+        self,
+        now_ts: float | None = None,
+        *,
+        asleep: bool | None = None,
+        umo: str = "",
+    ) -> dict:
+        """只读获取敏感偏好快照：应用静默回落并在暂停/贤者/睡着/场景不可用或已过期时隐藏残留本场动摇展示。"""
         if intimate_traits_mod is None:
             return {}
         if not (self._traits_enabled() and bool(self.state.get("desire_awakened"))):
             return {}
         ts_now = time.time() if now_ts is None else float(now_ts)
-        dt_now = self._dt_from_ts(ts_now)
+        dt_now = self._now_for(umo) if umo else self._dt_from_ts(ts_now)
+        is_asleep = bool(self._sleep_info(dt_now).get("asleep")) if asleep is None else bool(asleep)
         tstate_ro = self._ensure_desire_traits(read_only=True)
         if not tstate_ro:
             return {}
@@ -7254,6 +7331,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
         if (
             not self._adult_enabled()
+            or is_asleep
             or self._is_adult_paused_now(dt_now)
             or self._sage_active()
             or scene_expired
@@ -7261,7 +7339,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             or float(st.get("desire", 0.0) or 0.0) < DESIRE_ADULT_AT
             or mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM
             or float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
             or self._doubt_high()
         ):
             intimate_traits_mod.reset_scene_state(tstate_ro)
@@ -7277,9 +7355,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return tstate_ro
 
     def _desire_traits_payload(self) -> dict:
+        adult_on = self._adult_enabled()
         if intimate_traits_mod is None:
             return {
                 "enabled": False,
+                "adult_enabled": adult_on,
                 "items": [],
                 "discovered_count": 0,
                 "total_count": 0,
@@ -7290,9 +7370,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         traits_on = self._traits_enabled()
         awakened = bool(self.state.get("desire_awakened"))
         tstate_ro = self._desire_traits_readonly_view() if traits_on and awakened else {}
-        return intimate_traits_mod.build_payload(
+        payload = intimate_traits_mod.build_payload(
             tstate_ro, enabled=traits_on, awakened=awakened
         )
+        payload["adult_enabled"] = adult_on
+        return payload
 
     def _climax_enabled(self) -> bool:
         return bool(
@@ -8318,7 +8400,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             or float(st.get("desire", 0.0) or 0.0) < DESIRE_ADULT_AT
             or mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM
             or float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
             or self._doubt_high()
         ):
             intimate_climax_mod.reset_state(cstate_ro)
@@ -8364,7 +8446,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             or float(st.get("desire", 0.0) or 0.0) < DESIRE_ADULT_AT
             or mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM
             or float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
             or self._doubt_high()
         ):
             return False
@@ -8450,6 +8532,24 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     self._adult_bot_intimate_state.pop(k, None)
             else:
                 self._adult_bot_intimate_state.clear()
+
+    def _drop_active_xp_pref_runs(self) -> None:
+        """在暂停/冷静/锁回/重开时立即作废未结的 XP 回顾与待结算动作（不走正常结束回顾）。"""
+        if (
+            getattr(self, "_peek_state_ctx", None) is not None
+            and self._peek_state_ctx.get() is not None
+        ):
+            return
+        pref = self.state.get("preferences")
+        if not isinstance(pref, dict):
+            return
+        for run in list(getattr(self, "_pref_runs", {}).values()):
+            if run.get("pref") is pref and not run.get("closed") and run.get("kind") == "xp":
+                self._pref_drop(run)
+                self._pref_discard_xp(run["session"])
+        for sess in (pref.get("sessions") or {}).values():
+            if isinstance(sess, dict):
+                self._pref_discard_xp(sess)
 
     def _close_group_non_owner_adult_scene(self, umo: str) -> None:
         """放行群聊非鱼主结束当前情景：仅当无其他活跃会话且未点亮鱼主亲密标记时才整套关闭临时场景，否则只清理该群标记绝不干扰私聊。"""
@@ -8844,6 +8944,40 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return True
         return changed
 
+    def _lift_desire_on_sage_breakout(self, source: str = "提前结束冷却", *, umo: str = "") -> float:
+        """提前结束冷却期时将欲单向回暖至 SAGE_BREAKOUT_DESIRE（55），只升不降，不直接越过成人层门槛 60；核心状态未就绪时不抬欲。"""
+        if not self._adult_enabled() or not bool(self._cfg("desire.enabled", True)):
+            return 0.0
+        st = self.state
+        if not st.get("desire_awakened") or not self._desire_bond_full():
+            return 0.0
+        if mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM:
+            return 0.0
+        drives = st.get("drives") or {}
+        if (
+            float(drives.get("stress", 0.0) or 0.0) >= 50.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
+        ):
+            return 0.0
+        if self._sleep_info(self._now_for(umo) if umo else self._now()).get("asleep"):
+            return 0.0
+        if self._doubt_high():
+            return 0.0
+        old = float(st.get("desire", 0.0) or 0.0)
+        target = min(DESIRE_ADULT_AT - 1.0, SAGE_BREAKOUT_DESIRE)
+        if old >= target:
+            return 0.0
+        new = clamp(target)
+        actual = new - old
+        if actual <= 1e-9:
+            return 0.0
+        st["desire"] = new
+        now_ts = time.time()
+        st["desire_drift_last_ts"] = now_ts
+        st["desire_intimate_last_ts"] = now_ts
+        self._note_desire(actual, f"{source}（回暖）")
+        return actual
+
     def _apply_sage(self, source: str = "亲密完成") -> None:
         """亲密完成：欲大幅回落到成人层门槛以下，并进入冷却期（不挂 adult_paused 暂停锁）。"""
         st = self.state
@@ -8941,7 +9075,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return False
         if self._sleep_info(self._now()).get("asleep"):
@@ -9026,7 +9160,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if float(drives.get("stress", 0.0) or 0.0) >= 50.0:
             return "成人层：不可用（压力高）"
-        if float(drives.get("fatigue", 0.0) or 0.0) >= 65.0:
+        if float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX:
             return "成人层：不可用（太累）"
         if self._doubt_high():
             return f"成人层：不可用（{self._doubt_mood_cn(MODE_CALM) or '怀疑'}）"
@@ -9054,7 +9188,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         ) > time.time()
 
     def _adult_body_ready(self, umo: str = "") -> bool:
-        """身体层除“同意”之外的硬条件：欲≥60、关系满格、日常、不累、醒着。
+        """身体层除“同意”之外的硬条件：欲≥60、关系满格、日常、压力<50、疲惫<85、醒着。
 
         0.4.0 拆出来给成人模式用：打开的那一刻只要这些条件成立，就当“模式
         真的可以用了”，规范才值得注入；只有同意票、欲还没到 60 时不注入。
@@ -9085,7 +9219,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return False
         if self._sleep_info(self._now()).get("asleep"):
@@ -9113,14 +9247,20 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
         st = self.state
         was_sage = self._sage_active()
+        was_paused = bool(st.get("adult_paused"))
         st["sage_until"] = 0.0
         self._clear_adult_pause()
+        if was_paused:
+            self._drop_active_xp_pref_runs()
         self._clear_desire_inject_state()
         if not st.get("adult_scene_umo"):
             st["adult_scene_consent_until"] = 0.0
         st["adult_ask_until"] = 0.0
         st.pop("adult_ask_by_turn", None)
         if was_sage:
+            self._lift_desire_on_sage_breakout(
+                source, umo=self._umo_of(event) if event is not None else ""
+            )
             logger.info("[鱼的心] 冷却期已提前结束（%s）", source)
         if hours <= 0:
             st["adult_consent_standing"] = True
@@ -9305,6 +9445,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     intimate_climax_mod.mark_unfulfilled_soothed(raw_uf, now_ts)
             self._note_desire_interrupted(now_ts)
         self._clear_adult_scene()
+        self._drop_active_xp_pref_runs()
         self._clear_desire_inject_state()
         if (
             discomfort
@@ -9330,6 +9471,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 intimate_climax_mod.mark_unfulfilled_soothed(raw_uf, now_ts)
         self._clear_desire_sleep_disturbance(to_blame_if_upset=True)
         self._clear_adult_scene()
+        self._drop_active_xp_pref_runs()
         # 已有更长的明确喊停期间，绝不被较短的责怪冷静期缩短（冷却期走独立 sage_until，不冲突也不被缩短）
         cur_reason = str(st.get("adult_paused_reason") or "")
         cur_until = float(st.get("adult_paused_until", 0.0) or 0.0)
@@ -10058,7 +10200,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 self._desire_bond_full()
                 and mode_of(float(st.get("blame_pressure", 0.0))) == MODE_CALM
                 and float(drives_sage.get("stress", 0.0) or 0.0) < 50.0
-                and float(drives_sage.get("fatigue", 0.0) or 0.0) < 65.0
+                and float(drives_sage.get("fatigue", 0.0) or 0.0) < DESIRE_FATIGUE_MAX
                 and not self._sleep_info(
                     self._now_for(umo) if umo else self._now()
                 ).get("asleep")
@@ -10072,6 +10214,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return False
             st["sage_until"] = 0.0
             self._clear_desire_inject_state()
+            self._lift_desire_on_sage_breakout("明确再次邀请", umo=umo)
             sage_broke = True
             logger.info("[鱼的心] 冷却期已由鱼主明确再次邀请提前结束")
 
@@ -10082,7 +10225,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             sage_enabled = bool(self._cfg("desire.sage_enabled", True))
             # /adult on 长期同意下身体层已开启、对话内已建立场景、刚过临时场景的 15 分钟收尾宽限期、
             # 或本轮活跃期（60 分钟内有互动且 3 小时内开场）确实进过成人场景
-            # （即使聊到最后疲惫刚跨过 65 或刚过入睡点，完事那一刻仍应正常收束进贤者期）。
+            # （即使聊到最后疲惫刚跨过 85 或刚过入睡点，完事那一刻仍应正常收束进贤者期）。
             now_ts = time.time()
             _started_ts = float(st.get("adult_scene_started_ts", 0.0) or 0.0)
             _scene_until = float(st.get("adult_scene_consent_until", 0.0) or 0.0)
@@ -10443,7 +10586,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             self._desire_bond_full()
             and mode_of(float(st.get("blame_pressure", 0.0))) == MODE_CALM
             and float(drives_cur.get("stress", 0.0) or 0.0) < 50.0
-            and float(drives_cur.get("fatigue", 0.0) or 0.0) < 65.0
+            and float(drives_cur.get("fatigue", 0.0) or 0.0) < DESIRE_FATIGUE_MAX
             and not self._sleep_info(self._now()).get("asleep")
             and not self._doubt_high()
         )
@@ -11335,7 +11478,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return 0.0
         if self._sleep_info(self._now_for(umo) if umo else self._now()).get("asleep"):
@@ -11485,7 +11628,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return base_gain
         if not (self._adult_scene_active() or self._adult_consent_active()):
@@ -11676,7 +11819,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return ""
         if self._sleep_info(self._now_for(umo) if umo else self._now()).get("asleep"):
@@ -11688,17 +11831,29 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         is_non_owner = not for_owner or (is_group and not owner)
         norm_raw = self._normalize_intimate_action_text(raw)
 
-        # 1) 白名单群聊非鱼主：仅在高亲密情景允许时只读匹配并给 1 档轻量反应，绝不改写鱼主状态或写入活跃场景
+        # 1) 白名单群聊非鱼主：仅匹配当前群本场已公开的预设项（绝不读鱼主私有/未摸清/自定义偏好）
         if is_non_owner:
             if not is_group or not self._adult_layer_allowed(umo):
                 return ""
-            tstate_ro = self._ensure_desire_traits(read_only=True)
+            pub_key = self._choice_key(umo) if hasattr(self, "_choice_key") else umo
+            pub_entry = (getattr(self, "_group_public", None) or {}).get(pub_key) or {}
+            pub_traits_map = pub_entry.get("traits") if isinstance(pub_entry, dict) else None
+            if not isinstance(pub_traits_map, dict) or not pub_traits_map:
+                return ""
+            pub_presets = [
+                intimate_traits_mod.PRESET_BY_LABEL[lbl]
+                for lbl in pub_traits_map
+                if isinstance(lbl, str) and lbl in intimate_traits_mod.PRESET_BY_LABEL
+            ]
+            if not pub_presets:
+                return ""
             matched_ro = intimate_traits_mod.match_traits(
-                tstate_ro.get("traits") or [],
+                pub_presets,
                 norm_raw,
                 raw,
                 match_filter=self._trait_match_filter,
                 limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
+                allow_custom_bare=False,
             )
             if not matched_ro:
                 return ""
@@ -11756,6 +11911,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             sender = self._sender_id(event) if owner else ""
             pending = cached[2] if cached and cached[:2] == (umo, sender) else {}
             ended_scenes: set[str] = set()
+            in_scene_already = bool(self._adult_scene_active() or st.get("adult_scene_intimate"))
             matched = intimate_traits_mod.match_traits(
                 tstate.get("traits") or [],
                 norm_raw,
@@ -11765,6 +11921,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 scene_pending=pending if owner and umo else None,
                 now_ts=now_ts,
                 ended_scenes=ended_scenes,
+                allow_custom_bare=in_scene_already,
+                allow_custom_tactile_verb=True,
             )
             if pending:
                 self._trait_scene_pending[persona] = (umo, sender, pending)
@@ -11839,7 +11997,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             )
                             self._mark_desire_peak(old_d, new_d)
 
-                # 正向回暖 + 2 档及以上轻微疲惫（硬顶 58，绝不触及 65 踢出场线）
+                # 正向回暖 + 2 档及以上轻微疲惫（硬顶 58，绝不触及 85 踢出场线）
                 if not isinstance(st.get("drives"), dict):
                     st["drives"] = dict(new_state()["drives"])
                 drives = st["drives"]
@@ -11916,6 +12074,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             raw,
             match_filter=self._trait_match_filter,
             limit=intimate_traits_mod.MAX_TRAIT_HITS_PER_TURN,
+            allow_custom_bare=False,
+            allow_custom_tactile_verb=True,
         )
         if not matched_mild:
             return ""
@@ -12134,7 +12294,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return changed
 
     def _apply_climax_dm_feedback(self, climax_count: int) -> None:
-        """私聊鱼主高潮后的正向回暖与轻度疲惫（疲惫硬顶 58.0，绝不触及 65 中途踢出场）。"""
+        """私聊鱼主高潮后的正向回暖与轻度疲惫（疲惫硬顶 58.0，绝不触及 85 中途踢出场）。"""
         st = self.state
         if not isinstance(st.get("drives"), dict):
             st["drives"] = dict(new_state()["drives"])
@@ -13473,6 +13633,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._pref_restore(base)
         base["adult_scene_fish_climaxed"] = base.get("adult_scene_fish_climaxed") is True
         if (
+            intimate_traits_mod is not None
+            and intimate_traits_mod.STATE_KEY in base
+        ):
+            base[intimate_traits_mod.STATE_KEY] = intimate_traits_mod.normalize_traits_state(
+                base.get(intimate_traits_mod.STATE_KEY)
+            )
+        if (
             intimate_climax_mod is not None
             and intimate_climax_mod.UNFULFILLED_STATE_KEY in base
         ):
@@ -14432,7 +14599,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if (
             mode != MODE_CALM
             or float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return 0.0
         if self._doubt_high():
@@ -14577,6 +14744,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             st["desire_drift_last_ts"] = 0.0
             st["desire_intimate_last_ts"] = 0.0
             self._clear_adult_scene()
+            self._drop_active_xp_pref_runs()
             self._clear_desire_interrupted()
             self._clear_desire_sleep_disturbance(to_blame_if_upset=True)
             # 关系已经跌破锁回线，不该还挂着「贤者期」或暂停锁
@@ -14598,7 +14766,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if (
             mode in (MODE_ANGRY, MODE_AFRAID, MODE_SHUT)
             or float(drives.get("stress", 0.0)) >= 50.0
-            or float(drives.get("fatigue", 0.0)) >= 65.0
+            or float(drives.get("fatigue", 0.0)) >= DESIRE_FATIGUE_MAX
         ):
             decay += 0.60
         old_desire = float(st.get("desire", 0.0) or 0.0)
@@ -14805,7 +14973,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if any(e in PRAISE_FATIGUE_EVENTS for e in ev_list):
             skip_kinds.append("praise")
         if any(e in NEGATIVE_EVENTS for e in ev_list):
-            skip_kinds.extend(("praise", "hug", "miss"))
+            self._dbg("本轮含负向事件，跳过念头结算与疲惫补偿")
+            return None
         if text and (_comfort_not_for_her(text, self._fish_pronoun())
                      or (pg and (pg.requests(text) or pg.detect_refusal(text)[0]))
                      or bool(re.search(
@@ -16091,7 +16260,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not self._adult_layer_allowed(umo):
             self._clear_adult_doc_done()
             # 仅在真正退出授权（且不在临时场景 15 分钟收尾宽限期内）/暂停/欲跌破门槛/关系未满时清理场景计时；
-            # 若只是聊到一半疲惫刚过 65 或刚过入睡点，保留起点让完事那句仍能正常收束进贤者期。
+            # 若只是聊到一半疲惫刚过 85 或刚过入睡点，保留起点让完事那句仍能正常收束进贤者期。
             scene_until = float(st.get("adult_scene_consent_until", 0.0) or 0.0)
             in_scene_grace = (
                 scene_until > 0
@@ -16899,14 +17068,17 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     )
                     ts_raw_pre = (
                         self.state.get(intimate_traits_mod.STATE_KEY)
-                        if intimate_traits_mod is not None
+                        if (intimate_traits_mod is not None and self._traits_enabled())
                         else None
                     )
-                    ts_hits_before = (
-                        int(ts_raw_pre.get("scene_hits", 0) or 0)
-                        if isinstance(ts_raw_pre, dict)
-                        else 0
-                    )
+                    try:
+                        ts_hits_before = (
+                            int(ts_raw_pre.get("scene_hits", 0) or 0)
+                            if isinstance(ts_raw_pre, dict)
+                            else 0
+                        )
+                    except (TypeError, ValueError):
+                        ts_hits_before = 0
                     trait_block = self._process_intimate_traits(
                         event,
                         text,
@@ -16920,21 +17092,37 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     trait_hit_level = 0
                     trait_hit_cat = ""
                     trait_has_tactile = False
-                    if intimate_traits_mod is not None:
+                    if intimate_traits_mod is not None and self._traits_enabled():
                         ts_raw_post = self.state.get(intimate_traits_mod.STATE_KEY)
                         if isinstance(ts_raw_post, dict):
-                            ts_hits_after = int(ts_raw_post.get("scene_hits", 0) or 0)
+                            try:
+                                ts_hits_after = int(ts_raw_post.get("scene_hits", 0) or 0)
+                            except (TypeError, ValueError):
+                                ts_hits_after = 0
                             if ts_hits_after > ts_hits_before:
-                                trait_hit_level = int(ts_raw_post.get("scene_level", 0) or 0)
+                                try:
+                                    trait_hit_level = int(ts_raw_post.get("scene_level", 0) or 0)
+                                except (TypeError, ValueError):
+                                    trait_hit_level = 0
                                 trait_hit_cat = str(ts_raw_post.get("last_hit_category") or "")
-                                hit_ts_post = float(ts_raw_post.get("last_scene_hit_ts", 0.0) or 0.0)
-                                trait_has_tactile = any(
-                                    str(tr.get("category") or "") == intimate_traits_mod.CATEGORY_TACTILE
-                                    and hit_ts_post > 0.0
-                                    and abs(float(tr.get("last_hit_ts", 0.0) or 0.0) - hit_ts_post) < 1e-6
-                                    for tr in (ts_raw_post.get("traits") or [])
-                                    if isinstance(tr, dict)
-                                )
+                                try:
+                                    hit_ts_post = float(ts_raw_post.get("last_scene_hit_ts", 0.0) or 0.0)
+                                except (TypeError, ValueError):
+                                    hit_ts_post = 0.0
+                                tr_list = ts_raw_post.get("traits")
+                                if isinstance(tr_list, list):
+                                    for tr in tr_list:
+                                        if not isinstance(tr, dict):
+                                            continue
+                                        if str(tr.get("category") or "") != intimate_traits_mod.CATEGORY_TACTILE:
+                                            continue
+                                        try:
+                                            tr_ts = float(tr.get("last_hit_ts", 0.0) or 0.0)
+                                        except (TypeError, ValueError):
+                                            continue
+                                        if hit_ts_post > 0.0 and abs(tr_ts - hit_ts_post) < 1e-6:
+                                            trait_has_tactile = True
+                                            break
                     pending_carried_climax = any(
                         (
                             "到达高潮" in str(b)
@@ -17609,7 +17797,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     and self._desire_bond_full()
                     and turn_mode_after == MODE_CALM
                     and float((self.state.get("drives") or {}).get("stress", 0.0) or 0.0) < 50.0
-                    and float((self.state.get("drives") or {}).get("fatigue", 0.0) or 0.0) < 65.0
+                    and float((self.state.get("drives") or {}).get("fatigue", 0.0) or 0.0) < DESIRE_FATIGUE_MAX
                 ):
                     scene_ok_carry = self._adult_layer_allowed(umo)
                     ts_carry_raw = (
@@ -18180,7 +18368,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         lines.append(
                             adapt_inj(
                                 "台阶不是台词：上面只是方向，用你自己的话，别照抄；"
-                                "今天没有对应的事就别编，不想提也可以不提。"
+                                "今天没有对应的事就别编，递话时可以自然讨个回应；"
                                 "他没接住就算了，别追问。"
                             )
                         )
@@ -18231,7 +18419,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return ""
         is_group = self._is_group(umo)
@@ -21591,7 +21779,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         elif intimate:
             raw_dir = (
                 f"{bed_lead}，你有点困准备去睡了。"
-                "温柔自然地跟他说一声你要去睡了、道声晚安，可以带一点点黏人或撒娇，别催他睡，也别写长文。"
+                "温柔自然地跟他说一声你要去睡了、道声晚安，可以带一点点黏人或撒娇，顺口讨一句晚安、抱抱或晚安吻这类回应，别催他睡，也别写长文。"
             )
             fb_key = "intimate"
         else:
@@ -27287,7 +27475,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return False
         if self._doubt_high():
@@ -27331,7 +27519,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         drives = st.get("drives") or {}
         if (
             float(drives.get("stress", 0.0) or 0.0) >= 50.0
-            or float(drives.get("fatigue", 0.0) or 0.0) >= 65.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
         ):
             return False
         if self._doubt_high():
@@ -30304,7 +30492,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 intimate_reason = "正在补睡休息"
             elif desire_val < DESIRE_ADULT_AT:
                 intimate_reason = f"欲值未达 {int(DESIRE_ADULT_AT)}（当前 {desire_val:.0f}）"
-            elif mode != MODE_CALM or stress >= 50.0 or fatigue >= 65.0 or doubt_high:
+            elif mode != MODE_CALM or stress >= 50.0 or fatigue >= DESIRE_FATIGUE_MAX or doubt_high:
                 intimate_reason = "情绪或状态未就绪"
             elif not (consent_active or scene_active):
                 intimate_reason = "未授权（可 /adult on 或对话进入）"
@@ -33154,8 +33342,20 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         is_script = head in ("script", "scripts", "剧本", "情景", "场景")
         if self.state.get("adult_scene_umo") or self.state.get("adult_scene_script"):
             self._expire_adult_scene()
-        if self._scene_elsewhere(umo) and arg in (
-            "on", "开", "同意", "off", "关", "取消", "done", "finish", "结束", "完事", "贤者", "status", "状态"
+        _trait_sub = rest.split(maxsplit=1)[0].lower() if rest else ""
+        if self._scene_elsewhere(umo) and (
+            arg in (
+                "on", "开", "同意", "off", "关", "取消", "done", "finish", "结束", "完事", "贤者", "status", "状态"
+            )
+            or (
+                head in ("trait", "traits", "偏好", "敏感偏好", "弱点")
+                and _trait_sub in (
+                    "reroll", "roll", "重抽", "换", "换一批",
+                    "set", "设置", "自定义",
+                    "add", "append", "加", "添加", "追加",
+                    "clear", "reset", "清除", "恢复", "重置",
+                )
+            )
         ):
             yield event.plain_result("当前会话没有可操作的场景，请稍后再试。")
             return
@@ -33403,7 +33603,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 self._expire_adult_pause()
                 self._expire_adult_scene()
                 awakened = bool(st.get("desire_awakened"))
-                tstate_ro = self._desire_traits_readonly_view() if awakened else {}
+                tstate_ro = self._desire_traits_readonly_view(umo=umo) if awakened else {}
                 lines = intimate_traits_mod.format_status_lines(
                     tstate_ro, enabled=True, awakened=awakened
                 )
@@ -33545,7 +33745,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if self._sage_active():
                 left = float(st.get("sage_until", 0.0) or 0.0) - time.time()
                 yield event.plain_result(
-                    f"已经在贤者期里了（还剩 {self._left_text(left)}；明确再次邀请或发 /adult on 可提前恢复）。"
+                    f"已经在贤者期里了（还剩 {self._left_text(left)}；"
+                    f"明确再次邀请或发 /adult on 可提前结束冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}"
+                    f"（恢复正常涨欲，仍低于 {int(DESIRE_ADULT_AT)}；需继续升温且状态就绪后才会重进成人层））。"
                 )
                 return
             done_dt = self._now()
@@ -33568,7 +33770,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 left = float(st.get("sage_until", 0.0) or 0.0) - time.time()
                 yield event.plain_result(
                     f"已收束本轮亲密场景：欲已回落并进入贤者期（约 {self._left_text(left)}；"
-                    "期间不再强行加边界限制，明确再次邀请或发 /adult on 可提前恢复）。"
+                    f"期间不再强行加边界限制，明确再次邀请或发 /adult on 可提前结束冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}"
+                    f"（恢复正常涨欲，仍低于 {int(DESIRE_ADULT_AT)}；需继续升温且状态就绪后才会重进成人层））。"
                 )
             else:
                 yield event.plain_result("已收束本轮亲密场景：欲已回落。")
@@ -33654,9 +33857,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     else "到期自动恢复"
                 )
                 resume_hint = (
-                    "发 /adult on 可提前恢复"
+                    f"发 /adult on 可提前解除暂停与冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}（若欲未到 {int(DESIRE_ADULT_AT)} 或状态未就绪，不会立刻重进成人层）"
                     if self._sage_active()
-                    else "说“我想要你”或发 /adult on 可提前恢复"
+                    else f"说“我想要你”或发 /adult on 可提前解除（若欲未到 {int(DESIRE_ADULT_AT)} 或状态未就绪，不会立刻重进成人层）"
                 )
                 pause_reason = str(st.get("adult_paused_reason") or "")
                 if pause_reason == "blame":
@@ -33672,23 +33875,27 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 scale = self._desire_gain_scale()
                 if scale <= 0.0:
                     gain_desc = "正向涨欲暂停"
+                    breakout_desc = f"可提前结束冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}（恢复正常涨欲）"
                 elif scale < 1.0:
                     gain_desc = f"正向涨欲缓慢回暖（×{scale:g}）"
+                    breakout_desc = f"可提前结束冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}（恢复正常涨欲）"
                 else:
                     gain_desc = "正向涨欲按原速恢复"
+                    breakout_desc = f"可提前结束冷却并将欲回暖至 {int(SAGE_BREAKOUT_DESIRE)}"
                 lines.append(
                     f"当前状态：贤者期（还剩 {self._left_text(left)}，{gain_desc}；"
-                    "明确再次邀请如“我想要你 / 再来一次”或发 /adult on 可提前恢复）"
+                    f"明确再次邀请如“我想要你 / 再来一次”或发 /adult on {breakout_desc}，"
+                    f"若欲未到 {int(DESIRE_ADULT_AT)} 或状态未就绪，不会立刻重进成人层）"
                 )
             elif self._is_desire_unsatisfied():
                 um = self._desire_unsatisfied_mode()
                 um_cn = "想被按住" if um == "be_pushed" else "主动反扑"
                 lines.append(f"当前状态：欲求不满（欲已满溢，本次倾向：{um_cn}）")
-            if intimate_traits_mod is not None:
+            if not self._is_group(umo) and intimate_traits_mod is not None:
                 traits_on = self._traits_enabled()
                 awakened = bool(st.get("desire_awakened"))
                 tstate_ro = (
-                    self._desire_traits_readonly_view()
+                    self._desire_traits_readonly_view(umo=umo)
                     if traits_on and awakened
                     else {}
                 )

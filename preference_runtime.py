@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import math
 import random
 import re
 import secrets
@@ -24,8 +25,9 @@ owner_mood: Any
 _DAILY_IDLE = 1800
 _CONTEXT_TTL = 900
 _COOLDOWN = 4
+_XP_COOLDOWN = 2
 _DAILY_HINT_GAP = 2
-_CHAT_RATES = {"daily": .05, "comfort": .15, "soft": .25, "close": .35, "xp": .60, "group": .08}
+_CHAT_RATES = {"daily": .05, "comfort": .15, "soft": .25, "close": .35, "xp": .80, "xp_inquiry": .50, "group": .08}
 _DAILY_WISH_RATES = {"daily": .18, "comfort": .20, "soft": .35, "close": .45}
 # 主题名仅用于定位谈论的对象。是否正在处理任务另看当前分句的意图。
 _SUBJECT = re.compile(
@@ -161,6 +163,18 @@ _WISH_MATCHES = {
     "close": _SCENE_MATCHES["affection"] | {"hand", "back_hug", "caress", "kiss", "whisper"},
 }
 _STOP = re.compile(r"^(?:请|我们|我想|先|快|马上|给我)*(?:停下(?:来)?|停一停|停一下|停|到此为止|不要了|不愿意|不想继续|撤回同意)[呀啦吧了啊！!。…\s]*$")
+_BOT_WISH_DECLINE_RE = re.compile(
+    r"(?:不要(?!松手|松开|放手|放开|动|走|跑|离开)|"
+    r"才不(?:要(?!松手|松开|放手|放开|动|走|跑|离开)|抱(?!别人|其他|他|她)|牵(?!别人|其他|他|她)|亲(?!别人|其他|他|她)|吻(?!别人|其他|他|她)|摸(?!别人|其他|他|她)|拍(?!别人|其他|他|她)|陪(?!别人|其他|他|她)|给你|呢)|"
+    r"不抱(?!别人|其他|他|她)|不牵(?!别人|其他|他|她)|不亲(?!别人|其他|他|她)|不吻(?!别人|其他|他|她)|不摸(?!别人|其他|他|她)|不拍(?!别人|其他|他|她)|不陪(?!别人|其他|他|她)|"
+    r"不能(?:抱|牵|亲|吻|摸|拍|陪)|"
+    r"不行(?:哦|呀|啦|啊|的)?(?=[，,。!！~～\s]|$)(?![，,。!！~～\s]*我(?:还|就)要再?(?:抱|牵|亲|吻|靠|贴|待)(?!别人|其他|他|她))|"
+    r"拒绝|(?<!别)(?<!不要)(?<!不准)(?<!不许)(?<!别想)(?<!休想)走开|"
+    r"别碰|别这样|别闹|不方便|没法|没办法(?!，?\s*谁叫我|谁让我)|"
+    r"不想(?!松手|松开|放手|放开|动|走|跑|离开)|"
+    r"算了(?!，?\s*不说了)|先不(?!说这个|说了|聊|谈|提|管)|下次再|改天(?:吧|再)|等会儿?再|晚点再|明天再(?!忙|工作|加班|上班|干活)|以后再)"
+)
+_WISH_CONFIRM_WINDOW_SEC = 15 * 60.0
 _CONTACT_NO = re.compile(r"少(?:给我)?发(?:消息|信息)|消息少|别(?:总|再|老)?(?:主动)?(?:来找我|联系我|发消息)|(?:联系|发消息|来找我).{0,8}(?:打扰|太频繁|烦|少一点)|(?:被|你又|你这样)打扰")
 _CONTACT_YES = re.compile(r"(?:喜欢|欢迎|希望|很开心|高兴).{0,8}(?:你(?:主动|常|多)?(?:来找我|联系我|给我发消息)|你主动发消息)|"
                           r"(?:你(?:又|主动|常)?来找我|收到你(?:发来)?的消息|你主动(?:联系我|发消息)).{0,8}(?:开心|高兴|喜欢|幸福)|(?:多|常)(?:来找我|主动联系我|给我发消息)")
@@ -513,28 +527,44 @@ def _ts(now):
 
 def _sanitize_session_on_restore(raw_sess: dict, pref: dict) -> dict:
     """只保留主动偏好运行时与多鱼主归属字段，主动清掉旧版个人喜好、限制与隐身残留。"""
-    if raw_sess.get("consent") or raw_sess.get("scene_until"):
+    consent = raw_sess.get("consent")
+    valid_consent = (
+        isinstance(consent, (int, float))
+        and not isinstance(consent, bool)
+        and math.isfinite(consent)
+        and consent != 0
+    )
+    scene_until = raw_sess.get("scene_until")
+    valid_scene_until = (
+        isinstance(scene_until, (int, float))
+        and not isinstance(scene_until, bool)
+        and math.isfinite(scene_until)
+        and scene_until > 0
+    )
+    if valid_consent or valid_scene_until:
         pref["scoped_consent"] = True
     sess: dict[str, Any] = {}
     try:
         contact = float(raw_sess.get("contact", 0.0) or 0.0)
     except (TypeError, ValueError):
         contact = 0.0
+    if not math.isfinite(contact):
+        contact = 0.0
     if contact:
         sess["contact"] = max(-1.0, min(1.0, contact))
-    consent = raw_sess.get("consent")
-    if isinstance(consent, (int, float)) and consent:
-        sess["consent"] = consent
+    if valid_consent:
+        sess["consent"] = float(consent)
     ctxs = raw_sess.get("contexts")
     if isinstance(ctxs, list) and ctxs:
         sess["contexts"] = [str(x) for x in ctxs if isinstance(x, str)]
         try:
-            sess["context_at"] = float(raw_sess.get("context_at", 0.0) or 0.0)
+            ctx_at = float(raw_sess.get("context_at", 0.0) or 0.0)
         except (TypeError, ValueError):
-            sess["context_at"] = 0.0
+            ctx_at = 0.0
+        sess["context_at"] = ctx_at if math.isfinite(ctx_at) else 0.0
     for int_field in ("revision", "serial"):
         val = raw_sess.get(int_field)
-        if isinstance(val, int) and val > 0:
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             sess[int_field] = val
     pending = raw_sess.get("pending")
     if isinstance(pending, dict):
@@ -547,11 +577,18 @@ def _sanitize_session_on_restore(raw_sess: dict, pref: dict) -> dict:
             if not entry.get("active", True):
                 continue
             clean_act = dict(entry)
-            clean_act["targets"] = list(
-                clean_act.pop("targets", None)
-                or clean_act.pop("limits", None)
-                or [clean_act["action"]]
+            clean_act["active"] = True
+            raw_targets = clean_act.pop("targets", None)
+            if not isinstance(raw_targets, (list, tuple)) or not raw_targets:
+                raw_targets = clean_act.pop("limits", None)
+            else:
+                clean_act.pop("limits", None)
+            clean_targets = (
+                [x for x in raw_targets if isinstance(x, str) and x]
+                if isinstance(raw_targets, (list, tuple))
+                else []
             )
+            clean_act["targets"] = clean_targets or [clean_act["action"]]
             clean_act.pop("memory", None)
             clean_act.pop("review_disabled", None)
             actions.append(clean_act)
@@ -559,7 +596,13 @@ def _sanitize_session_on_restore(raw_sess: dict, pref: dict) -> dict:
             sess["pending"] = {"actions": actions}
     wish = raw_sess.get("wish")
     if isinstance(wish, dict) and wish.get("kind") != "xp" and wish.get("key"):
-        sess["wish"] = dict(wish)
+        exp = wish.get("expires")
+        if (
+            isinstance(exp, (int, float))
+            and not isinstance(exp, bool)
+            and math.isfinite(exp)
+        ):
+            sess["wish"] = dict(wish)
     return sess
 
 
@@ -1215,9 +1258,16 @@ class PreferenceRuntime:
             token["pace_turn"] = pace["turn"]
             if not token["xp_before"]:
                 pace.pop("pause_xp", None)
-            elif topic in ("focus", "comfort") or (topic != "close" and _CASUAL.search(token["user"])):
+            elif topic in ("focus", "comfort"):
                 pace["pause_xp"] = True
-            elif topic == "close" or self._pref_explicit(token["user"]):
+            elif topic != "close" and _CASUAL.search(token["user"]):
+                if not pace.get("pause_xp"):
+                    pace["pause_xp"] = "casual"
+            elif (
+                topic == "close"
+                or self._pref_explicit(token["user"])
+                or (topic == "soft" and pace.get("pause_xp") == "casual")
+            ):
                 pace.pop("pause_xp", None)
         else:
             topic = last or "daily"
@@ -1230,7 +1280,7 @@ class PreferenceRuntime:
             pace.update(last=token.get("pace_turn", pace.get("turn", 0)), answered=False, at=now)
 
     @staticmethod
-    def _pref_rate(token, kind, *, matched_wish=False):
+    def _pref_rate(token, kind, *, matched_wish=False, in_scene=True):
         """静默期只留必要提示。没接话只短暂降频，不写成长分或联系意愿。"""
         pace, topic = token["pace"], token["topic"]
         turn = pace.get("turn", 0)
@@ -1239,13 +1289,18 @@ class PreferenceRuntime:
             pace["answered"] = True
         if topic == "focus":
             return 0.
-        scene = "xp" if kind == "xp" else topic
-        rate = (_DAILY_WISH_RATES[topic] if matched_wish
-                else _CHAT_RATES["group" if token.get("group") else scene])
+        if kind == "xp" and not in_scene and token.get("chat"):
+            rate = _CHAT_RATES["xp_inquiry"]
+            cooldown = _COOLDOWN
+        else:
+            scene = "xp" if kind == "xp" else topic
+            rate = (_DAILY_WISH_RATES[topic] if matched_wish
+                    else _CHAT_RATES["group" if token.get("group") else scene])
+            cooldown = _XP_COOLDOWN if kind == "xp" and in_scene else _COOLDOWN
         if since is not None:
-            if since <= _COOLDOWN:
+            if since <= cooldown:
                 return 0.
-            if since <= 2 * _COOLDOWN and not pace.get("answered"):
+            if since <= 2 * cooldown and not pace.get("answered"):
                 return rate / 2 if token["chat"] else 0.
         return rate
 
@@ -1286,11 +1341,12 @@ class PreferenceRuntime:
         else:
             rejected, aversion = pg.detect_refusal(text, adult=in_scene_now)
         full_halt = "*" in rejected
-        if full_halt:
-            self._pref_cancel(pref, session, refusing=not group)
+        if full_halt and not group:
+            self._pref_cancel(pref, session, refusing=True)
             session.pop("wish", None)
-            self._pref_clear_scene(session)
-        elif rejected:
+            if not self._scene_elsewhere(umo):
+                self._pref_clear_scene(session)
+        elif rejected and not group:
             refused_set = set(rejected) | set(aversion)
             wish = session.get("wish")
             if isinstance(wish, dict) and wish.get("key"):
@@ -1328,7 +1384,7 @@ class PreferenceRuntime:
                 token["feedback_pending"] = True
             else:
                 self._pref_feedback(token, now)
-        elif full_halt:
+        elif full_halt and not group:
             self._pref_discard_xp(session)
             session.pop("pending", None)
         return token
@@ -1408,6 +1464,23 @@ class PreferenceRuntime:
         if rejected:
             self._pref_drop_refused_runs(pref, session, set(rejected) | set(aversion))
         token["feedback"] = bool(events or pending.get("ambiguous") or pending.get("discover"))
+        if not token["group"] and daily and not in_xp and not rejected and not full_halt:
+            wish = session.get("wish")
+            ac = wish.get("await_confirm") if isinstance(wish, dict) else None
+            if (isinstance(wish, dict) and wish.get("kind") == "daily" and not wish.get("paid")
+                    and not wish.get("event") and wish.get("expires", 0) > now
+                    and isinstance(ac, dict) and ac.get("until", 0) > now
+                    and ac.get("key") == wish.get("key") and ac.get("umo") == token["umo"]
+                    and self._pref_flags()[2]
+                    and min(self.state["drives"]["attachment"], self.state["drives"]["intimacy"]) >= 66
+                    and pg.confirms_wish_done(wish["key"], text)):
+                wish.pop("await_confirm", None)
+                confirmed = pg.confirm_wish_action(pref, pending, wish, text, now=now, active=True)
+                if confirmed:
+                    self.state["last_settle_ts"] = now
+                    wish.update(event=confirmed[0]["id"], expressed=True)
+                    events = list(events) + confirmed
+                    token["feedback"] = True
         self._pref_reward(session, events, now)
         if token["feedback"]:
             ids = {e["id"] for e in events}
@@ -1458,6 +1531,7 @@ class PreferenceRuntime:
         asleep = self._sleep_info(self._now()).get("asleep")
         active = xp_active if contexts[0] == "adult" else daily
         events = []
+        norm_evidence = None
         if not asleep and active:
             pending = session.setdefault("pending", {})
             private_action = intimate and not xp
@@ -1468,8 +1542,11 @@ class PreferenceRuntime:
                     ask = re.match(r"^(?:那就?)?我要你(.+)$", token.get("interaction", ""))
                     if ask:
                         requested = pg.requests(ask[1])
+                norm_evidence = pg.normalize_owner_pronoun_in_actions(
+                    evidence, self._owner_gender()
+                )
                 events = pg.act(
-                    pref, pending, evidence, scene=contexts[0], scenes=contexts, now=now,
+                    pref, pending, norm_evidence, scene=contexts[0], scenes=contexts, now=now,
                     active=self.state["drives"].get("attachment", 0) >= 62,
                     guided=token["guided"], requested=requested,
                 )
@@ -1477,12 +1554,31 @@ class PreferenceRuntime:
                     for event in events:
                         event["needs_reference"] = True
                 self._pref_reward(session, events, now, delivered=evidence)
+                wish_cur = session.get("wish")
+                if (isinstance(wish_cur, dict) and wish_cur.get("kind") == "daily"
+                        and contexts[0] != "adult"
+                        and not wish_cur.get("paid") and wish_cur.get("expires", 0) > now):
+                    if wish_cur.get("event"):
+                        wish_cur.pop("await_confirm", None)
+                    elif (requested and pg.offered(wish_cur["key"], requested)):
+                        if evidence.strip() and not _BOT_WISH_DECLINE_RE.search(evidence):
+                            wish_cur["await_confirm"] = {
+                                "at": now, "until": now + _WISH_CONFIRM_WINDOW_SEC,
+                                "key": wish_cur["key"], "umo": umo,
+                            }
+                        else:
+                            wish_cur.pop("await_confirm", None)
                 if events:
                     ids = [e["id"] for e in events]
                     self._pref_fragment(token, "assistant", ids, evidence)
         if not asleep and (active or token.get("wish")):
             wish = session.get("wish")
-            offers = pg.proposals(evidence, adult=xp)
+            prop_evidence = (
+                norm_evidence
+                if norm_evidence is not None
+                else pg.normalize_owner_pronoun_in_actions(evidence, self._owner_gender())
+            )
+            offers = pg.proposals(prop_evidence, adult=xp)
             if wish and not wish.get("event") and pg.offered(wish["key"], offers):
                 wish["expressed"] = True
             if not token["chat"] and token.get("wish") and wish and wish.get("expressed"):
@@ -1519,12 +1615,20 @@ class PreferenceRuntime:
             if target == 2:
                 self._note_reward("preference", "心里惦记的事得到了回应")
 
-    def _pref_suitable(self, session, kind, key, contexts, now, exploring, recent=()):
+    def _pref_suitable(
+        self, session, kind, key, contexts, now, exploring, recent=(),
+        *, allow_inquiry=False, allow_intimacy=False, has_wish=False,
+    ):
         if contexts[0] == "comfort" and (kind != "daily" or key not in _SCENE_MATCHES["comfort"]):
             return False
         if kind == "xp" and (exploring or pg.learned_intimacy(key)):
-            if not self._pref_in_scene(session, now) or contexts[0] in ("comfort", "reconcile"):
+            if contexts[0] in ("comfort", "reconcile"):
                 return False
+            if not self._pref_in_scene(session, now):
+                if not allow_inquiry:
+                    return False
+                if pg.learned_intimacy(key) and not allow_intimacy and not has_wish:
+                    return False
         if key in ("lull", "goodnight") and "bedtime" not in contexts:
             return False
         if key in ("comfort", "listen") and contexts[0] != "comfort":
@@ -1534,7 +1638,10 @@ class PreferenceRuntime:
             actions += ("name",)
         return not any(action in recent for action in actions)
 
-    def _pref_pick(self, pref, session, kind, contexts, now, *, explore=True, exclude=None, casual=None):
+    def _pref_pick(
+        self, pref, session, kind, contexts, now, *, explore=True, exclude=None, casual=None,
+        allow_inquiry=False, allow_intimacy=False,
+    ):
         pools = {k: [] for k in _SOURCE_WEIGHTS}
         recent = {a["action"] for a in session.get("pending", {}).get("actions", [])
                   if not a.get("closed")}
@@ -1549,7 +1656,10 @@ class PreferenceRuntime:
                     continue
             if group == "new" and fish_gender == "male" and key in pg.ix.MALE_SKIP_EXPLORE:
                 continue
-            if not self._pref_suitable(session, kind, key, contexts, now, group != "known", recent):
+            if not self._pref_suitable(
+                session, kind, key, contexts, now, group != "known", recent,
+                allow_inquiry=allow_inquiry, allow_intimacy=allow_intimacy,
+            ):
                 continue
             action = pg.base(key)
             weight = value * (2 if action in matches else 1)
@@ -1594,7 +1704,7 @@ class PreferenceRuntime:
             xp = False
         if not (daily or xp) or random.random() > .32 + .12 * pref.get("initiative", 0):
             return False
-        kind = "xp" if xp and (not daily or random.random() < .4) else "daily"
+        kind = "xp" if xp and (not daily or random.random() < .6) else "daily"
         contexts = [s for s in recent if s != "adult"]
         if kind == "xp":
             contexts.insert(0, "adult")
@@ -1621,8 +1731,14 @@ class PreferenceRuntime:
         pace, topic = token["pace"], token["topic"]
         if topic not in ("focus", "comfort") and (token.get("direct_action") or token.get("xp")):
             pace.pop("pause_xp", None)
-        xp = self._pref_xp(pref, session, umo, now) and (
-            self._pref_in_scene(session, now) or not chat)
+        drives = self.state["drives"]
+        in_scene = self._pref_in_scene(session, now)
+        xp_allowed = self._pref_xp(pref, session, umo, now)
+        flirt_inquiry = (
+            chat and not group and xp_allowed and not in_scene
+            and topic in ("soft", "close") and not pace.get("pause_xp")
+            and not token.get("skip_comfort")
+        )
         wish = session.get("wish") if not group else None
         deferred = None
         if "retry" in pace:
@@ -1631,6 +1747,20 @@ class PreferenceRuntime:
                 deferred, wish = wish, None
             else:
                 del pace["retry"]
+        if flirt_inquiry and daily and wish and wish.get("kind") == "daily":
+            d_src = pg.source(pref, "daily", wish["key"])
+            d_ctx = _guidance_contexts(
+                pg.scenes(token.get("user", ""), False), topic, pace.get("pause_xp"), token.get("skip_comfort")
+            )
+            if (d_src and not wish.get("paid") and wish["expires"] > now
+                    and not (wish.get("attempted") or wish.get("expressed"))
+                    and min(drives["intimacy"], drives["attachment"]) >= 66
+                    and self._cfg("thought.enabled", True)
+                    and self._pref_suitable(session, "daily", wish["key"], d_ctx, now, d_src != "known")
+                    and _daily_wish_matches(wish["key"], topic, None, d_ctx[0], token["user"])):
+                flirt_inquiry = False
+        allow_intimacy = flirt_inquiry and topic == "close"
+        xp = xp_allowed and (in_scene or not chat or flirt_inquiry)
         contexts = token["contexts"]
         if chat:
             contexts = pg.scenes(token.get("user", ""), xp)
@@ -1644,7 +1774,6 @@ class PreferenceRuntime:
             contexts, topic, pace.get("pause_xp"), token.get("skip_comfort")
         )
         kind = "xp" if xp and contexts[0] == "adult" else "daily"
-        drives = self.state["drives"]
         daily_chat = chat and not group and kind == "daily"
         casual = _casual_topic(token["user"], contexts[0]) if daily_chat and topic == "daily" else None
         wish_source = (pg.source(pref, kind, wish["key"])
@@ -1655,13 +1784,16 @@ class PreferenceRuntime:
             and min(drives["intimacy"], drives["attachment"]) >= 66
             and not (wish.get("attempted") or wish.get("expressed"))
             and self._cfg("thought.enabled", True)
-            and self._pref_suitable(session, kind, wish["key"], contexts, now, wish_source != "known")
+            and self._pref_suitable(
+                session, kind, wish["key"], contexts, now, wish_source != "known",
+                allow_inquiry=flirt_inquiry, allow_intimacy=allow_intimacy, has_wish=True,
+            )
         )
         # 每轮只抽一次。先确定是否有匹配的心愿，再统一应用冷却和未接话降频。
         matched = daily_chat and wish_ready and _daily_wish_matches(
             wish["key"], topic, casual, contexts[0], token["user"]
         )
-        rate = self._pref_rate(token, kind, matched_wish=matched)
+        rate = self._pref_rate(token, kind, matched_wish=matched, in_scene=in_scene)
         quiet = token["quiet"] = not rate
         blocked = (drives["attachment"] < 62 or self.state.get("adult_paused")
                    or self.state.get("blame_pressure", 0) >= 20 or self._doubt_high())
@@ -1680,8 +1812,11 @@ class PreferenceRuntime:
             if (casual and wish and wish["kind"] == kind and wish["expires"] > now
                     and not wish.get("paid") and wish["key"] not in _CASUAL_OPTIONS[casual]):
                 exclude = wish["key"]
-            chosen = self._pref_pick(pref, session, kind, contexts, now, explore=not group,
-                                     exclude=exclude, casual=casual)
+            chosen = self._pref_pick(
+                pref, session, kind, contexts, now, explore=not group,
+                exclude=exclude, casual=casual,
+                allow_inquiry=flirt_inquiry, allow_intimacy=allow_intimacy,
+            )
         else:
             chosen = None
         if not (chosen and chosen[1]):
@@ -1690,12 +1825,15 @@ class PreferenceRuntime:
         lines = []
         source = pg.source(pref, kind, chosen[0])
         exploring = source in ("growing", "new")
-        confirm = kind == "xp" and (exploring or pg.learned_intimacy(chosen[0]))
+        confirm = kind == "xp" and (flirt_inquiry or exploring or pg.learned_intimacy(chosen[0]))
         if kind == "xp":
             token.update(xp=True, private=True)
             lines.append("仅限双方成年、彼此明确同意的范围，任何一方喊停立即停止。")
             if confirm:
-                token["scene_required"] = True
+                if flirt_inquiry:
+                    token["inquiry_only"] = True
+                else:
+                    token["scene_required"] = True
                 lines.append("仅在当前阶段合适时表达兴趣。先询问对方是否愿意接受这一具体方式，"
                              "没有得到明确同意前不要实施。以往的互动不代表这次同意。")
         action = chosen[1].replace("你", "对方")
@@ -1706,13 +1844,27 @@ class PreferenceRuntime:
             inclination = ("你心里正惦记着" if token.get("wish") else "你平时喜欢") + action
             if exploring:
                 inclination = f"你对「{action}」" + ("有点好奇" if source == "new" else "有点感兴趣")
-            lines.append(f"先回应对方正在聊的事。{inclination}。顺着话题自然流露就好，完全可以略过。"
-                         "不要为此转移话题、代写对方的反应或索要回应。")
-        else:
+            if matched and topic in ("soft", "close"):
+                lines.append(f"先回应对方正在聊的事。{inclination}。顺着话题自然流露，"
+                             "也可以撒个娇或轻轻向对方讨个回应。不要为此转移话题或代写对方的反应。")
+            else:
+                lines.append(f"先回应对方正在聊的事。{inclination}。顺着话题自然流露就好，完全可以略过。"
+                             "不要为此转移话题、代写对方的反应或索要回应。")
+        elif group:
             intro = "你心里正惦记着" if token.get("wish") else "你有时会很想"
             if exploring:
                 intro = "你有点好奇，气氛合适时可以考虑尝试" if source == "new" else "你有点感兴趣，气氛合适时可以考虑"
             lines.append(intro + action + "。顺其自然，不必每次都做，不要代写对方的反应或索要回应。")
+        elif confirm:
+            intro = "你心里正惦记着" if token.get("wish") else "你有时会很想"
+            if exploring:
+                intro = "你有点好奇，气氛合适时可以提议尝试" if source == "new" else "你有点感兴趣，气氛合适时可以提议"
+            lines.append(intro + action + "。气氛合适时自然开口说出你的好奇或想法，轻声问对方愿不愿意，不要代写对方的反应。")
+        else:
+            intro = "你心里正惦记着" if token.get("wish") else "你有时会很想"
+            if exploring:
+                intro = "你有点好奇，气氛合适时可以考虑尝试" if source == "new" else "你有点感兴趣，气氛合适时可以考虑"
+            lines.append(intro + action + "。气氛合适时主动自然地流露或做出来，也可以轻轻期待或向对方讨个回应，不要代写对方的反应。")
         if not token.get("wish"):
             token["guided"].add(chosen[0])
         return "【相处提示，不复述】\n" + "\n".join(lines)
@@ -1906,7 +2058,8 @@ class PreferenceRuntime:
         pending = run["pending"]
         if not final and (run["closed"] or seq != run["sequence"] or choices is not pending.get("ambiguous")):
             return
-        events = pg.review(run["pref"], pending, parts, answer, now=time.time(), final=final)
+        events = pg.review(run["pref"], pending, parts, answer, now=time.time(), final=final,
+                           owner_gender=self._owner_gender())
         self._pref_reward(run["session"], events, time.time())
         self._save_state()
 
@@ -1962,7 +2115,7 @@ class PreferenceRuntime:
                 self._pref_drop(run)
             elif run["kind"] == "xp":
                 deadline = run["session"].get("scene_until", 0)
-                if self.state.get("adult_paused"):
+                if self.state.get("adult_paused") or not self.state.get("desire_awakened"):
                     self._pref_drop(run)
                     self._pref_discard_xp(run["session"])
                 elif now > max(run["at"] + 3600, deadline + 900):

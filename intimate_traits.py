@@ -8,7 +8,7 @@
      同样接入调用方的 `match_filter(text, match)` 回调继承否定、问句、第三方与虚构转述过滤；
    - 情景氛围偏好（12 项 `SCENE_POOL`）：覆盖露出与公开冒险、车内密闭、隔墙偷欢、镜前直视、
      蒙眼轻缚、通话远程暗撩、镜头记录留痕、衣装半褪、成年身份扮演、浴室水汽、微醺半梦、深夜雨夜独处，
-     严格遵守未满 18 岁零容忍与成年人自愿红线，要求明确亲密/暧昧语境并排除日常聊地点误触，
+     要求明确亲密/暧昧语境并排除日常聊地点、否定/问句/转述与第三方误触，
      命中后在本场情景内跨轮保持简洁氛围余韵（不重复刷数值），离场或 15 分钟静默自动消退。
 2. 状态懒初始化兼容 `STATE_VERSION = 4` 旧档（原有 4 项旧预置档自动无损补抽 2 项场景并保留已摸清与命中次数），
    支持「人格完整自定义 / 混合追加自定义 > 全局自定义 > 持久化自动抽定（2 触碰 + 2 语气 + 2 场景）」
@@ -65,14 +65,15 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_ear",
         "label": "耳垂与耳根",
         "category": CATEGORY_TACTILE,
+        "aliases": ("耳垂", "耳根", "耳朵", "耳尖", "耳廓"),
         "mild_cue": "耳根一下泛热、呼吸轻顿半拍",
         "scene_cue": "耳尖发烫、连声音都忍不住放轻，下意识偏头却又不愿真的躲开",
         "pattern": re.compile(
             rf"(?:{_TOUCH_MO}|{_KISS_QIN}|{_KISS_WEN}|轻吻|细吻|啄吻|深吻|"
-            r"轻咬|咬住|咬了咬|轻啃|轻含|含住|轻舔|舔了舔|"
+            r"轻咬|轻轻咬|咬住|咬了咬|轻啃|轻含|含住|轻舔|舔了舔|"
             r"轻抚|抚摸|抚过|轻触|触碰|摩挲|轻揉|揉捏|轻捏|捏了捏|"
             r"轻蹭|蹭了蹭|蹭着|贴着|凑着|凑近|贴近|撩过|拂过|划过|滑过|擦过|掠过)"
-            rf"{_VERB_PART}(?:你(?:的)?)?"
+            r"(?:了一下|了一口|了下|了亲|了吻|了摸|了揉|了捏|了抓|了搓|了|着|住|上|过|在|到|进|一下|一口)?(?:你(?:的)?)?"
             r"(?:耳垂|耳根|耳廓|耳尖|耳骨|耳朵(?!机|麦|光|环|钉|塞|屎|鸣|膜|洞|勺|背|熟|闻))|"
             r"(?:对着|朝|在|贴着|凑着|凑到|俯身到).{0,4}"
             r"(?:耳垂|耳根|耳边|耳畔|耳廓|耳朵)(?:旁|边|上)?(?:轻轻|轻|低声|缓缓|故意)?"
@@ -88,6 +89,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_neck",
         "label": "颈侧与锁骨",
         "category": CATEGORY_TACTILE,
+        "aliases": ("颈侧", "锁骨", "脖颈", "脖子", "颈窝", "喉结"),
         "mild_cue": "颈侧泛起细微热意、说话略微卡了半拍",
         "scene_cue": "气息明显一滞、浑身微微发软，连呼吸节奏都被他贴近的热度带乱",
         "pattern": re.compile(
@@ -103,13 +105,16 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:洒|喷|落|拂|游走|滑|划|擦|停|埋|印|贴)在.{0,3}"
             r"(?:(?<!后)颈侧|颈窝|脖颈|锁骨窝|锁骨|喉结|(?<!后)脖子(?!疼|痛|酸|僵|梗))|"
             r"(?:把|将)(?:脸|头|下巴|唇|嘴唇).{0,3}(?:埋进|埋在|贴在|抵在|搁在|靠在).{0,3}"
-            r"(?:(?<!后)颈侧|颈窝|脖颈|锁骨|(?<!后)脖子)"
+            r"(?:(?<!后)颈侧|颈窝|脖颈|锁骨|(?<!后)脖子)|"
+            r"(?:把|将).{0,3}(?:(?<!后)颈侧|颈窝|脖颈|锁骨窝|锁骨|喉结|(?<!后)脖子(?!疼|痛|酸|僵|梗)).{0,5}"
+            rf"(?:轻吻|细吻|啄吻|{_KISS_WEN}|{_KISS_QIN}|轻咬|咬|轻舔|舔|轻抚|摩挲)"
         ),
     },
     {
         "id": "t_waist",
         "label": "腰侧与后腰",
         "category": CATEGORY_TACTILE,
+        "aliases": ("腰侧", "后腰", "腰窝", "细腰"),
         "mild_cue": "腰侧一紧、整个人轻僵半拍",
         "scene_cue": "腰际一阵发软、力气泄了大半，只能不自觉往他怀里倾靠或抓紧他衣角",
         "pattern": re.compile(
@@ -127,13 +132,14 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:搭|放|落|贴|覆|按|滑|划|停|扣|绕|环|游走)(?:在|到|过|着|住)?.{0,3}"
             r"(?:腰侧|后腰|腰窝|细腰|腰际|腰间|(?<![伸弯叉闪扭护瘦裤裙皮])腰(?![疼痛酸椎肌带围包斩板杆果子花]))|"
             r"(?:把|将).{0,3}(?:腰侧|后腰|腰窝|细腰|(?<![伸弯叉闪扭护瘦裤裙皮])腰(?![疼痛酸椎肌带围包斩板杆果子花])).{0,4}"
-            r"(?:搂紧|搂住|揽紧|揽住|环住|圈住|扣紧|扣住|掐住|按住|贴紧|轻揉|轻捏|轻抚)"
+            r"(?:搂紧|搂住|搂得(?:更|好|很)?紧|揽紧|揽住|环住|圈住|扣紧|扣住|掐住|按住|贴紧|轻揉|轻捏|轻抚)"
         ),
     },
     {
         "id": "t_wrist",
         "label": "手腕与指尖",
         "category": CATEGORY_TACTILE,
+        "aliases": ("手腕", "指尖", "腕间", "掌心"),
         "mild_cue": "指尖微蜷、心口轻跳了一下",
         "scene_cue": "被他牵制住脉搏与指尖的感觉让你格外在意，想挣又舍不得松手，心神很容易被他牵着走",
         "pattern": re.compile(
@@ -147,7 +153,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:手腕(?:内侧)?|腕间|腕骨|腕内侧|指尖|指节|指缝|指腹|"
             r"(?<![切伤划剪洗擦敲打掰])手指(?!甲|疼|痛|酸)|手背|掌心)|"
             r"(?:把|将).{0,3}(?:手腕(?:内侧)?|腕间|指尖|手指(?!甲)|手背|掌心).{0,5}"
-            r"(?:扣住|扣紧|按住|按在|攥住|拉过来|贴在|含住|轻咬|轻吻|吻|亲|摩挲|轻蹭)|"
+            r"(?:扣住|扣紧|扣在|按住|按在|攥住|攥在|拉过来|贴在|含住|含在|轻咬|轻吻|吻|亲|摩挲|轻蹭)|"
             r"(?:拇指|大拇指|指腹|指尖|唇|嘴唇).{0,4}"
             r"(?:摩挲|轻蹭|轻揉|轻按|轻刮|轻挠|擦过|滑过|划过|印在|落在|贴在).{0,3}"
             r"(?:手腕(?:内侧)?|腕间|腕骨|腕内侧|指尖|指节|掌心|手背)|"
@@ -158,6 +164,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_nape",
         "label": "后颈与发际",
         "category": CATEGORY_TACTILE,
+        "aliases": ("后颈", "发际", "耳后", "颈后"),
         "mild_cue": "后颈泛起一阵细麻、语尾轻了一点",
         "scene_cue": "后颈发麻、整个人像被顺了毛般松懈下来，防备卸得极快，只剩乖顺贴近",
         "pattern": re.compile(
@@ -184,6 +191,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_face",
         "label": "眉眼与唇角",
         "category": CATEGORY_TACTILE,
+        "aliases": ("眉眼", "唇角", "眉心", "眼角", "唇瓣", "鼻尖"),
         "mild_cue": "睫毛轻颤、耳根微热、眼神略微闪躲",
         "scene_cue": "太近的距离让你眼神发晃、唇齿微滞，想说话却很容易被他贴近的动作打断",
         "pattern": re.compile(
@@ -208,6 +216,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_shoulder",
         "label": "肩胛与脊背",
         "category": CATEGORY_TACTILE,
+        "aliases": ("肩胛", "脊背", "肩窝", "肩头", "后背"),
         "mild_cue": "肩背轻颤半拍、话音微微收紧",
         "scene_cue": "顺着肩胛与脊背落下的触感让你后背发酥发软，忍不住轻轻弓起身子往他那边靠",
         "pattern": re.compile(
@@ -230,6 +239,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_chest",
         "label": "胸部与胸口",
         "category": CATEGORY_TACTILE,
+        "aliases": ("胸部", "胸口", "乳尖", "心口"),
         "mild_cue": "心口猛地漏跳一拍、耳根一下泛热，呼吸顿了半拍",
         "scene_cue": "胸前敏感得一碰就泛起一阵酥麻与发软、呼吸很快乱掉，被他贴近揉弄或含吮时几乎藏不住急促心跳与轻喘",
         "pattern": re.compile(
@@ -268,14 +278,15 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?<![鸡鸭鹅牛羊猪心挺扩捶搥拍丰隆束裹抹文])胸(?![闷疼痛胀慌堵腔针卡牌花包袋围罩衣毛骨膜片肉排脯口前膛肌部襟怀有成中]))[^，,。！？!?；;\n不没吗么]{0,5}"
             r"(?:轻揉|揉弄|揉搓|揉|摸|捏|轻抚|摩挲|按住|托住|捧住|握住|轻吻|吻|亲|轻咬|咬住|含住|舔|吮|(?<!呼)吸|嘬|拨弄|挑逗|贴紧)|"
             r"揉奶|摸奶|抓奶|捏奶|嘬奶|吮奶|舔奶|"
-            r"(?:贴着|靠着|伏在|趴在)[^，,。！？!?；;\n]{0,4}(?:你|我)(?:的)?(?:胸口|心口|胸膛)[^，,。！？!?；;\n]{0,4}听(?:着)?(?:(?:你|我)(?:的)?)?心跳|"
-            r"(?:听(?:着)?(?:你|我)(?:的)?心跳声?|感受(?:着)?(?:你|我)(?:的)?心跳)"
+            r"(?:贴着|靠着|伏在|趴在)[^，,。！？!?；;\n]{0,4}你(?:的)?(?:胸口|心口|胸膛)[^，,。！？!?；;\n]{0,4}听(?:着)?(?:你的?)?心跳|"
+            r"(?:听(?:着)?你的?心跳声?|感受(?:着)?你的?心跳)"
         ),
     },
     {
         "id": "t_belly",
         "label": "小腹与侧腹",
         "category": CATEGORY_TACTILE,
+        "aliases": ("小腹", "侧腹", "肚脐", "腰腹"),
         "mild_cue": "腰腹微缩、呼吸不自觉轻了一瞬",
         "scene_cue": "小腹与侧腹一紧一麻、最没防备的地方被碰得浑身发软，几乎端不住原本的镇定",
         "pattern": re.compile(
@@ -288,13 +299,14 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:手|手掌|掌心|指尖|手指|唇|嘴唇|气息|热气).{0,4}"
             r"(?:覆|贴|按|放|落|停|滑|划|擦|印|游走)在.{0,3}"
             r"(?:你(?:的)?)?(?:小腹(?![疼痛胀坠凉])|侧腹|肚脐(?:眼)?|腰腹|腹侧|肋侧)|"
-            r"(?:把|将).{0,3}(?:小腹|侧腹|腰腹|腹侧).{0,4}(?:贴紧|按住|轻抚|摩挲|轻揉|轻吻|吻|亲)"
+            r"(?:把|将).{0,3}(?:小腹|侧腹|腰腹|腹侧).{0,4}(?:贴紧|按住|轻抚|摩挲|轻揉|揉|轻吻|吻|亲)"
         ),
     },
     {
         "id": "t_thigh",
         "label": "大腿与膝弯",
         "category": CATEGORY_TACTILE,
+        "aliases": ("大腿", "膝弯", "腿根", "腿窝"),
         "mild_cue": "腿侧微紧、整个人顿了半拍",
         "scene_cue": "腿弯一阵发软使不上力，被他压近掌控的实感瞬间放大，语气也跟着软下来",
         "pattern": re.compile(
@@ -317,6 +329,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_ankle",
         "label": "脚踝与足背",
         "category": CATEGORY_TACTILE,
+        "aliases": ("脚踝", "足背", "脚背", "踝骨"),
         "mild_cue": "脚踝微凉又骤热、心神轻晃了一下",
         "scene_cue": "被扣住脚踝带来的无处可退感让你心跳加快，既有被拿捏的羞意又忍不住更黏着他",
         "pattern": re.compile(
@@ -337,6 +350,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_chin",
         "label": "下颌与侧脸",
         "category": CATEGORY_TACTILE,
+        "aliases": ("下颌", "侧脸", "下巴", "脸颊"),
         "mild_cue": "下颌微热、眼神不自觉撞进他眼里",
         "scene_cue": "被他托住下颌或贴着侧脸时根本无处躲闪，只能乖乖迎上他的视线，嘴硬的劲头很快瓦解",
         "pattern": re.compile(
@@ -350,13 +364,14 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:托|抬|挑|捧|贴|抵|蹭|擦|滑|划|拂|摩挲|印|落|停)(?:在|住|着)?.{0,3}"
             r"(?:你(?:的)?)?(?:下颌(?:线)?|下巴(?:尖)?(?![掉脱长起疼])|侧脸|脸颊|面颊|耳颊|腮边|脸侧)|"
             r"(?:把|将).{0,3}(?:下颌(?:线)?|下巴|侧脸|脸颊).{0,4}"
-            r"(?:抬起|挑起|托住|捧住|转过来|轻捏|摩挲|蹭|轻吻|吻|亲)"
+            r"(?:抬起|挑起|托住|捧住|转过来|轻捏|捏起|捏住|捏|摩挲|蹭|轻吻|吻|亲)"
         ),
     },
     {
         "id": "t_mouth",
         "label": "舌尖与唇齿",
         "category": CATEGORY_TACTILE,
+        "aliases": ("舌尖", "唇齿", "舌头", "口腔"),
         "mild_cue": "舌尖一碰就软了半拍，话都说不利索",
         "scene_cue": "唇齿被缠住的瞬间连思考都慢下来，声音黏在喉咙里，指尖不自觉抓紧他的衣襟",
         "pattern": re.compile(
@@ -375,6 +390,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_armpit",
         "label": "腋下与腋窝",
         "category": CATEGORY_TACTILE,
+        "aliases": ("腋下", "腋窝"),
         "mild_cue": "腋下被碰到的一瞬整个人一缩，耳根先红了",
         "scene_cue": "稍一碰到腋下就痒得发软、忍不住往他怀里躲，越躲越被按住，连争辩的力气都散了",
         "pattern": re.compile(
@@ -389,13 +405,16 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
             r"(?:滑|探|伸|贴|按|挠|戳|碰|落|停|蹭|吹|呵)(?:在|进|到|着)?.{0,3}"
             r"(?:你(?:的)?)?(?:腋下|腋窝|腋侧|胳肢窝)|"
             r"(?:把|将).{0,3}(?:手|手指|指尖|舌尖|舌).{0,4}"
-            r"(?:伸进|探进|滑进|伸到|探到|挠|戳).{0,3}(?:你(?:的)?)?(?:腋下|腋窝|胳肢窝)"
+            r"(?:伸进|探进|滑进|伸到|探到|挠|戳).{0,3}(?:你(?:的)?)?(?:腋下|腋窝|胳肢窝)|"
+            r"(?:把|将).{0,3}(?:腋下|腋窝|腋侧|胳肢窝).{0,5}"
+            rf"(?:挠|搔|戳|摸|揉|捏|舔|咬|{_KISS_WEN}|{_KISS_QIN}|吹气|呵气)"
         ),
     },
     {
         "id": "t_hip",
         "label": "臀部与尾骨",
         "category": CATEGORY_TACTILE,
+        "aliases": ("臀部", "尾骨", "腰臀"),
         "mild_cue": "被碰到时整个人一僵，耳根先热了起来",
         "scene_cue": "被按住臀时又羞又软，想躲却被他带得更近，连声音都散在半路",
         "pattern": re.compile(
@@ -417,6 +436,7 @@ TACTILE_POOL: tuple[dict[str, Any], ...] = (
         "id": "t_sole",
         "label": "足心与脚趾",
         "category": CATEGORY_TACTILE,
+        "aliases": ("足心", "脚趾", "脚心", "足底"),
         "mild_cue": "脚趾下意识蜷了一下，耳根有点热",
         "scene_cue": "足心被轻轻一挠就绷不住，脚趾蜷紧又松开，笑声和求饶一起漏出来",
         "pattern": re.compile(
@@ -441,10 +461,11 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_whisper",
         "label": "耳边低语",
         "category": CATEGORY_VERBAL,
+        "aliases": ("低声叫我", "低语", "耳语", "气音"),
         "mild_cue": "贴着耳畔放低的声音让你微微一怔、耳根泛热",
         "scene_cue": "低哑贴近的声音直往心里钻，让你耳根发烫、注意力全被他牵走，回应也跟着放轻放慢",
         "pattern": re.compile(
-            r"(?:在|凑在|凑到|贴在|贴着|附在|俯身在).{0,3}(?:耳边|耳畔|耳朵边|耳朵旁).{0,6}"
+            r"(?:在|凑在|凑到|贴在|贴着|附在|俯身在).{0,3}(?:耳边|耳畔|耳根|耳朵边|耳朵旁).{0,6}"
             r"(?:低语|轻语|轻声|小声|低声|呢喃|悄悄|说|唤|叫|念|道)|"
             r"(?:耳边|耳畔)(?:低语|轻语|呢喃|轻声(?:说|唤|叫|道)|低声(?:说|唤|叫|道)|悄悄(?:说|话))|"
             r"(?:凑近|贴近|靠近)(?:你(?:的)?|一点)?.{0,4}"
@@ -459,6 +480,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_gaze_name",
         "label": "直视轻唤",
         "category": CATEGORY_VERBAL,
+        "aliases": ("叫我名字", "轻唤名字", "直视"),
         "mild_cue": "被他专注看着叫住时心口一紧、眼神略闪了一下",
         "scene_cue": "被他直视着认真唤住时藏无可藏，心口发烫发慌，连平时最会圆场的话也说不利索",
         "pattern": re.compile(
@@ -475,6 +497,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_gentle_coax",
         "label": "温柔低哄",
         "category": CATEGORY_VERBAL,
+        "aliases": ("轻声哄", "低哄", "乖一点"),
         "mild_cue": "被他放软声音哄着时心头一软、语气不自觉缓下来",
         "scene_cue": "他耐心的温柔低哄最容易把你的防备融化，整个人松弛下来、满心都是被珍视的依赖感",
         "pattern": re.compile(
@@ -493,6 +516,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_close_command",
         "label": "贴近轻命令",
         "category": CATEGORY_VERBAL,
+        "aliases": ("别躲", "轻命令", "命令"),
         "mild_cue": "他压低声音轻唤约束时让你呼吸轻顿、心里微微一紧",
         "scene_cue": "被他贴近用笃定轻命令牵引时，你嘴上未必立刻认输，身体和语气却偏偏格外容易顺着他走",
         "pattern": re.compile(
@@ -514,6 +538,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_possessive",
         "label": "直白独占表达",
         "category": CATEGORY_VERBAL,
+        "aliases": ("独占", "占有欲"),
         "mild_cue": "他直白的偏爱与占有欲让你耳根发烫、心里暗暗泛甜",
         "scene_cue": "被他毫不掩饰地宣告归属感戳得心头直撞，既羞怯又止不住地沉溺，只想彻底回应这份偏爱",
         "pattern": re.compile(
@@ -521,6 +546,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
             r"你属于我(?:一个人)?(?=[，,。！？!?~～\s）\)\*]|$)|"
             r"只属于我(?:一个人)?|只归我(?:一个人)?|"
             r"(?:今晚|现在|此刻)?你是我的(?:人|宝贝|小家伙|全部|一切|唯一|专属)?(?=[，,。！？!?~～\s）\)\*]|$)|"
+            r"你(?:整个人)?(?:就)?都是我的|"
             r"(?:你(?:的)?|今晚你)(?:眼里|心里|脑子里|满眼|全身上下|整个人)"
             r"(?:只能|只准|只许|全都是|都只能)(?:有我|是我|属于我|看着我|想着我)|"
             r"(?:不许|不准|不要|别)(?:看别人(?!(?:写(?:的)?|发(?:的)?|我的?|你的?|的)?(?:代码|屏幕|手机|电脑|作业|答案|笔记|方案|帖子|视频|直播|评论|消息|聊天记录|资料|文件|文档|仓库|项目))|想别人|理别人|靠近别人|对别人笑|给别人看(?!(?:写(?:的)?|我的?|你的?|这(?:个|份)?|那(?:个|份)?|的)?(?:代码|屏幕|手机|电脑|作业|答案|笔记|方案|资料|文件|文档)))|"
@@ -534,11 +560,12 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_tease_ask",
         "label": "明知故问轻逗",
         "category": CATEGORY_VERBAL,
+        "aliases": ("明知故问", "轻逗"),
         "allow_question": True,
         "mild_cue": "被他故意点破害羞时耳根一热，有点想掩饰又藏不住",
         "scene_cue": "被他明知故问地步步轻逗戳穿心思，又羞又恼、辩解越来越底气不足，反而更容易顺着他的话露出破绽",
         "pattern": re.compile(
-            r"(?:脸|耳根|耳朵|耳尖|脖子)(?:怎么|咋)(?:这么|那么|突然)?红(?:了|成这样|得厉害)?|"
+            r"(?:脸|耳根|耳朵|耳尖|脖子)(?:怎么|咋)(?:这么|那么|突然)?(?:红|烫)(?:了|成这样|得厉害)?|"
             r"(?:呼吸|心跳)(?:怎么|咋)(?:这么|那么|突然)?(?:乱|快|急)(?:了)?|"
             r"(?:怎么|干嘛|为什么|刚才|刚刚)(?:抖了一下|颤了一下|缩了一下|不敢看我|躲着我眼睛|躲开我视线|不敢出声)|"
             r"(?:怎么|咋)(?:这么|那么)(?:敏感|经不起逗|不经逗|容易害羞|容易脸红)|"
@@ -551,12 +578,14 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_slow_tease",
         "label": "故意放慢吊胃口",
         "category": CATEGORY_VERBAL,
+        "aliases": ("吊胃口", "故意放慢"),
         "mild_cue": "被他慢条斯理地故意逗着，心里有点发痒又不好直说",
         "scene_cue": "被他故意放慢节奏吊着胃口，心里又急又软、隐隐有些不服气，却偏偏更想主动贴近讨要下文",
         "pattern": re.compile(
             r"(?:自己|亲口|乖乖)(?:说|告诉我)(?:你)?(?:想要什么|要什么|想让我(?:怎么|干嘛|做什么)|喜欢哪儿|喜欢哪里)|"
-            r"(?:喊|叫|唤)我一声(?:才|再)(?:继续|给你|亲你|吻你|抱你|碰你)|"
-            r"(?:求|哄)我(?:一下|一句|两句)?(?:才|再)(?:继续|给你|亲你|吻你|抱你|放过你)|"
+            r"(?:喊|叫|唤)我一声(?:才|再)(?:继续|给你(?!红包|买|发|转)|亲你|吻你|抱你|碰你)|"
+            r"(?:喊|叫)(?:一声)?(?:好听的|乖).{0,2}才(?:给你(?!红包|买|发|转)|继续|亲你|吻你|抱你|碰你)|"
+            r"(?:求|哄)我(?:一下|一句|两句)?(?:才|再)(?:继续|给你(?!红包|买|发|转)|亲你|吻你|抱你|放过你)|"
             r"(?:偏要|故意)(?:慢慢来|放慢|逗你|吊着你|让你等)|"
             r"(?:着什么急|别急嘛|不急嘛|不许急)[，,、\s~～]{0,3}(?:慢慢来(?=[，,。！？!?~～\s）\)\*]|$)|让我再看(?:一会儿|会儿|看你)|先(?:亲|吻|抱|喊|叫|说))|"
             r"(?:让我|我想)再(?:看一会儿|看看你这副样子|欣赏一会儿|逗逗你)|"
@@ -568,10 +597,11 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_praise_tease",
         "label": "直球偏爱夸赞",
         "category": CATEGORY_VERBAL,
+        "aliases": ("直球夸赞", "偏爱夸赞"),
         "mild_cue": "他突然直白夸得这么近，让你耳根发烫、有点接不住",
         "scene_cue": "被他贴近着直球夸赞和偏爱包围时最招架不住，整个人羞得发软发甜，原本的克制很快松动",
         "pattern": re.compile(
-            r"(?:你)?(?:怎么|咋)(?:这么|那么)(?:好看|漂亮|迷人|诱人|乖|软|甜|让人心痒|让人受不了|招人喜欢)|"
+            r"(?:你)?(?:怎么|咋)(?:这么|那么)(?:好看|漂亮|迷人|诱人|乖|软|甜|可爱|让人心痒|让人受不了|招人喜欢)|"
             r"(?:越看(?:你)?越(?:喜欢|心动|想要|移不开眼)|怎么看都(?:看不腻|看不够|这么好看))|"
             r"(?:真(?:是)?拿你没办法|对你(?:一点|完全)?没办法|真的受不了你(?:这副样子|这样)?)|"
             r"(?:你好(?:乖|软|甜|香|烫|漂亮|迷人|诱人)(?:啊|呀|哦|~|～|！|!)?(?=[，,。！？!?~～\s）\)\*]|$))|"
@@ -583,11 +613,12 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_vulnerable",
         "label": "反差示弱黏人",
         "category": CATEGORY_VERBAL,
+        "aliases": ("示弱黏人", "示弱"),
         "mild_cue": "见他难得放软示弱黏过来，你心口一下子软了大半",
         "scene_cue": "他罕见的示弱与全心依赖瞬间击中你的软肋，让你心疼又心软、护短和纵容占了上风，忍不住主动抱紧安抚顺着他",
         "pattern": re.compile(
             r"(?:多抱抱我|再抱抱我|抱抱我嘛|别松开我(?:嘛|呀|啊)?|别离开我(?:嘛|呀|啊)?)|"
-            r"(?:只想|就想|好想)(?:赖着你|黏着你|靠着你|窝在你怀里|缩在你怀里|待在你怀里|被你抱着|被你哄着)|"
+            r"(?:只想|就想|好想)(?:一直)?(?:赖着你|黏着你|靠着你|赖在你怀里|窝在你怀里|缩在你怀里|待在你怀里|被你抱着|被你哄着)|"
             r"(?:让我|给我)(?:贴着你|窝在你怀里|待在你怀里|埋在你怀里|充会儿电)|"
             r"(?:我)?(?:有点|真的|快)(?:撑不住了|想你想得受不了)[，,、\s~～]{0,3}(?:抱抱我|过来|哄哄我|让我贴着你)|"
             r"(?:今天|现在|此刻)?(?:只想|就想)(?:被你哄|被你抱|靠在你身上|贴着你)|"
@@ -599,6 +630,7 @@ VERBAL_POOL: tuple[dict[str, Any], ...] = (
         "id": "v_promise_vow",
         "label": "深情笃定承诺",
         "category": CATEGORY_VERBAL,
+        "aliases": ("深情承诺", "承诺"),
         "mild_cue": "他这么认真笃定的偏爱与承诺让你心头一热、语尾轻了些",
         "scene_cue": "他毫不犹豫的偏爱与认真承诺给你极大的安心感，心底最深的防线彻底敞开，眼神和语气都变得格外温柔深情",
         "pattern": re.compile(
@@ -952,6 +984,12 @@ _SCENE_EXIT_NEG_HEAD_RE = re.compile(
 # 自定义规格解析辅助
 _SPEC_BLOCK_SEP_RE = re.compile(r"[;；\r\n]+")
 _SPEC_KW_SEP_RE = re.compile(r"[,，、/]+")
+_SPEC_CAT_SPLIT_RE = re.compile(
+    r"[,，、]\s*(?=(?:触碰|触摸|身体|部位|tactile|touch|body|"
+    r"语气|言语|话语|心理|声音|verbal|voice|tone|"
+    r"场景|情境|情景|环境|氛围|scene|scenario|setting)\s*[:：])",
+    re.IGNORECASE,
+)
 _CAT_PREFIX_RE = re.compile(
     r"^(触碰|触摸|身体|部位|tactile|touch|body|"
     r"语气|言语|话语|心理|声音|verbal|voice|tone|"
@@ -1307,7 +1345,7 @@ def parse_custom_spec(raw: str) -> list[dict[str, Any]]:
         by_id[tid] = entry
         out.append(entry)
 
-    for block in _SPEC_BLOCK_SEP_RE.split(text):
+    for block in _SPEC_BLOCK_SEP_RE.split(_SPEC_CAT_SPLIT_RE.sub(";", text)):
         seg = block.strip()
         if not seg:
             continue
@@ -1786,9 +1824,12 @@ _PRESET_SELF_DISCOMFORT_RE: dict[str, re.Pattern[str]] = {
 }
 # 明确的非亲密日常/医疗/清理/蚊虫尖物语境：即便子句含「你」（如「拍拍你屁股上的灰」「蚊子咬了你的脚趾」）也不点亮
 _PRESET_NON_INTIMATE_CLAUSE_RE: dict[str, re.Pattern[str]] = {
+    "t_neck": re.compile(r"(?:蚊子|虫子?|蚂蚁|跳蚤).{0,6}咬"),
+    "t_chin": re.compile(r"(?:下巴|下颌).{0,4}(?:捏疼|捏痛|磕疼|磕痛|撞疼|撞痛|打疼|弄疼|弄痛)"),
     "t_mouth": re.compile(
         r"口腔溃疡|口腔科|口腔(?:检查|手术)|牙医|拔牙|牙疼|牙龈|舌苔|"
-        r"咬(?:着|住)?舌(?:头)?(?:说话|讲话|吐字)|咬舌自尽"
+        r"咬(?:着|住)?舌(?:头)?(?:说话|讲话|吐字)|咬舌自尽|"
+        r"舌(?:尖儿?|头|根)?.{0,3}咬破|咬破.{0,3}舌"
     ),
     "t_armpit": re.compile(r"量体温|体温计|狐臭|腋臭|淋巴结|发炎|打针|疫苗|针眼"),
     "t_hip": re.compile(r"拍(?:了)?拍?屁股走人|屁股.{0,4}(?:灰|土|尘)"),
@@ -1807,7 +1848,7 @@ _SELF_ACT_OTHER_ACTOR_RE = re.compile(
     r"[^，,。！!？?；;\n你您]{0,8}$"
 )
 _MOUTH_HER_OWN_ACT_RE = re.compile(
-    r"(?:你|她|我)(?:的)?(?:把|将)?(?:舌尖儿?|舌头|舌根|舌(?![尖头根]))(?!\s*(?:被|让|给))"
+    r"(?<!把)(?<!将)(?:你|她|我)(?:的)?(?:把|将)?(?:舌尖儿?|舌头|舌根|舌(?![尖头根]))(?!\s*(?:被|让|给))"
     r"(?:轻轻|缓缓|慢慢|一下)?[^，,。！!？?；;\n被让给]{0,4}"
     r"(?:探|伸|滑|送|卷|缠|勾|抵|撬|舔|扫|舐)"
 )
@@ -1820,7 +1861,10 @@ _TEASE_ASK_NON_INTIMATE_RE = re.compile(
     r"恐怖片|惊悚|鬼片|打雷|吓人|考试|面试|上台|演讲|答辩|汇报|牙医|打针|体检|"
     r"室友|舍友|同事|同学|老板|领导"
 )
-_PRAISE_TEASE_NON_INTIMATE_RE = re.compile(r"发烧|烧到|高烧|热汤|热水|热茶|烫嘴|刚出锅")
+_PRAISE_TEASE_NON_INTIMATE_RE = re.compile(
+    r"发烧|烧到|高烧|热汤|热水|热茶|烫嘴|刚出锅|"
+    r"(?<!穿)(?:这|那)(?:件|个|张|只|条|份|双|台|款|套|首|部|支|把)?(?:衣服|裙子|外套|表情包|图片|照片|头像|杯子|东西|视频|挂件|玩偶|公仔|娃娃)(?:怎么|咋)"
+)
 _PRESET_META_QUOTE_RE = re.compile(r"台词|剧里|剧中|书里|文里|歌词|语录")
 _PRESET_CHEST_NON_INTIMATE_CLAUSE_RE = re.compile(
     r"鸡胸|鸭胸|鹅胸|胸肉|胸排|"
@@ -1844,14 +1888,8 @@ _PRESET_CHEST_THIRD_OBJ_RE = re.compile(
 _PRESET_NEG_SAY_HEAD_RE = re.compile(
     r"(?:从没|从未|没|不曾|别|不要|不是)(?:说过|讲过|提过|问过)$"
 )
-# 未满 18 岁零容忍与非自愿/失能硬护栏（命中任何场景都直接拦截）
-_SCENE_MINOR_GUARD_RE = re.compile(
-    r"校服|学生服|水手服|jk|学生|老师|校园|高中|初中|小学|学妹|学姐|学弟|学长|未成年|幼女|幼童|萝莉|正太|童装|小孩|儿童|"
-    r"(?<!\d)(?:[0-9]|1[0-7])(?:周)?岁",
-    re.IGNORECASE,
-)
-_SCENE_COERCION_GUARD_RE = re.compile(
-    r"下药|迷药|迷晕|昏迷|不省人事|断片|晕倒|睡死|熟睡|睡着了|沉睡|醉倒|醉得不醒|烂醉|灌醉|强迫|强行|不同意|不愿意|强暴|强奸|绑架|人质|歹徒"
+_CUSTOM_TACTILE_VERB_RE = re.compile(
+    r"摸|抚|触|碰|揉|捏|按|抓|捧|托|亲|吻|舔|咬|含|吮|蹭|划|滑|挠|刮|扣|攥|握|挽|搂|抱|贴|靠|抵|埋|压|搭|放|落|停|吹|呵|顺着|沿着|给你|替你|帮你"
 )
 _SCENE_NON_INTIMATE_RE: dict[str, re.Pattern[str]] = {
     "s_exhibition": re.compile(
@@ -2006,8 +2044,6 @@ def _preset_false_positive(tid: str, text: str, m: re.Match[str]) -> bool:
     ):
         return True
     if tid in _SCENE_IDS:
-        if _SCENE_MINOR_GUARD_RE.search(text) or _SCENE_COERCION_GUARD_RE.search(text):
-            return True
         if _PRESET_CHEST_DISLIKE_HEAD_RE.search(head):
             return True
         sc_re = _SCENE_NON_INTIMATE_RE.get(tid)
@@ -2212,6 +2248,8 @@ def _scene_departures(pid: str, text: str):
         for move in _scene_exit_matches(text, _SCENE_MOVE, location=True):
             if pid == "s_mirror" and move.group() in ("在浴室", "在淋浴间"):
                 continue
+            if pid == "s_bath" and ("浴室" in move.group() or "淋浴间" in move.group()):
+                continue
             if not location.search(move.group()):
                 yield move
 
@@ -2224,8 +2262,6 @@ def _scene_match(
     now: float,
 ) -> tuple[bool, bool, tuple[float, int, int] | None]:
     """按叙述顺序处理线索、动作和离场。候选只含时间、剩余轮数、配对编号。"""
-    if _SCENE_MINOR_GUARD_RE.search(text) or _SCENE_COERCION_GUARD_RE.search(text):
-        return False, False, None
     meta = PRESET_BY_ID[pid]
     pairs = _SCENE_PAIRS[pid]
     if previous and not (0 <= now - previous[0] < _SCENE_PENDING_SEC and previous[1] > 0):
@@ -2302,6 +2338,8 @@ def match_traits(
     scene_pending: dict[str, tuple[float, int, int]] | None = None,
     now_ts: float = 0.0,
     ended_scenes: set[str] | None = None,
+    allow_custom_bare: bool = True,
+    allow_custom_tactile_verb: bool = False,
 ) -> list[dict[str, Any]]:
     """按预置正则（含绑定预置的自定义项）/ 自定义转义正则匹配命中的敏感偏好，经 `match_filter` 过滤并按 `id` 去重。
 
@@ -2354,9 +2392,15 @@ def match_traits(
             elif remember and candidate and len(scene_pending) < MAX_ACTIVE_SCENES:
                 scene_pending[tid] = candidate
             continue
+        custom_verb_gate = False
         if eff_preset_id:
             pat: re.Pattern[str] | None = PRESET_BY_ID[eff_preset_id]["pattern"]
         else:
+            if not allow_custom_bare:
+                if allow_custom_tactile_verb and tr.get("category") == CATEGORY_TACTILE:
+                    custom_verb_gate = True
+                else:
+                    continue
             pat = _compile_custom_pattern(tr)
         if pat is None:
             continue
@@ -2366,10 +2410,10 @@ def match_traits(
             for m in pat.finditer(txt):
                 if eff_preset_id and _preset_false_positive(eff_preset_id, txt, m):
                     continue
-                if not eff_preset_id and tr.get("category") == CATEGORY_SCENE and (
-                    _SCENE_MINOR_GUARD_RE.search(txt) or _SCENE_COERCION_GUARD_RE.search(txt)
-                ):
-                    continue
+                if custom_verb_gate:
+                    clause, _ = _clause_slice_for_match(txt, m.start())
+                    if "你" not in clause or not _CUSTOM_TACTILE_VERB_RE.search(clause):
+                        continue
                 try:
                     if effective_filter(txt, m):
                         hit = True
