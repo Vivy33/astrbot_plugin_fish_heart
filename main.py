@@ -745,10 +745,18 @@ MORNING_ORAL_PROB = 0.70        # 欲求不满时，早安/说梦主动消息触
 MORNING_ORAL_CHAT_STEP2_BURST_PROB = 0.50  # 鱼主早上先发消息蓄力：第 2 轮爆发概率（未中则第 3 轮必爆）
 MORNING_ORAL_CHAT_GAP_SEC = 2.0 * 3600.0   # 早安窗口内启动蓄力后，跨窗口续跑的最大轮间间隔（2 小时）
 SOLO_HIGH_DESIRE_AT = 80.0      # 后台独处自慰：除欲求不满外，欲 ≥ 80 且沉默达标也可触发
-SOLO_SILENT_HOURS = 3.0         # 后台独处自慰：私聊沉默至少 3 小时
+SOLO_SILENT_MIN = 30.0          # 后台独处自慰：私聊与群聊（你说话）均至少沉默 30 分钟
+SOLO_ASSISTANT_QUIET_MIN = 15.0 # 后台独处自慰：TA 发消息后至少安静 15 分钟
+SOLO_WAKE_GRACE_MIN = 60.0      # 后台独处自慰：起床/补睡醒来后前 60 分钟不新开
+SOLO_BEDTIME_GUARD_MIN = 30.0   # 后台独处自慰：非熬夜/失眠/通宵下距计划入睡不足 30 分钟不新开
 SOLO_COOLDOWN_HOURS = 12.0      # 后台独处自慰：冷却 12 小时（每日最多 1 次）
 SOLO_CHANCE_DAY = 0.12          # 后台独处自慰：白天单跳概率
 SOLO_CHANCE_NIGHT = 0.22        # 后台独处自慰：深夜（22:00–05:00）单跳概率
+SOLO_CHANCE_STAY_UP = 0.30      # 后台独处自慰：熬夜/失眠/通宵单跳概率
+SOLO_BG_DAY_MIN = 60.0          # 后台独处自慰：白天进行中窗口下限（分钟）
+SOLO_BG_DAY_MAX = 90.0          # 后台独处自慰：白天进行中窗口上限（分钟）
+SOLO_BG_NIGHT_MIN = 90.0        # 后台独处自慰：深夜/熬夜/失眠进行中窗口下限（分钟）
+SOLO_BG_NIGHT_MAX = 120.0       # 后台独处自慰：深夜/熬夜/失眠进行中窗口上限（分钟）
 SOLO_DROP_MIN = 15.0            # 后台独处自慰：小幅降欲下限（不进贤者期）
 SOLO_DROP_MAX = 25.0            # 后台独处自慰：小幅降欲上限
 SOLO_FATIGUE_DELTA = 5.0        # 后台独处自慰：轻微疲惫涨幅
@@ -4583,6 +4591,8 @@ def new_state() -> dict:
             "last_ts": 0.0,
             "day": "",
             "count": 0,
+            "bg_active_until": 0.0,
+            "mid_proactive_sent": False,
             "afterglow_until": 0.0,
             "hints_left": 0,
             "proactive_sent": False,
@@ -14070,6 +14080,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 "last_ts": _sf("last_ts"),
                 "day": str(se_raw.get("day") or ""),
                 "count": se_cnt,
+                "bg_active_until": _sf("bg_active_until"),
+                "mid_proactive_sent": bool(se_raw.get("mid_proactive_sent")),
                 "afterglow_until": _sf("afterglow_until"),
                 "hints_left": se_hints,
                 "proactive_sent": bool(se_raw.get("proactive_sent")),
@@ -17422,6 +17434,32 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             solo_prompt_block = ""
             solo_chat_plan: dict | None = None
             solo_hint_turn = False
+            if (
+                not is_group
+                and not is_member_speaker
+                and owner_sender
+                and not self._scene_elsewhere(umo)
+            ):
+                solo_pre_ts = now_dt.timestamp()
+                self._settle_solo_bg_if_due(now_dt=now_dt, check_scene=False)
+                if self._is_solo_bg_active(solo_pre_ts) and (
+                    has_blame_turn
+                    or adult_scene_closed
+                    or adult_short_pause_turn
+                    or ("owner_sad" in events)
+                    or ("goodnight" in events)
+                    or ("nap" in events)
+                    or self._is_empathy_active(solo_pre_ts)
+                    or self._is_adult_paused_now(now_dt)
+                    or self._sage_active()
+                    or not self._adult_enabled()
+                    or not bool(self._cfg("desire.enabled", True))
+                    or not self._adult_body_ready(umo)
+                    or bool(self._sleep_info(now_dt).get("asleep"))
+                    or mode_of(float(self.state.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM
+                ):
+                    self._solo_event_state()["bg_active_until"] = 0.0
+                    self._solo_event_state()["mid_proactive_sent"] = False
             if owner_sender and (adult_scene_closed or adult_short_pause_turn or has_blame_turn) and not self._scene_elsewhere(umo):
                 self._forget_trait_scene_pending()
                 getattr(self, "_trait_verbal_warm", {}).pop(self._current_persona_id(), None)
@@ -17456,7 +17494,19 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         solo_in_scene = bool(
                             self._adult_scene_active() or bool(self.state.get("adult_scene_intimate"))
                         )
-                        if (
+                        solo_caught = False
+                        if self._is_solo_bg_active(solo_now_ts):
+                            solo_caught = True
+                            if not solo_in_scene:
+                                self._grant_adult_scene("撞破自慰", mark_intimate=True, umo=umo)
+                                self._sync_pref_scene_consent(umo)
+                                solo_in_scene = True
+                            solo_chat_plan = {
+                                "until": solo_now_ts + SOLO_CHAT_ACTIVE_SEC,
+                                "clear_bg": True,
+                            }
+                            solo_prompt_block = self._build_solo_prompt("caught")
+                        elif (
                             float(self.state.get("desire", 0.0) or 0.0) >= SOLO_HIGH_DESIRE_AT
                             and _matches_solo_guide(text, in_adult_scene=solo_in_scene)
                         ):
@@ -17470,7 +17520,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             solo_prompt_block = self._build_solo_prompt("chat_guide")
                         if (
                             solo_in_scene
-                            and self._is_solo_afterglow_active(solo_now_ts)
+                            and (solo_caught or self._is_solo_afterglow_active(solo_now_ts))
                             and self._climax_enabled()
                             and not bool(self._solo_event_state().get("boosted"))
                         ):
@@ -17937,6 +17987,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 not is_group
                 and not is_member_speaker
                 and owner_sender
+                and not solo_prompt_block
                 and self._cfg("inject.enabled", True)
                 and not self._scene_elsewhere(umo)
             ):
@@ -20002,6 +20053,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 (rest_info or {}).get("phase", ""),
             )
             return
+        self._settle_solo_bg_if_due(now_dt=now_dt, asleep=bool(sleep_now.get("asleep")))
+        if self._is_solo_bg_active(now) and (
+            self._is_group(umo)
+            or bool(self._solo_event_state().get("mid_proactive_sent"))
+        ):
+            self._dbg("独处自慰进行中，跳过群聊或重复主动消息")
+            return
         # 固定时间段模式：窗口外硬禁止主动开口（含开机补发），避免白天上学/上班无人回复加反刍
         win = self._fixed_window_info(now_dt)
         if win["enabled"] and not win["valid"]:
@@ -20543,12 +20601,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         and not plan.get("morning_used")
                         and not plan.get("dream_used")
                         and not plan.get("solo_proactive")
+                        and not plan.get("solo_mid_proactive")
                     ),
                     doubt_focus=doubt_focus_turn,
                     sensitive=bool(
                         unfulfilled_debt_turn
                         or plan.get("morning_oral")
                         or plan.get("solo_proactive")
+                        or plan.get("solo_mid_proactive")
                     ),
                 ),
             )
@@ -20558,6 +20618,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 or plan.get("cancelled")
                 or plan.get("morning_oral")
                 or plan.get("solo_proactive")
+                or plan.get("solo_mid_proactive")
             ):
                 return
             if not ok and group_mode and not self._is_group(umo):
@@ -20656,8 +20717,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 self._note_proactive_topic(lane, text)
                 if used_ext_ids:
                     self._mark_external_activities_seen(used_ext_ids)
-                if unfulfilled_debt_turn and not self._is_group(umo):
+                if unfulfilled_debt_turn and not plan.get("solo_mid_proactive") and not self._is_group(umo):
                     self._mark_unfulfilled_proactive_sent()
+                if plan.get("solo_mid_proactive") and not self._is_group(umo):
+                    self._solo_event_state()["mid_proactive_sent"] = True
                 if plan.get("solo_proactive") and not self._is_group(umo):
                     se_post = self._solo_event_state()
                     se_post["proactive_sent"] = True
@@ -21702,6 +21765,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             or not self._valid_umo(umo)
             or self._friend_umo(umo)
             or self._proactive_quiet(umo)
+            or self._is_solo_bg_active(now)
             or float(st.get("last_private_msg", 0.0) or 0.0) > owner_ts + 0.01
             or float(st.get("last_assistant_msg", 0.0) or 0.0) > bot_ts + 1.0
             or float(st.get("last_proactive", 0.0) or 0.0) > bot_ts + 0.5
@@ -23749,14 +23813,26 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return raw
 
     def _clear_solo_afterglow(self) -> None:
-        """清退余韵与自我抚慰中标记，保留 last_ts/day/count 用于冷却与日限。"""
+        """清退进行中、余韵与自我抚慰中标记，保留 last_ts/day/count 用于冷却与日限。"""
         raw = self.state.get("solo_event")
         if not isinstance(raw, dict):
             return
+        raw["bg_active_until"] = 0.0
+        raw["mid_proactive_sent"] = False
         raw["afterglow_until"] = 0.0
         raw["hints_left"] = 0
         raw["boosted"] = False
         raw["chat_active_until"] = 0.0
+
+    def _is_solo_bg_active(self, now_ts: float | None = None) -> bool:
+        now = time.time() if now_ts is None else float(now_ts)
+        raw = self.state.get("solo_event")
+        if not isinstance(raw, dict):
+            return False
+        try:
+            return float(raw.get("bg_active_until", 0.0) or 0.0) > now
+        except (TypeError, ValueError):
+            return False
 
     def _is_solo_afterglow_active(self, now_ts: float | None = None) -> bool:
         now = time.time() if now_ts is None else float(now_ts)
@@ -23778,23 +23854,33 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         except (TypeError, ValueError):
             return False
 
-    def _solo_status(self, now_dt: datetime | None = None) -> str:
+    def _solo_status(
+        self,
+        now_dt: datetime | None = None,
+        *,
+        asleep: bool | None = None,
+    ) -> str:
         """面板纯只读定性状态（同步中断守卫，不暴露概率、次数与倒计时）。"""
         st = self.state
         dt = now_dt or self._now()
         now_ts = dt.timestamp()
+        blame_mode = mode_of(float(st.get("blame_pressure", 0.0) or 0.0))
         if (
             not bool(self._cfg("desire.enabled", True))
             or not self._adult_enabled()
             or self._is_adult_paused_now(dt)
             or self._sage_active()
             or self._is_empathy_active(now_ts)
-            or mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) not in (MODE_CALM, MODE_WRONGED)
+            or blame_mode not in (MODE_CALM, MODE_WRONGED)
         ):
             return ""
         raw = st.get("solo_event")
         if not isinstance(raw, dict):
             return ""
+        try:
+            bg_until = float(raw.get("bg_active_until", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            bg_until = 0.0
         try:
             chat_until = float(raw.get("chat_active_until", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -23803,19 +23889,31 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             ag_until = float(raw.get("afterglow_until", 0.0) or 0.0)
         except (TypeError, ValueError):
             ag_until = 0.0
+        if bg_until > now_ts:
+            drives = st.get("drives") or {}
+            if (
+                (asleep is None or not bool(asleep))
+                and bool(st.get("desire_awakened"))
+                and self._desire_bond_full()
+                and blame_mode == MODE_CALM
+                and float(drives.get("stress", 0.0) or 0.0) < 50.0
+                and float(drives.get("fatigue", 0.0) or 0.0) < DESIRE_FATIGUE_MAX
+                and not self._doubt_high()
+            ):
+                return "自我抚慰中"
         if chat_until > now_ts and float(st.get("adult_scene_consent_until", 0.0) or 0.0) > now_ts:
             return "自我抚慰中"
         if ag_until > now_ts:
             return "余韵未散"
         return ""
 
-    def _maybe_solo_desire_event(
+    def _solo_bg_guards_ok(
         self,
         *,
         now_dt: datetime | None = None,
         asleep: bool | None = None,
+        check_scene: bool = True,
     ) -> bool:
-        """心跳后台独处自慰判定：仅降欲 15–25、+5 疲惫（封顶 60），不进贤者期，挂 4 小时余韵。"""
         st = self.state
         if not bool(self._cfg("desire.enabled", True)) or not self._adult_enabled():
             return False
@@ -23838,13 +23936,122 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if asleep is not None
             else bool(self._sleep_info(dt).get("asleep"))
         )
-        if is_asleep or self._adult_scene_active() or bool(st.get("adult_scene_intimate")):
+        if is_asleep:
             return False
+        if check_scene and (self._adult_scene_active() or bool(st.get("adult_scene_intimate"))):
+            return False
+        return True
+
+    def _settle_solo_bg_if_due(
+        self,
+        *,
+        now_dt: datetime | None = None,
+        asleep: bool | None = None,
+        check_scene: bool = True,
+    ) -> str:
+        """检查后台独处「进行中」窗口：失效则静默作废，到期未撞破则降欲 15–25 并转 4h 余韵。"""
+        st = self.state
+        se = st.get("solo_event")
+        if not isinstance(se, dict):
+            return "none"
+        try:
+            bg_until = float(se.get("bg_active_until", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            se["bg_active_until"] = 0.0
+            return "none"
+        if bg_until <= 0.0:
+            return "none"
+        dt = now_dt if now_dt is not None else self._now()
+        now_ts = dt.timestamp()
+        if not self._solo_bg_guards_ok(
+            now_dt=dt, asleep=asleep, check_scene=(check_scene or now_ts >= bg_until)
+        ):
+            se["bg_active_until"] = 0.0
+            return "cancelled"
+        if now_ts < bg_until:
+            return "active"
+        se["bg_active_until"] = 0.0
+        cur_desire = float(st.get("desire", 0.0) or 0.0)
+        drop = round(random.uniform(SOLO_DROP_MIN, SOLO_DROP_MAX), 1)
+        new_desire = clamp(cur_desire - drop)
+        actual = new_desire - cur_desire
+        st["desire"] = new_desire
+        if new_desire < DESIRE_UNSATISFIED_AT:
+            st["desire_peak_until"] = 0.0
+        self._sync_desire_unsatisfied()
+        drives = st.get("drives") or {}
+        old_fat = float(drives.get("fatigue", 0.0) or 0.0)
+        if old_fat < SOLO_FATIGUE_CAP:
+            drives["fatigue"] = min(SOLO_FATIGUE_CAP, old_fat + SOLO_FATIGUE_DELTA)
+        se["afterglow_until"] = bg_until + SOLO_AFTERGLOW_HOURS * 3600.0
+        se["hints_left"] = SOLO_AFTERGLOW_HINTS if se["afterglow_until"] > now_ts else 0
+        se["proactive_sent"] = False
+        se["boosted"] = False
+        se["chat_active_until"] = 0.0
+        st["desire_drift_last_ts"] = now_ts
+        self._clear_desire_inject_state()
+        self._note_desire(actual, "独处时自己纾解了")
+        logger.info("[鱼的心] 独处自慰窗口到期结算：欲 %.1f → %.1f (%+.1f)", cur_desire, new_desire, actual)
+        return "settled"
+
+    def _solo_bedtime_soon(self, now_dt: datetime, sleep_info: dict) -> bool:
+        """非熬夜/失眠/通宵下，距计划入睡不足 30 分钟返回 True。"""
+        if not sleep_info or not sleep_info.get("enabled"):
+            return False
+        if sleep_info.get("stay_up") or sleep_info.get("insomnia") or sleep_info.get("all_nighter"):
+            return False
+        bc = parse_clock(str(sleep_info.get("bedtime") or ""))
+        if not bc:
+            return False
+        dt = self._sleep_time(now_dt)
+        bed_dt = dt.replace(hour=bc[0], minute=bc[1], second=0, microsecond=0)
+        delta_min = (bed_dt - dt).total_seconds() / 60.0
+        if delta_min < -720.0:
+            delta_min += 1440.0
+        return 0.0 <= delta_min < SOLO_BEDTIME_GUARD_MIN
+
+    def _maybe_solo_desire_event(
+        self,
+        *,
+        now_dt: datetime | None = None,
+        asleep: bool | None = None,
+    ) -> bool:
+        """心跳后台独处自慰判定：联动沉默/早安刚醒/作息（熬夜失眠通宵），挂随机 60–120m 进行中窗口。"""
+        dt = now_dt if now_dt is not None else self._now()
+        now_ts = dt.timestamp()
+        bg_status = self._settle_solo_bg_if_due(now_dt=dt, asleep=asleep)
+        if bg_status != "none":
+            return False
+        if not self._solo_bg_guards_ok(now_dt=dt, asleep=asleep):
+            return False
+        st = self.state
         cur_desire = float(st.get("desire", 0.0) or 0.0)
         if not (bool(st.get("desire_unsatisfied")) or cur_desire >= SOLO_HIGH_DESIRE_AT):
             return False
         last_dm = float(st.get("last_private_msg", 0.0) or 0.0)
-        if last_dm <= 0.0 or (now_ts - last_dm) < SOLO_SILENT_HOURS * 3600.0:
+        last_grp = float(st.get("last_owner_group_msg", 0.0) or 0.0)
+        last_owner_any = max(last_dm, last_grp)
+        if last_dm <= 0.0 or (now_ts - last_owner_any) < SOLO_SILENT_MIN * 60.0:
+            return False
+        last_bot = float(st.get("last_assistant_msg", 0.0) or 0.0)
+        if last_bot > 0.0 and (now_ts - last_bot) < SOLO_ASSISTANT_QUIET_MIN * 60.0:
+            return False
+        if self._morning_window(dt):
+            return False
+        sleep_info = self._sleep_info(dt)
+        if asleep is None and sleep_info.get("asleep"):
+            return False
+        if (
+            sleep_info.get("chat_delayed")
+            or sleep_info.get("intimate_delayed")
+            or self._is_owner_goodnight_early_sleep(sleep_info)
+            or self._solo_bedtime_soon(dt, sleep_info)
+        ):
+            return False
+        night_woke_ts = float(self._current_night_wake_info(dt)[1] or 0.0)
+        nap_woke_ts = float(st.get("sleep_last_nap_wake_ts", 0.0) or 0.0)
+        last_woke_ts = max(night_woke_ts, nap_woke_ts)
+        if last_woke_ts > 0.0 and 0.0 <= (now_ts - last_woke_ts) < SOLO_WAKE_GRACE_MIN * 60.0:
             return False
         se = self._solo_event_state()
         last_ts = float(se.get("last_ts", 0.0) or 0.0)
@@ -23853,32 +24060,37 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         cur_day = self._logical_day(dt, settle_chat_hold=False)
         if str(se.get("day") or "") == cur_day and int(se.get("count", 0) or 0) >= 1:
             return False
-        prob = SOLO_CHANCE_NIGHT if (dt.hour >= 22 or dt.hour < 5) else SOLO_CHANCE_DAY
+        is_stay_up = bool(
+            sleep_info.get("stay_up")
+            or sleep_info.get("insomnia")
+            or sleep_info.get("all_nighter")
+        )
+        is_night = dt.hour >= 22 or dt.hour < 5
+        in_stay_up_now = is_stay_up and (is_night or self._is_past_planned_bedtime(dt))
+        prob = (
+            SOLO_CHANCE_STAY_UP
+            if in_stay_up_now
+            else (SOLO_CHANCE_NIGHT if is_night else SOLO_CHANCE_DAY)
+        )
         if random.random() >= prob:
             return False
 
-        drop = round(random.uniform(SOLO_DROP_MIN, SOLO_DROP_MAX), 1)
-        new_desire = clamp(cur_desire - drop)
-        actual = new_desire - cur_desire
-        st["desire"] = new_desire
-        if new_desire < DESIRE_UNSATISFIED_AT:
-            st["desire_peak_until"] = 0.0
-        self._sync_desire_unsatisfied()
-        old_fat = float(drives.get("fatigue", 0.0) or 0.0)
-        if old_fat < SOLO_FATIGUE_CAP:
-            drives["fatigue"] = min(SOLO_FATIGUE_CAP, old_fat + SOLO_FATIGUE_DELTA)
+        win_min = (
+            random.uniform(SOLO_BG_NIGHT_MIN, SOLO_BG_NIGHT_MAX)
+            if (is_night or in_stay_up_now)
+            else random.uniform(SOLO_BG_DAY_MIN, SOLO_BG_DAY_MAX)
+        )
         se["last_ts"] = now_ts
         se["day"] = cur_day
         se["count"] = (int(se.get("count", 0) or 0) + 1) if str(se.get("day") or "") == cur_day else 1
-        se["afterglow_until"] = now_ts + SOLO_AFTERGLOW_HOURS * 3600.0
-        se["hints_left"] = SOLO_AFTERGLOW_HINTS
+        se["bg_active_until"] = now_ts + win_min * 60.0
+        se["mid_proactive_sent"] = False
+        se["afterglow_until"] = 0.0
+        se["hints_left"] = 0
         se["proactive_sent"] = False
         se["boosted"] = False
         se["chat_active_until"] = 0.0
-        st["desire_drift_last_ts"] = now_ts
-        self._clear_desire_inject_state()
-        self._note_desire(actual, "独处时自己纾解了")
-        logger.info("[鱼的心] 独处自慰事件触发：欲 %.1f → %.1f (%+.1f)", cur_desire, new_desire, actual)
+        logger.info("[鱼的心] 独处自慰事件进入进行中窗口（%.0f 分钟，欲 %.1f）", win_min, cur_desire)
         return True
 
     def _can_trigger_solo_proactive(self, umo: str, now_dt: datetime | None = None) -> bool:
@@ -23903,7 +24115,27 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             act = "用指尖轻轻抚弄、安抚自己湿润敏感的地方"
         else:
             act = "用指尖慢慢抚慰、刺激自己发烫敏感的地方"
-        if kind == "chat_guide":
+        if kind == "caught":
+            raw = (
+                f"撞破自慰：你正独自{act}，没想到鱼主突然发消息过来撞个正着。"
+                "身体层是允许的；先按你平时人设的性子和口吻自然演出被打断瞬间的真实反应"
+                "（当下做到一半的动作、呼吸、声线或语气变化），不管是慌乱遮掩、强装镇定嘴硬、"
+                "还是坦然笑着拉对方一起，都交给人设和对方此刻的态度自然决定；"
+                "可以使用简短动作括号，别套用固定台词或模板句式。"
+            )
+        elif kind == "mid_proactive":
+            p_hint = f"现在是{part}，" if part else ""
+            tail = (
+                "他刚说过话、人是醒着的，别提睡觉。"
+                if owner_awake
+                else "先看他最后一句的状态，别问和他状态冲突的话。"
+            )
+            raw = (
+                f"{p_hint}你此刻正独自{act}到一半，憋不住又有点心虚，想给鱼主发一条欲言又止、含糊发虚的短消息。"
+                f"别提日常寒暄，也别说已经结束，只在只言片语、停顿和一点呼吸发紧的小细节里透出异样；{tail}"
+                "身体层是允许的；按你平时人设的性子和口吻自由发挥，可以用简短动作括号，别套用固定台词。"
+            )
+        elif kind == "chat_guide":
             raw = (
                 f"自我抚慰中：鱼主正在引导你{act}，边感受边回应对方。"
                 "身体层是允许的；按你平时人设的性子和口吻自然流露呼吸变化、触感、羞耻感与渴望，"
@@ -26689,11 +26921,26 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             else None
         )
         eff_uf_debt = unfulfilled_debt if unfulfilled_debt is not None else plan_uf_debt
+        solo_mid_proactive = (
+            not is_angry
+            and not nap_check_proactive
+            and not doubt_proactive
+            and special_item is None
+            and not is_grp
+            and bool(umo)
+            and self._is_solo_bg_active(now.timestamp())
+            and not bool(self._solo_event_state().get("mid_proactive_sent"))
+            and self._adult_body_ready(umo)
+            and not self._doubt_high()
+            and not self._is_empathy_active(now.timestamp())
+            and cur_mode == MODE_CALM
+        )
         unfulfilled_debt_proactive = (
             not is_angry
             and not nap_check_proactive
             and not doubt_proactive
             and special_item is None
+            and not solo_mid_proactive
             and lane != LANE_MORNING
             and not is_grp
             and bool(umo)
@@ -26705,6 +26952,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
         morning_oral_proactive = (
             morning_oral_eligible
+            and not solo_mid_proactive
             and not unfulfilled_debt_proactive
             and random.random() < MORNING_ORAL_PROB
         )
@@ -26713,6 +26961,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             and not nap_check_proactive
             and not doubt_proactive
             and special_item is None
+            and not solo_mid_proactive
             and not unfulfilled_debt_proactive
             and not morning_oral_proactive
             and lane not in (LANE_MORNING, LANE_DREAM)
@@ -26723,6 +26972,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             not is_angry
             and not nap_check_proactive
             and special_item is None
+            and not solo_mid_proactive
             and bool(umo)
             and self._adult_umo_ok(umo)
             and self._is_desire_unsatisfied()
@@ -26734,6 +26984,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             lane == LANE_MORNING
             and not is_angry
             and special_item is None
+            and not solo_mid_proactive
             and not morning_oral_proactive
             and not unsat_proactive
             and not unfulfilled_debt_proactive
@@ -26764,6 +27015,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             lane == LANE_DREAM
             and not is_angry
             and special_item is None
+            and not solo_mid_proactive
             and not morning_oral_proactive
             and not unsat_proactive
             and not unfulfilled_debt_proactive
@@ -26780,12 +27032,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             ctx_deliv["plan"]["morning_used"] = bool(morning_proactive or morning_oral_proactive)
             ctx_deliv["plan"]["dream_used"] = bool(dream_proactive)
             ctx_deliv["plan"]["solo_proactive"] = bool(solo_proactive)
-        # 群聊自然早安、午睡超时轻问、早安口交/独处自慰余韵专用方向与未命中时的正常早安/说梦（欲求不满期间）不叠加欲求不满 hint。
+            ctx_deliv["plan"]["solo_mid_proactive"] = bool(solo_mid_proactive)
+        # 群聊自然早安、午睡超时轻问、早安口交/独处自慰进行中/余韵专用方向与未命中时的正常早安/说梦（欲求不满期间）不叠加欲求不满 hint。
         suppress_desire_hint = (
             morning_group
             or nap_check_proactive
             or morning_oral_proactive
             or solo_proactive
+            or solo_mid_proactive
             or ((morning_proactive or dream_proactive) and self._is_desire_unsatisfied())
         )
         desire_hint = (
@@ -26874,6 +27128,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             lane == LANE_ACTIVITY
             and not is_angry
             and special_item is None
+            and not solo_mid_proactive
+            and not solo_proactive
             and not unsat_proactive
             and not doubt_proactive
             and not nap_check_proactive
@@ -26891,6 +27147,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if (
                 morning_oral_proactive
                 or solo_proactive
+                or solo_mid_proactive
                 or unsat_proactive
                 or unfulfilled_debt_proactive
                 or dream_proactive
@@ -26962,6 +27219,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 f"现在是{self._daypart(now)}，你憋了一整晚、正处于欲求不满状态，这次主动开口直接以「{oral_act}」开场。"
                 f"{oral_mood}"
                 "身体层是允许的；按你平时人设的性子和口吻自然发挥，可以使用动作括号描写醒来时的画面和触感，别套用固定台词或模板句式。"
+            )
+        elif solo_mid_proactive:
+            direction = self._build_solo_prompt(
+                "mid_proactive", part=self._daypart(now), owner_awake=awake_recent
             )
         elif solo_proactive:
             direction = self._build_solo_prompt(
@@ -27178,6 +27439,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 "- 可以用动作括号自然描写醒来时的画面和触感，不要用引号，别写成小作文\n"
                 "- 直接输出这句话本身。"
             )
+        elif solo_mid_proactive:
+            rules_block = "写一条简短的、欲言又止的话，可以使用简短动作括号，直接输出这句话本身。"
         elif solo_proactive:
             rules_block = "直接输出要发出去的这句话本身。"
         elif unsat_proactive or unfulfilled_debt_proactive:
@@ -27258,7 +27521,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         max_len = (
             0
-            if solo_proactive
+            if (solo_proactive or solo_mid_proactive)
             else (
                 250
                 if morning_oral_proactive
@@ -27303,6 +27566,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 or unsat_proactive
                 or unfulfilled_debt_proactive
                 or solo_proactive
+                or solo_mid_proactive
             ),
         )
         if text is not None:
@@ -27358,6 +27622,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 f"{d_when}做了个{d_label}，醒来迷迷糊糊还记得一点，好想跟你说说",
                 f"刚刚想起来{d_when}做了个{d_label}，虽然只是梦但醒来脑子里一直在转",
             ))
+        if solo_mid_proactive:
+            return dedicated((
+                "（呼吸有点乱，指尖停顿了一下）……没事，就是突然有点想你，晚点再跟你说。",
+                "……那个，你忙完记得跟我说一声，我这边……嗯，没什么。",
+            ), shuffle=True)
         if solo_proactive:
             return dedicated((
                 "（耳根还泛着热，轻喘着缓了口气）刚才等你等得没忍住……偷偷自己解决了一次，结果好像更想你了。",
@@ -32337,6 +32606,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 scp = prev_turn.get("solo_chat_plan")
                 if isinstance(scp, dict) and float(scp.get("until", 0.0) or 0.0) > 0.0:
                     se_resp = self._solo_event_state()
+                    if scp.get("clear_bg"):
+                        se_resp["bg_active_until"] = 0.0
                     se_resp["chat_active_until"] = max(
                         float(se_resp.get("chat_active_until", 0.0) or 0.0),
                         float(scp["until"]),
@@ -33548,7 +33819,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 if st.get("desire_awakened") else ""
             ),
             "solo_status": (
-                self._solo_status(self._now())
+                self._solo_status(self._now(), asleep=bool(sleep.get("asleep")))
                 if st.get("desire_awakened") else ""
             ),
             "desire": (
