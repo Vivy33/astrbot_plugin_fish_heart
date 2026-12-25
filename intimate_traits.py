@@ -2709,6 +2709,7 @@ def _collect_preset_cues(
 def build_mild_hint(
     matched: list[dict[str, Any]],
     *,
+    invite: bool = False,
     adapt_fn: Callable[[str], str] | None = None,
 ) -> str:
     """日常轻档 1 句克制提示（仅「你 / 他」口吻；传入 adapt_fn 时只适配静态文案，绝不改写用户自定义标签）。"""
@@ -2734,6 +2735,16 @@ def build_mild_hint(
     t_cue = _collect_preset_cues(matched=tactile_matched, key="mild_cue")
     s_cue = _collect_preset_cues(matched=scene_matched, key="mild_cue")
     v_cue = _collect_preset_cues(matched=verbal_matched, key="mild_cue")
+    tail_soft = (
+        "，顺着原本人设自然流露，也可以趁气氛轻轻反撩或试探问一句要不要再靠近一点。"
+        if invite
+        else "，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。"
+    )
+    tail_plain = (
+        "，顺着原本人设自然流露，也可以趁气氛轻轻反撩或试探问一句要不要再靠近一点。"
+        if invite
+        else "，顺着原本人设自然带过，保持日常分寸不越界。"
+    )
 
     if len(cats) >= 2:
         parts: list[str] = []
@@ -2748,31 +2759,19 @@ def build_mild_hint(
             lead_txt = "敏感微动：刚才他带出的情境与亲近同时戳中你在意的点"
         else:
             lead_txt = "敏感微动：刚才他话里带着亲近又碰到了你在意的地方"
-        return (
-            ad(lead_txt)
-            + spot
-            + ad(f"，{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。")
-        )
+        return ad(lead_txt) + spot + ad(f"，{react}{tail_soft}")
     if CATEGORY_TACTILE in cats:
         react = f"你{t_cue}" if t_cue else "你耳根微微发热、呼吸轻顿半拍"
-        return (
-            ad("敏感微动：刚才他碰到了你比较在意的地方")
-            + spot
-            + ad(f"，{react}，顺着原本人设自然带过，保持日常分寸不越界。")
-        )
+        return ad("敏感微动：刚才他碰到了你比较在意的地方") + spot + ad(f"，{react}{tail_plain}")
     if CATEGORY_SCENE in cats:
         react = s_cue if s_cue else "你莫名心跳漏了一拍、耳根泛热"
         return (
             ad("敏感微动：刚才他提到或带出的这个情境恰好戳中你暗暗在意的地方")
             + spot
-            + ad(f"，{react}，顺着原本人设自然轻描淡写带过，保持日常分寸不越界。")
+            + ad(f"，{react}{tail_soft}")
         )
     react = v_cue if v_cue else "你微微一怔、耳根微热、略作停顿"
-    return (
-        ad("敏感微动：刚才他这句语气刚好戳中你心里软处")
-        + spot
-        + ad(f"，{react}，顺着原本人设自然带过，保持日常分寸不越界。")
-    )
+    return ad("敏感微动：刚才他这句语气刚好戳中你心里软处") + spot + ad(f"，{react}{tail_plain}")
 
 
 def build_scene_hint(

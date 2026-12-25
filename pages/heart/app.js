@@ -1439,6 +1439,8 @@
           : "欲求不满 · 憋不住想把你按住",
       );
     }
+    if (d.morning_oral_status) status.push(d.morning_oral_status);
+    if (d.solo_status) status.push(d.solo_status);
     if (d.desire_bond_full === false) status.push("关系未满，正在退潮");
     if (d.desire_satiated) status.push("饱和中 · 收益减半");
     $("desireStatus").textContent = status.join(" · ");

@@ -1118,8 +1118,24 @@ def _normalize_tts_protocol_result(res: Any, text: str) -> tuple[list[Any], bool
     return None
 
 
+_TTS_ACTION_PAREN_RE = re.compile(r"（[^（）\n]{0,200}）|\([^()\n]{0,200}\)")
+
+
+def _strip_action_parens_for_tts(text: str) -> str:
+    """剥离供语音合成朗读的成对动作括号（兼容嵌套），避免旁白被念出来。"""
+    cur = str(text or "").strip()
+    if not cur:
+        return ""
+    for _ in range(3):
+        nxt = _TTS_ACTION_PAREN_RE.sub("", cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return re.sub(r"\s+", " ", cur).strip()
+
+
 async def _try_builtin_astrbot_tts(
-    context: Any, umo: str, text: str
+    context: Any, umo: str, text: str, *, display_text: str = ""
 ) -> tuple[list[Any], bool] | None:
     async_getter = getattr(context, "get_using_tts_provider_async", None)
     sync_getter = getattr(context, "get_using_tts_provider", None)
@@ -1197,10 +1213,11 @@ async def _try_builtin_astrbot_tts(
     if rec is None:
         return None
     out: list[Any] = []
-    if dual and text:
+    shown = display_text or text
+    if dual and shown:
         plain_cls = _comp_cls("Plain")
         if plain_cls is not None:
-            out.append(plain_cls(text))
+            out.append(plain_cls(shown))
     out.append(rec)
     return out, dual
 
@@ -1217,17 +1234,22 @@ async def build_proactive_tts_chain(
     clean = str(text or "").strip()
     if context is None or not umo or not clean:
         return None
+    # 仅剥离送给语音合成的动作括号；展示文字（Plain / 降级文字）保留原文。
+    spoken = _strip_action_parens_for_tts(clean)
+    if not spoken:
+        return None
     stars = _iter_active_stars(context)
 
     # 1) 通用语音协议：fish_heart_tts_proactive(umo, text, meta)
     call_meta = dict(meta or {})
     call_meta["persona_id"] = persona_id
+    call_meta["text"] = spoken
     for name, _root, inst in stars:
         fn = getattr(inst, "fish_heart_tts_proactive", None)
         if not callable(fn):
             continue
         try:
-            res = fn(umo, clean, call_meta)
+            res = fn(umo, spoken, call_meta)
             if inspect.isawaitable(res):
                 res = await _await_with_timeout(res, timeout=TTS_CALL_TIMEOUT_SEC)
             norm = _normalize_tts_protocol_result(res, clean)
@@ -1242,7 +1264,7 @@ async def build_proactive_tts_chain(
     for name, root, inst in stars:
         if not _is_tts_plugin(name, root, inst):
             continue
-        ev = _ProactiveOutboundEvent(context, umo, text=clean, persona_id=persona_id)
+        ev = _ProactiveOutboundEvent(context, umo, text=spoken, persona_id=persona_id)
         enabled_fn = getattr(inst, "_voice_enabled", None)
         if callable(enabled_fn):
             try:
@@ -1270,11 +1292,20 @@ async def build_proactive_tts_chain(
             chain = list(getattr(out_res, "chain", None) or [])
             if any(_is_comp_type(c, "Record") for c in chain):
                 has_plain = any(_is_comp_type(c, "Plain") for c in chain)
+                if has_plain and clean != spoken:
+                    plain_idxs = [i for i, c in enumerate(chain) if _is_comp_type(c, "Plain")]
+                    if (
+                        len(plain_idxs) == 1
+                        and str(getattr(chain[plain_idxs[0]], "text", "") or "").strip() == spoken
+                    ):
+                        plain_cls = _comp_cls("Plain")
+                        if plain_cls is not None:
+                            chain[plain_idxs[0]] = plain_cls(clean)
                 return chain, has_plain
         except Exception as e:
             logger.debug("[鱼的心] 外部语音插件 %s 装饰失败，降级文字: %s", name, _fmt_exc(e))
 
     # 3) 仅在没有启用的外部语音插件做出决策时，回退 AstrBot 内置 TTS
     if not external_evaluated:
-        return await _try_builtin_astrbot_tts(context, umo, clean)
+        return await _try_builtin_astrbot_tts(context, umo, spoken, display_text=clean)
     return None

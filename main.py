@@ -435,7 +435,19 @@ class _ProactiveGeneration:
             self.failure = type(exc).__name__
             return default
 
-    async def draft(self, core, umo, label, prompt, system_prompt, receipt, check, *, checkin=False):
+    async def draft(
+        self,
+        core,
+        umo,
+        label,
+        prompt,
+        system_prompt,
+        receipt,
+        check,
+        *,
+        checkin=False,
+        keep_action_parens=False,
+    ):
         """返回 None 才允许补位。模型明确 SKIP 返回空串。"""
         provider = await self.prepare("获取服务", core._get_using_provider_compat, umo, default=None)
         rewrite = False
@@ -460,7 +472,11 @@ class _ProactiveGeneration:
                     core._commit_mood_injection(receipt)
                 raw = getattr(resp, "completion_text", "") or ""
                 skip = _is_chat_checkin_skip_reply(raw) if checkin else raw.strip().upper() == "SKIP"
-                text = "" if skip else _clean_llm_reply(raw)
+                text = (
+                    ""
+                    if skip
+                    else _clean_llm_reply(raw, keep_action_parens=keep_action_parens)
+                )
                 if not text and not skip:
                     self.failure = "空草稿"
                     break
@@ -558,7 +574,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -722,12 +738,31 @@ DESIRE_WARM_AT = 45.0           # 私聊中低欲温和过渡档（消除 30–5
 DESIRE_ADULT_AT = 60.0          # 成人层开始参与的欲阈值
 DESIRE_FATIGUE_MAX = 85.0       # 欲与成人层拦停的疲惫阈值（不动日常心境与作息的 65）
 DESIRE_UNSATISFIED_AT = 100.0   # 欲触顶进入「欲求不满」状态
-DESIRE_UNSATISFIED_EXIT = 85.0  # 迟滞退出线：避免饱和期心跳 100 → 99.98 一跳就闪退
+DESIRE_UNSATISFIED_EXIT = 85.0  # 迟滞退出线：避免饱和期心跳 100 → 99.40 一跳就闪退
 DESIRE_UNSATISFIED_REFRESH_MIN = 5.0  # 欲求不满期间缩短刷新间隔，避免聊两句就断档
 DESIRE_UNSATISFIED_MODES = ("push", "be_pushed")  # 每次进入欲求不满随机抽：主动反扑 / 想被按住
+MORNING_ORAL_PROB = 0.70        # 欲求不满时，早安/说梦主动消息触发「早安口交」的概率（每起床周期最多 1 次；被动首句启动蓄力也复用）
+MORNING_ORAL_CHAT_STEP2_BURST_PROB = 0.50  # 鱼主早上先发消息蓄力：第 2 轮爆发概率（未中则第 3 轮必爆）
+MORNING_ORAL_CHAT_GAP_SEC = 2.0 * 3600.0   # 早安窗口内启动蓄力后，跨窗口续跑的最大轮间间隔（2 小时）
+SOLO_HIGH_DESIRE_AT = 80.0      # 后台独处自慰：除欲求不满外，欲 ≥ 80 且沉默达标也可触发
+SOLO_SILENT_HOURS = 3.0         # 后台独处自慰：私聊沉默至少 3 小时
+SOLO_COOLDOWN_HOURS = 12.0      # 后台独处自慰：冷却 12 小时（每日最多 1 次）
+SOLO_CHANCE_DAY = 0.12          # 后台独处自慰：白天单跳概率
+SOLO_CHANCE_NIGHT = 0.22        # 后台独处自慰：深夜（22:00–05:00）单跳概率
+SOLO_DROP_MIN = 15.0            # 后台独处自慰：小幅降欲下限（不进贤者期）
+SOLO_DROP_MAX = 25.0            # 后台独处自慰：小幅降欲上限
+SOLO_FATIGUE_DELTA = 5.0        # 后台独处自慰：轻微疲惫涨幅
+SOLO_FATIGUE_CAP = 60.0         # 后台独处自慰：疲惫封顶（防误触发疲惫退场或失眠）
+SOLO_AFTERGLOW_HOURS = 4.0      # 后台独处自慰：事后余韵窗口（4 小时）
+SOLO_AFTERGLOW_HINTS = 2        # 后台独处自慰：余韵期间私聊最多自然提示 2 轮
+SOLO_AFTERGLOW_BOOST = 12.0     # 后台独处自慰：余韵期间进成人场景的起手兴奋度加成
+SOLO_PROACTIVE_PROB = 0.25      # 后台独处自慰：余韵期间赶上常规主动开口时坦白的概率
+SOLO_SAGE_DROP_SCALE = 0.70     # 互动引导自慰高潮：降欲力度为正常亲密的 70%
+SOLO_SAGE_HOURS_SCALE = 0.50    # 互动引导自慰高潮：短贤者期时长为正常的 50%
+SOLO_CHAT_ACTIVE_SEC = 1800.0   # 互动引导「自我抚慰中」会话标记有效期（30 分钟）
 DESIRE_UNLOCK_BASE = 15.0       # 刚解锁时不是 100
 DESIRE_BUILD_PER_TICK = 0.0     # 心跳不再被动积累欲，完全由私聊亲密举动推动
-DESIRE_DECAY_PER_TICK = 0.02    # 没亲密互动时的温和自然回落（约每日 0.6–1.0）
+DESIRE_DECAY_PER_TICK = 0.60    # 没亲密互动时的自然回落（按默认 45 分钟心跳约每日 19.2）
 DESIRE_PEAK_GAIN_SCALE = 0.5     # 到 100 后一段时间内正向收益减半
 DESIRE_BOND_OFF_DECAY = 0.30     # 依恋/亲密掉出满格但还没锁回时的额外回落
 
@@ -1261,13 +1296,36 @@ def _strip_quoted_terms(text: str) -> str:
         right_hits = [pos for pos in (src.find(ch, m.end()) for ch in "，,。！？!?；;\n") if pos >= 0]
         right = min(right_hits) if right_hits else len(src)
         clause = src[left:right]
+        rest = src[m.end():right]
+        prefix = src[left:m.start()]
         if _QUOTED_TERM_TARGET_YOU_RE.search(clause):
-            return m.group(0)
-        if right < len(src):
+            is_q = right < len(src) and src[right] in ("?", "？")
+            if not (
+                re.search(r"(?:用来|拿来|专门(?:用来?)?|专)[ \t]*[骂罵]你", rest)
+                and (
+                    is_q
+                    or _TERM_PURPOSE_BLOCK_RE.search(prefix)
+                    or _TERM_PURPOSE_BLOCK_RE.search(rest)
+                )
+            ):
+                return m.group(0)
+        if right < len(src) and src[right] in ("，", ","):
             tail_ends = [pos for pos in (src.find(ch, right + 1) for ch in "，,。！？!?；;\n") if pos >= 0]
             tail_end = min(tail_ends) if tail_ends else len(src)
             next_clause = src[right + 1:tail_end]
-            if _QUOTED_TERM_NEXT_LINK_RE.match(next_clause) and _QUOTED_TERM_TARGET_YOU_RE.search(next_clause):
+            next_is_q = tail_end < len(src) and src[tail_end] in ("?", "？")
+            if (
+                _QUOTED_TERM_NEXT_LINK_RE.match(next_clause)
+                and _QUOTED_TERM_TARGET_YOU_RE.search(next_clause)
+                and not (
+                    _TERM_PURPOSE_TAIL_RE.search(next_clause.lstrip())
+                    and (
+                        next_is_q
+                        or _TERM_PURPOSE_BLOCK_RE.search(prefix)
+                        or _TERM_PURPOSE_BLOCK_RE.search(next_clause)
+                    )
+                )
+            ):
                 return m.group(0)
         rel_s, rel_e = qs - m.start(), qe - m.start()
         full = m.group(0)
@@ -1304,6 +1362,41 @@ REPORT_CLAUSE_RE = re.compile(
     r"(?:说|說|骂|罵|讲|講|嫌|觉得|覺得|吐槽|抱怨)你"
     r"[^，,。！？!?；;\n]*"
 )
+# 词例/释义紧接「用来/拿来/专门 + 骂你」且非否定/转述/既往语境时，不是第三方转述。
+_TERM_PURPOSE_TAIL_RE = re.compile(
+    r"^(?:(?:就是|其实(?:就是|就)?|只是|纯粹|单纯|便|是|就|只|光)\s*){0,4}"
+    r"(?:用来|拿来|专门(?:用来?)?|专)[ \t]*[骂罵]你"
+)
+_TERM_PURPOSE_BLOCK_RE = re.compile(
+    r"不是|并非|没(?:有)?|不会|不曾|从未|从没|哪(?:会|有|是)|才不是|难道|吗|"
+    r"以前|曾经|之前|昨天|前天|上次|别人|有人|他人|对方|室友|同事|同学|朋友|网友|他们|她们|他|她"
+)
+
+
+def _match_term_purpose_clause(prev_clause: str, clause: str) -> bool:
+    """判断 (前分句, 当前分句) 是否构成词例直接「用来/拿来/专门 + 骂你」的攻击。"""
+    if not clause:
+        return False
+    m_term = _QUOTED_TERM_RE.search(clause)
+    if m_term:
+        prefix = clause[:m_term.start()]
+        rest = clause[m_term.end():]
+        if (
+            _TERM_PURPOSE_TAIL_RE.search(rest.lstrip())
+            and not _TERM_PURPOSE_BLOCK_RE.search(prefix)
+            and not _TERM_PURPOSE_BLOCK_RE.search(rest)
+        ):
+            return True
+    if prev_clause:
+        m_prev = _QUOTED_TERM_RE.search(prev_clause)
+        if m_prev and not _TERM_PURPOSE_BLOCK_RE.search(prev_clause[:m_prev.start()]):
+            if (
+                _QUOTED_TERM_NEXT_LINK_RE.match(clause)
+                and _TERM_PURPOSE_TAIL_RE.search(clause.lstrip())
+                and not _TERM_PURPOSE_BLOCK_RE.search(clause)
+            ):
+                return True
+    return False
 # 主语是说话人自己（“我”+ 常见反身词/副词），而非“我室友”（后面跟第三方名词）
 # 或“他跟我”（“我”是宾语，前面带介词）。
 _REPORT_FIRST_PERSON_RE = re.compile(
@@ -1422,16 +1515,24 @@ def _strip_third_party(text: str) -> str:
     这样不需要枚举“我室友/我同事/我朋友”等主语：
     “他就是个傻逼，你不用管他”里，前一句没有“你”、不是祈使句，
     直接跳过；后一句有“你”但没有脏词，不会凑成责怪。
+    例外：紧跟逗号后「就是用来/拿来/专门 + 骂你」的词例前分句仍指向「你」。
     """
     parts = _CLAUSE_SPLIT_RE.split(text or "")
     out: list[str] = []
-    for part in parts:
+    for idx, part in enumerate(parts):
         if not part:
             continue
         if _CLAUSE_SPLIT_RE.fullmatch(part):
             out.append(part)
             continue
-        if "你" in part or CLAUSE_IMPERATIVE_RE.match(part.strip()):
+        next_is_q = idx + 3 < len(parts) and parts[idx + 3] in ("?", "？")
+        keep_term_link = (
+            idx + 2 < len(parts)
+            and parts[idx + 1] in ("，", ",")
+            and not next_is_q
+            and _match_term_purpose_clause(part, parts[idx + 2])
+        )
+        if "你" in part or CLAUSE_IMPERATIVE_RE.match(part.strip()) or keep_term_link:
             out.append(part)
         else:
             out.append("□" * len(part))
@@ -1446,6 +1547,17 @@ def _strip_defense(text: str) -> str:
         if _REPORT_NEG_RE.search(sub):
             return ""
         if _REPORT_FIRST_PERSON_RE.search(sub):
+            return m.group(0)
+        left = max(probe.rfind(ch, 0, m.start()) for ch in "，,。！？!?；;\n") + 1
+        right_hits = [pos for pos in (probe.find(ch, m.end()) for ch in "，,。！？!?；;\n") if pos >= 0]
+        right = min(right_hits) if right_hits else len(probe)
+        clause = probe[left:right]
+        prev_clause = ""
+        if left >= 2 and probe[left - 1] in ("，", ","):
+            prev_left = max(probe.rfind(ch, 0, left - 1) for ch in "，,。！？!?；;\n") + 1
+            prev_clause = probe[prev_left:left - 1]
+        is_q = right < len(probe) and probe[right] in ("?", "？")
+        if not is_q and _match_term_purpose_clause(prev_clause, clause):
             return m.group(0)
         return ""
 
@@ -4286,10 +4398,49 @@ def _strip_think_tags(raw: str) -> str:
     return s.strip()
 
 
-def _clean_llm_reply(raw: str) -> str:
-    """统一清洗主动出站 LLM 生成的短句（去思维链标签、行首动作括号与首尾引号）。"""
+_SOLO_CLAUSE_RE = re.compile(r"[^，,。！!？?；;\n]+[？?]?")
+_SOLO_EXPLICIT_RE = re.compile(
+    r"(?:自慰|自渎|撸(?:一)?管|自己撸(?![猫狗铁串袖起码妆])|撸(?:一[下发遍]|给我看|给自己看)|打(?:飞)?机"
+    r"|慰藉自己|抚慰自己|套弄自己|自己套弄|弄自己|摸自己|揉自己|碰自己|搓自己|玩自己|抠自己|插自己"
+    r"|用(?:手|指头?|玩具|震动棒|飞机杯)(?:摸|揉|弄|碰|抠|插|套弄)自己)"
+)
+_SOLO_SCENE_RE = re.compile(
+    r"(?:自己(?:来|弄|解决|动|揉|摸)|边想我边|自摸)"
+)
+_SOLO_FIRST_PERSON_RE = re.compile(
+    r"我(?:刚刚?|刚才|昨晚|昨天|之前|已经|正在|在|想|要|去|也|又|自己)?(?:自慰|自渎|撸(?:一)?管|自己撸(?![猫狗铁串袖起码妆])|撸一[下发遍]|打(?:飞)?机|慰藉自己|抚慰自己|套弄自己|自己套弄|弄自己|摸自己|揉自己|碰自己|搓自己|玩自己|抠自己|插自己|自己来|自己弄|自己解决|自己动|自己揉|自己摸|自摸)"
+)
+_SOLO_NEG_RE = re.compile(r"(?:别|不要|不许|不能|不用|不想|算了|停下?|收手|没让|不是叫|没叫|没说)")
+_SOLO_HYP_OR_THIRD_RE = re.compile(r"(?:如果|要是|假如|假设|是不是|他|她|别人|朋友|室友|同事)")
+
+
+def _matches_solo_guide(text: str, *, in_adult_scene: bool = False) -> bool:
+    """判定私聊文本是否在正向引导 TA 自我抚慰（平时仅认强语义词，防工作/生活「自己解决」与第一人称自述误触）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    for seg in _SOLO_CLAUSE_RE.findall(raw):
+        s = seg.strip()
+        if not s:
+            continue
+        hit = bool(_SOLO_EXPLICIT_RE.search(s)) or (
+            in_adult_scene and bool(_SOLO_SCENE_RE.search(s))
+        )
+        if not hit:
+            continue
+        if s.endswith(("？", "?")) or re.search(r"[吗么呢][！!。~～\s]*$", s):
+            continue
+        if _SOLO_NEG_RE.search(s) or _SOLO_HYP_OR_THIRD_RE.search(s) or _SOLO_FIRST_PERSON_RE.search(s):
+            continue
+        return True
+    return False
+
+
+def _clean_llm_reply(raw: str, *, keep_action_parens: bool = False) -> str:
+    """统一清洗主动出站 LLM 生成的短句（去思维链标签、首尾引号，默认去行首动作括号）。"""
     t = _strip_think_tags(raw).strip("\"'“”「」『』 ")
-    t = re.sub(r"^(?:[（(][^）)\n]{0,30}[）)]\s*)+", "", t).strip()
+    if not keep_action_parens:
+        t = re.sub(r"^(?:[（(][^）)\n]{0,30}[）)]\s*)+", "", t).strip()
     return t.strip("\"'“”「」『』 ")
 
 
@@ -4426,6 +4577,18 @@ def new_state() -> dict:
         },
         # 醒后自然早安：按早安周期去重，每周期最多自然道一次早安
         "morning_sent_cycle": "",
+        "morning_oral_sent_cycle": "",
+        "morning_oral_chat": {"cycle": "", "step": 0, "ts": 0.0, "done": False},
+        "solo_event": {
+            "last_ts": 0.0,
+            "day": "",
+            "count": 0,
+            "afterglow_until": 0.0,
+            "hints_left": 0,
+            "proactive_sent": False,
+            "boosted": False,
+            "chat_active_until": 0.0,
+        },
         # 上一次主动开口的原文：用来避免下次又用同一个开头（尤其是"忙不忙"）
         "last_proactive_text": "",
         # 最近几次主动开口走的话题线（0.4.1）：换着说，别句句都是「想你」
@@ -4741,6 +4904,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 高亲密每轮互动选项（纯内存，按人格和会话隔离，群里共用本轮菜单）
         # 未发现的场景线索只在内存中短暂保留，不进人格存档或面板。
         self._trait_scene_pending: dict[str, tuple[str, str, dict[str, tuple[float, int, int]]]] = {}
+        self._trait_verbal_warm: dict[str, tuple[str, float]] = {}
         self._intimate_pending_choices: dict[str, dict[str, Any]] = {}
         self._choice_script_since: dict[str, float] = {}  # 仅约束本场私聊选项的取材窗口
         self._intimate_choice_history: dict[str, list[dict[str, Any]]] = {}
@@ -8515,6 +8679,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._reset_desire_traits_scene()
         self._reset_desire_climax_scene()
         self._clear_adult_doc_done()
+        if isinstance(st.get("solo_event"), dict):
+            st["solo_event"]["chat_active_until"] = 0.0
         if (
             hasattr(self, "_adult_bot_intimate_state")
             and (
@@ -8590,6 +8756,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._clear_adult_scene()
         self._clear_desire_interrupted()
         self._clear_desire_unfulfilled()
+        self._clear_solo_afterglow()
         self._clear_desire_sleep_disturbance(
             to_blame_if_upset=False, only_reasons=("desire_interrupted",)
         )
@@ -8978,7 +9145,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._note_desire(actual, f"{source}（回暖）")
         return actual
 
-    def _apply_sage(self, source: str = "亲密完成") -> None:
+    def _apply_sage(
+        self,
+        source: str = "亲密完成",
+        *,
+        drop_scale: float = 1.0,
+        hours_scale: float = 1.0,
+        tag: str = "贤者",
+    ) -> None:
         """亲密完成：欲大幅回落到成人层门槛以下，并进入冷却期（不挂 adult_paused 暂停锁）。"""
         st = self.state
 
@@ -8992,9 +9166,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 return default
             return val if math.isfinite(val) else default
 
-        ratio = min(1.0, max(0.0, _num("desire.sage_drop_ratio", SAGE_DROP_RATIO)))
+        ratio = min(1.0, max(0.0, _num("desire.sage_drop_ratio", SAGE_DROP_RATIO) * max(0.0, float(drop_scale))))
         floor = max(0.0, _num("desire.sage_floor", SAGE_FLOOR))
-        hours = max(0.0, _num("desire.sage_hours", SAGE_HOURS))
+        hours = max(0.0, _num("desire.sage_hours", SAGE_HOURS) * max(0.0, float(hours_scale)))
 
         old = float(st.get("desire", 0.0) or 0.0)
         # 只降不升：sage_floor 高于当前欲时，不能反过来把欲加回去
@@ -9011,15 +9185,16 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             st["desire_drift_last_ts"] = now_ts
         self._clear_desire_interrupted()
         self._clear_desire_unfulfilled()
+        self._clear_solo_afterglow()
         self._clear_adult_scene()
         self._clear_desire_inject_state()
         st["sage_until"] = (now_ts + hours * 3600.0) if hours > 0 else 0.0
         self._clear_adult_pause()
-        self._note_desire(float(st["desire"]) - old, f"{source}（贤者）")
+        self._note_desire(float(st["desire"]) - old, f"{source}（{tag}）")
         self._settle_intimate_thought()
         logger.info(
-            "[鱼的心] %s：欲 %.1f → %.1f，贤者期 %.1f 小时",
-            source, old, float(st["desire"]), hours,
+            "[鱼的心] %s：欲 %.1f → %.1f，%s期 %.1f 小时",
+            source, old, float(st["desire"]), tag, hours,
         )
 
     def _sync_desire_unsatisfied(self) -> None:
@@ -9382,7 +9557,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             # 明确邀请 / 强肯定 / 成人问句弱肯定 / 场景内续接 / 分层动作推进与接应都代表确已进入情景互动（已点亮的不回退）。
             if source in (
                 "自然邀请", "自然语言肯定", "同意窗口内弱肯定", "场景内续接",
-                "场景内互动续接", "亲密动作推进", "场景动作接应",
+                "场景内互动续接", "亲密动作推进", "场景动作接应", "敏感偏好接应",
+                "早安口交", "引导自慰",
             ):
                 st["adult_scene_intimate"] = True
             elif is_new_scene and not recent_doc_scene and not recent_intimate_scene:
@@ -9446,6 +9622,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             self._note_desire_interrupted(now_ts)
         self._clear_adult_scene()
         self._drop_active_xp_pref_runs()
+        self._clear_solo_afterglow()
         self._clear_desire_inject_state()
         if (
             discomfort
@@ -9472,6 +9649,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self._clear_desire_sleep_disturbance(to_blame_if_upset=True)
         self._clear_adult_scene()
         self._drop_active_xp_pref_runs()
+        self._clear_solo_afterglow()
         # 已有更长的明确喊停期间，绝不被较短的责怪冷静期缩短（冷却期走独立 sage_until，不冲突也不被缩短）
         cur_reason = str(st.get("adult_paused_reason") or "")
         cur_until = float(st.get("adult_paused_until", 0.0) or 0.0)
@@ -10149,6 +10327,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         scene_here = self._adult_scene_active() and not other_scene and self._pref_layer_allowed(umo)
         if pref_turn is not None:
             pref_turn["answered_ask"] = warm_yes or ask_until > time.time()
+            pref_turn["trait_ask_active"] = bool(ask_until > time.time())
         if not is_group and not scene_here and not st.get("adult_scene_intimate") and _DAILY_KISS_FEEDBACK_RE.fullmatch(raw):
             return False
 
@@ -10420,7 +10599,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     # 开启「TA会自己到达高潮」时，还须本场TA至少高潮过一次才扣欲进贤者；
                     # 未实际开场（started <= 0）时日常说「我好了」绝不误触贤者期掉欲。
                     if _started_ts > 0 and elapsed >= finish_need * 60.0 and climax_gate_ok:
-                        self._apply_sage("亲密完成")
+                        if not self._is_group(umo) and self._is_solo_chat_active():
+                            self._apply_sage(
+                                "自慰高潮",
+                                drop_scale=SOLO_SAGE_DROP_SCALE,
+                                hours_scale=SOLO_SAGE_HOURS_SCALE,
+                                tag="短贤者",
+                            )
+                        else:
+                            self._apply_sage("亲密完成")
                         return True
                     if _started_ts > 0 or (not climax_gate_ok and bool(st.get("adult_scene_intimate"))):
                         # 时长不够或本场TA尚未高潮：不扣欲、不进贤者、不挂暂停锁，只关闭当前场景（若确已进亲密互动则记半途未完；
@@ -10470,7 +10657,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     and elapsed >= soft_need_min * 60.0
                     and elapsed <= SAGE_SOFT_MAX_SCENE_HOURS * 3600.0
                 ):
-                    self._apply_sage("亲密完成（自然收尾）")
+                    if not self._is_group(umo) and self._is_solo_chat_active():
+                        self._apply_sage(
+                            "自慰高潮（自然收尾）",
+                            drop_scale=SOLO_SAGE_DROP_SCALE,
+                            hours_scale=SOLO_SAGE_HOURS_SCALE,
+                            tag="短贤者",
+                        )
+                    else:
+                        self._apply_sage("亲密完成（自然收尾）")
                     return True
 
             # 若配置关闭了贤者模式，鱼主亲密完成词仍应正常结算「想要更私密的亲密」念头并关闭当前临时场景
@@ -11790,6 +11985,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         speaker_guarded: bool = False,
         scene_closed: bool = False,
         has_blame_turn: bool = False,
+        ask_active: bool = False,
+        pref_turn: dict | None = None,
     ) -> str:
         """高亲密阶段敏感偏好匹配与联动：区分白名单群非鱼主（纯只读 1 档）、情景完整档（含跨轮场景氛围记忆）与私聊日常轻档。"""
         if self._scene_elsewhere(umo) or (self._group_turn.get() or {}).get("muted"):
@@ -11803,6 +12000,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not st.get("desire_awakened"):
             return ""
         if speaker_guarded or scene_closed or has_blame_turn:
+            getattr(self, "_trait_verbal_warm", {}).pop(persona, None)
             return ""
         raw = re.sub(r"\s+", "", text or "")
         if not raw or self._is_soft_exit(raw):
@@ -12064,7 +12262,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     main_hint = f"{main_hint}{inline_ambient}"
             return main_hint
 
-        # 3) 日常轻档（仅私聊鱼主，欲已解锁但未进高亲密层：封顶 59 不开场、不点亮 discovered、不动 hits/scene_level）
+        # 3) 日常轻档（仅私聊鱼主，欲已解锁但未进高亲密层）：
+        #    欲 < 60 或未就绪时保持封顶 59 不开场；欲 >= 60 且 _adult_body_ready 时走方案 A 两拍自然升温入场：
+        #    第一拍（触碰/情景立即开窗；纯语气在欲求不满或窗口内连击时开窗）挂 10 分钟试探窗并轻撩反问；
+        #    第二拍（试探窗内再命中敏感偏好）直接接应进成人层并转入完整档结算。
         if is_group or not self._is_owner(event, umo):
             return ""
         tstate = self._ensure_desire_traits(read_only=False)
@@ -12079,6 +12280,63 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
         if not matched_mild:
             return ""
+        body_ready = self._adult_body_ready(umo)
+        verbal_map = getattr(self, "_trait_verbal_warm", None)
+        if body_ready and ask_active:
+            if isinstance(verbal_map, dict):
+                verbal_map.pop(persona, None)
+            prev_until = float(st.get("adult_scene_consent_until", 0.0) or 0.0)
+            self._grant_adult_scene("敏感偏好接应", mark_intimate=True, umo=umo)
+            if pref_turn is not None:
+                pref_turn["answered_ask"] = True
+                self._pref_after_consent(pref_turn, False, prev_until)
+            if self._adult_layer_allowed(umo):
+                return self._process_intimate_traits(
+                    event,
+                    text,
+                    umo,
+                    base_gain=base_gain,
+                    for_owner=for_owner,
+                    speaker_guarded=speaker_guarded,
+                    scene_closed=scene_closed,
+                    has_blame_turn=has_blame_turn,
+                    ask_active=False,
+                    pref_turn=pref_turn,
+                )
+        invite_open = False
+        if body_ready:
+            has_ts = any(
+                x.get("category") in (intimate_traits_mod.CATEGORY_TACTILE, intimate_traits_mod.CATEGORY_SCENE)
+                for x in matched_mild
+            )
+            now_warm = time.time()
+            if has_ts or self._is_desire_unsatisfied():
+                invite_open = True
+                if isinstance(verbal_map, dict):
+                    verbal_map.pop(persona, None)
+            else:
+                win_sec = max(
+                    0.0, float(self._cfg("desire.consent_window_minutes", 10.0) or 0.0)
+                ) * 60.0
+                prev_v = verbal_map.get(persona) if isinstance(verbal_map, dict) else None
+                if (
+                    isinstance(prev_v, tuple)
+                    and len(prev_v) == 2
+                    and prev_v[0] == umo
+                    and win_sec > 0.0
+                    and 0.0 <= (now_warm - float(prev_v[1])) <= win_sec
+                ):
+                    invite_open = True
+                    verbal_map.pop(persona, None)
+                elif isinstance(verbal_map, dict):
+                    verbal_map[persona] = (umo, now_warm)
+            if invite_open:
+                if pref_turn is not None:
+                    pref_turn["trait_invite_open"] = True
+                else:
+                    self._open_adult_ask_window(
+                        umo, sender_id=self._sender_id(event), standard=True, warm=True
+                    )
         old_d = float(st.get("desire", 0.0) or 0.0)
         if old_d < 59.0:
             bonus = min(59.0 - old_d, 1.5 * self._desire_gain_scale())
@@ -12090,6 +12348,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     self._note_desire(actual_d, "敏感微动")
         return intimate_traits_mod.build_mild_hint(
             matched_mild,
+            invite=invite_open,
             adapt_fn=lambda s: self._adapt_desire_partner(
                 s, for_owner=True, use_owner_call=True
             ),
@@ -12235,7 +12494,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return False
 
     def _note_bot_adult_intimate(
-        self, text: str, umo: str, for_owner: bool = True
+        self, text: str, umo: str, for_owner: bool = True, *, sender_id: str = ""
     ) -> bool:
         """追踪她在身体层允许期间的肢体亲密互动：
         - 单轮不直接点亮 adult_scene_intimate，避免欲求不满单次撩拨被用户岔开后晚安误触贤者；
@@ -12247,6 +12506,16 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         tkey = self._adult_track_key(umo)
         if not self._adult_layer_allowed(umo):
             self._adult_bot_intimate_state.pop(tkey, None)
+            if (
+                not self._is_group(umo)
+                and self._adult_body_ready(umo)
+                and self._is_desire_unsatisfied()
+                and self._is_bot_intimate_reply(text)
+            ):
+                if self._open_adult_ask_window(
+                    umo, sender_id=sender_id, standard=True, warm=True
+                ) > 0:
+                    return True
             return False
         st = self.state
         strong = self._is_bot_intimate_reply(text)
@@ -12688,6 +12957,33 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         touches = {"hug", "back_hug", "front_hug", "hand", "head", "kiss", "caress", "lean", "pat"}
         return not touches.isdisjoint(pg._observed(reply, "daily"))
 
+    def _open_adult_ask_window(
+        self, umo: str, *, sender_id: str = "", standard: bool = True, warm: bool = False
+    ) -> float:
+        """为本会话发送者打开现有 adult_ask_by_turn 试探窗口（复用 desire.consent_window_minutes）。"""
+        sid = sender_id or ("" if self._is_group(umo) else umo.rsplit(":", 1)[-1])
+        key = self._pref_ask_key(umo, sid)
+        if not key:
+            return 0.0
+        minutes = max(
+            0.0, float(self._cfg("desire.consent_window_minutes", 10.0) or 0.0)
+        )
+        if minutes <= 0:
+            return 0.0
+        st = self.state
+        now_ts = time.time()
+        asks = {k: until for k, until in st.get("adult_ask_by_turn", {}).items() if until > now_ts}
+        until = now_ts + minutes * 60.0
+        if standard:
+            asks[key] = until
+        if warm:
+            asks[self._pref_warm_ask_key(key)] = until
+        if not asks:
+            return 0.0
+        st["adult_ask_by_turn"] = asks
+        st["adult_ask_until"] = max(asks.values())
+        return until
+
     def _note_adult_ask(self, text: str, umo: str, for_owner: bool = True, *, sender_id: str = "") -> None:
         """弱肯定只能答复本会话中刚向该发送者提出的询问。"""
         sid = sender_id or ("" if self._is_group(umo) else umo.rsplit(":", 1)[-1])
@@ -12721,26 +13017,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         warm = (for_owner and _WARM_INVITE_RE.search(body) and self._warmth_allowed(umo)
                 and self._direct_warm_reply(body, self._scope_recent(umo)))
         if standard or warm:
-            minutes = max(
-                0.0,
-                float(
-                    self._cfg("desire.consent_window_minutes", 10.0) or 0.0
-                ),
-            )
-            if minutes <= 0:
+            if self._open_adult_ask_window(
+                umo, sender_id=sid, standard=bool(standard), warm=bool(warm)
+            ) <= 0:
                 return
             now_ts = time.time()
-            asks = {k: until for k, until in st.get("adult_ask_by_turn", {}).items() if until > now_ts}
-            until = now_ts + minutes * 60.0
-            if standard:
-                asks[key] = until
-            if warm:
-                asks[self._pref_warm_ask_key(key)] = until
-            st["adult_ask_by_turn"] = asks
-            st["adult_ask_until"] = max(asks.values())
             if for_owner and float(st.get("adult_scene_started_ts", 0.0) or 0.0) > 0:
                 st["adult_scene_last_ts"] = now_ts
-            self._dbg("成人向同意窗口已打开（%.0f 分钟）", minutes)
+            self._dbg("成人向同意窗口已打开（%.0f 分钟）", float(self._cfg("desire.consent_window_minutes", 10.0) or 0.0))
 
     def _can_use_commands(
         self, event: AstrMessageEvent, umo: str, arg: str
@@ -13744,6 +14028,54 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 base["owner_rest"].setdefault(ok, ov)
         if not isinstance(base.get("morning_sent_cycle"), str):
             base["morning_sent_cycle"] = str(base.get("morning_sent_cycle") or "")
+        if not isinstance(base.get("morning_oral_sent_cycle"), str):
+            base["morning_oral_sent_cycle"] = str(base.get("morning_oral_sent_cycle") or "")
+        moc_raw = base.get("morning_oral_chat")
+        if not isinstance(moc_raw, dict):
+            base["morning_oral_chat"] = {"cycle": "", "step": 0, "ts": 0.0, "done": False}
+        else:
+            try:
+                moc_step = max(0, min(3, int(moc_raw.get("step") or 0)))
+            except (TypeError, ValueError):
+                moc_step = 0
+            try:
+                moc_ts = max(0.0, float(moc_raw.get("ts") or 0.0))
+            except (TypeError, ValueError):
+                moc_ts = 0.0
+            base["morning_oral_chat"] = {
+                "cycle": str(moc_raw.get("cycle") or ""),
+                "step": moc_step,
+                "ts": moc_ts,
+                "done": bool(moc_raw.get("done")),
+            }
+        se_raw = base.get("solo_event")
+        if not isinstance(se_raw, dict):
+            base["solo_event"] = dict(new_state()["solo_event"])
+        else:
+            def _sf(k: str) -> float:
+                try:
+                    v = float(se_raw.get(k) or 0.0)
+                    return v if (math.isfinite(v) and v > 0.0) else 0.0
+                except (TypeError, ValueError):
+                    return 0.0
+            try:
+                se_cnt = max(0, int(se_raw.get("count") or 0))
+            except (TypeError, ValueError):
+                se_cnt = 0
+            try:
+                se_hints = max(0, min(SOLO_AFTERGLOW_HINTS, int(se_raw.get("hints_left") or 0)))
+            except (TypeError, ValueError):
+                se_hints = 0
+            base["solo_event"] = {
+                "last_ts": _sf("last_ts"),
+                "day": str(se_raw.get("day") or ""),
+                "count": se_cnt,
+                "afterglow_until": _sf("afterglow_until"),
+                "hints_left": se_hints,
+                "proactive_sent": bool(se_raw.get("proactive_sent")),
+                "boosted": bool(se_raw.get("boosted")),
+                "chat_active_until": _sf("chat_active_until"),
+            }
         # 旧状态只有单个 last_reward：升级后补成列表，历史那条不丢
         if not isinstance(base.get("recent_rewards"), list):
             base["recent_rewards"] = []
@@ -14746,6 +15078,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             self._clear_adult_scene()
             self._drop_active_xp_pref_runs()
             self._clear_desire_interrupted()
+            self._clear_solo_afterglow()
             self._clear_desire_sleep_disturbance(to_blame_if_upset=True)
             # 关系已经跌破锁回线，不该还挂着「贤者期」或暂停锁
             st["sage_until"] = 0.0
@@ -14774,6 +15107,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         st["desire"] = desire
         self._mark_desire_peak(old_desire, desire)
         self._maybe_drift_desire(now_dt=now_dt, asleep=asleep)
+        self._maybe_solo_desire_event(now_dt=now_dt, asleep=asleep)
 
     def _drop_pending_thoughts(self, kind: str) -> None:
         """移除指定 kind 且尚未完成的念头（如成人层关闭或欲锁回时清理 intimate）。"""
@@ -15913,6 +16247,34 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return any(base.__name__ == "AgentWakeupEvent" for base in cls.__mro__[1:])
 
     @staticmethod
+    def _event_skip_sleep_wake(event: Any) -> bool:
+        """读取跨插件通用的单轮免吵醒标记（零私态耦合）。"""
+        if event is None:
+            return False
+        get_extra = getattr(event, "get_extra", None)
+        if callable(get_extra):
+            try:
+                if bool(get_extra("fish_heart_skip_sleep_wake", False)):
+                    return True
+            except Exception:
+                pass
+        return bool(getattr(event, "fish_heart_skip_sleep_wake", False))
+
+    @staticmethod
+    def _event_skip_turn(event: Any) -> bool:
+        """读取跨插件通用的整轮跳过标记（零私态耦合：跳过吵醒、计时、情绪与历史记录）。"""
+        if event is None:
+            return False
+        get_extra = getattr(event, "get_extra", None)
+        if callable(get_extra):
+            try:
+                if bool(get_extra("fish_heart_skip_turn", False)):
+                    return True
+            except Exception:
+                pass
+        return bool(getattr(event, "fish_heart_skip_turn", False))
+
+    @staticmethod
     def _is_none_persona_sentinel(raw: Any) -> bool:
         """兼容识别 `[%NONE]` 与 AstrBot 4.30+ 混合大小写 `[%None]` 无设定哨兵。"""
         if raw is None or isinstance(raw, bool):
@@ -16483,6 +16845,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         umo = self._umo_of(event)
         if not umo or self._friend_umo(umo):
             return
+        if not self._is_group(umo) and self._event_skip_turn(event):
+            return
         text, has_forward, _ = self._event_recent_text(event)
         if not text or has_forward:
             return
@@ -16532,7 +16896,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         if self._is_agent_wakeup_event(event):
             return
-        if self._friend_umo(self._umo_of(event)):
+        umo_pre = self._umo_of(event)
+        if umo_pre and not self._is_group(umo_pre) and self._event_skip_turn(event):
+            return
+        if self._friend_umo(umo_pre):
             await self._friends.remember(event, request)
             return
         if self._multi_persona_enabled():
@@ -16603,6 +16970,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         try:
             umo = self._umo_of(event)
             is_group = self._is_group(umo)
+            if not is_group and self._event_skip_turn(event):
+                return
             if self.state.get("adult_scene_umo"):
                 self._expire_adult_scene()
             text, has_forward, recent_text = self._event_recent_text(event)
@@ -16750,6 +17119,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     aborted_carry = {
                         "had_mood": bool(prev_turn.get("had_mood")),
                         "had_desire": bool(prev_turn.get("had_desire")),
+                        "morning_oral_chat": (
+                            dict(prev_turn["morning_oral_chat"])
+                            if isinstance(prev_turn.get("morning_oral_chat"), dict)
+                            else None
+                        ),
                         "oneshot_blocks": {
                             k: list(v)
                             for k, v in (prev_turn.get("oneshot_blocks") or {}).items()
@@ -17045,8 +17419,12 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             trait_block = ""
             climax_block = ""
             short_pause_block = ""
+            solo_prompt_block = ""
+            solo_chat_plan: dict | None = None
+            solo_hint_turn = False
             if owner_sender and (adult_scene_closed or adult_short_pause_turn or has_blame_turn) and not self._scene_elsewhere(umo):
                 self._forget_trait_scene_pending()
+                getattr(self, "_trait_verbal_warm", {}).pop(self._current_persona_id(), None)
             if not member_guarded_before and not adult_scene_closed and not has_blame_turn:
                 if adult_short_pause_turn:
                     self._process_intimate_climax(
@@ -17063,6 +17441,40 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         is_group=is_group
                     )
                 else:
+                    solo_boost_due = False
+                    if (
+                        not is_group
+                        and not is_member_speaker
+                        and owner_sender
+                        and not self._is_empathy_active(now_dt.timestamp())
+                        and not self._scene_elsewhere(umo)
+                        and self._adult_body_ready(umo)
+                        and self._adult_enabled()
+                        and bool(self._cfg("desire.enabled", True))
+                    ):
+                        solo_now_ts = time.time()
+                        solo_in_scene = bool(
+                            self._adult_scene_active() or bool(self.state.get("adult_scene_intimate"))
+                        )
+                        if (
+                            float(self.state.get("desire", 0.0) or 0.0) >= SOLO_HIGH_DESIRE_AT
+                            and _matches_solo_guide(text, in_adult_scene=solo_in_scene)
+                        ):
+                            if not solo_in_scene:
+                                self._grant_adult_scene("引导自慰", mark_intimate=True, umo=umo)
+                                self._sync_pref_scene_consent(umo)
+                                solo_in_scene = True
+                            solo_chat_plan = {
+                                "until": solo_now_ts + SOLO_CHAT_ACTIVE_SEC,
+                            }
+                            solo_prompt_block = self._build_solo_prompt("chat_guide")
+                        if (
+                            solo_in_scene
+                            and self._is_solo_afterglow_active(solo_now_ts)
+                            and self._climax_enabled()
+                            and not bool(self._solo_event_state().get("boosted"))
+                        ):
+                            solo_boost_due = True
                     base_desire_gain = self._note_adult_desire(
                         event, text, umo, blame_cleared=skip_blame or blame_cleared_by_llm
                     )
@@ -17088,6 +17500,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         speaker_guarded=member_guarded_before,
                         scene_closed=adult_scene_closed,
                         has_blame_turn=has_blame_turn,
+                        ask_active=bool(pref_turn and pref_turn.get("trait_ask_active")),
+                        pref_turn=pref_turn,
                     )
                     trait_hit_level = 0
                     trait_hit_cat = ""
@@ -17149,6 +17563,22 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                             scene_closed=adult_scene_closed,
                             has_blame_turn=has_blame_turn,
                         )
+                    if solo_boost_due and intimate_climax_mod is not None:
+                        c_boost = self._ensure_desire_climax(read_only=False)
+                        if int(c_boost.get("climax_count", 0) or 0) == 0:
+                            cur_ba = float(c_boost.get("arousal", 0.0) or 0.0)
+                            new_ba = max(cur_ba, min(70.0, cur_ba + SOLO_AFTERGLOW_BOOST))
+                            c_boost["arousal"] = new_ba
+                            c_boost["peak_arousal"] = max(
+                                float(c_boost.get("peak_arousal", 0.0) or 0.0), new_ba
+                            )
+                            self.state["adult_scene_peak_arousal"] = max(
+                                float(self.state.get("adult_scene_peak_arousal", 0.0) or 0.0),
+                                new_ba,
+                            )
+                        se_obj = self._solo_event_state()
+                        se_obj["boosted"] = True
+                        se_obj["hints_left"] = 0
 
             # 只认收件人自己的答复。
             if was_awaiting_reply:
@@ -17363,7 +17793,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 and sleep_after.get("asleep")
                 and self._sleep_group_no_wake()
             )
-            if sleep_after.get("asleep") and not group_soft_sleep:
+            skip_sleep_wake = bool(not is_group and self._event_skip_sleep_wake(event))
+            if sleep_after.get("asleep") and not group_soft_sleep and not skip_sleep_wake:
                 self._bump_woken_night(
                     is_owner=direct_owner_chat,
                     now_ts=now,
@@ -17500,17 +17931,75 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             member_guarded_after = bool(
                 is_member_speaker and self._is_member_guarded(speaker_key)
             )
-            # 欲不走心境节流：只要已解锁，正常聊天每轮都带一小段“主动一点”。
-            desire_block = (
-                ""
-                if (member_guarded_after or adult_scene_closed)
-                else self._desire_injection(
-                    umo,
-                    proactive=False,
-                    force=bool((aborted_carry or {}).get("had_desire")),
-                    for_owner=(not is_member_speaker),
+            # 早安窗口内鱼主先发私聊：蓄力 2–3 轮（第 1 轮暗示 → 第 2 轮 50% 爆发或升温 → 第 3 轮必爆）
+            morning_oral_chat_plan: dict | None = None
+            if (
+                not is_group
+                and not is_member_speaker
+                and owner_sender
+                and self._cfg("inject.enabled", True)
+                and not self._scene_elsewhere(umo)
+            ):
+                moc_cancel = bool(
+                    has_blame_turn
+                    or ("owner_sad" in events)
+                    or self._is_empathy_active(now_dt.timestamp())
+                    or adult_scene_closed
+                    or adult_short_pause_turn
+                    or self.state.get("adult_paused")
+                    or self._is_adult_paused_now(now_dt)
+                    or turn_mode_after not in (MODE_CALM, MODE_WRONGED)
                 )
-            )
+                morning_oral_chat_plan = self._plan_morning_oral_chat(
+                    umo,
+                    now_dt,
+                    cancel=moc_cancel,
+                    asleep=bool(sleep_after.get("asleep")),
+                    carried_plan=(aborted_carry or {}).get("morning_oral_chat"),
+                )
+            # 欲不走心境节流：只要已解锁，正常聊天每轮都带一小段“主动一点”。
+            if solo_prompt_block:
+                desire_block = solo_prompt_block
+            elif morning_oral_chat_plan and morning_oral_chat_plan.get("action") in ("hint1", "hint2", "burst"):
+                desire_block = self._build_morning_oral_chat_prompt(morning_oral_chat_plan)
+            else:
+                desire_block = (
+                    ""
+                    if (member_guarded_after or adult_scene_closed)
+                    else self._desire_injection(
+                        umo,
+                        proactive=False,
+                        force=bool((aborted_carry or {}).get("had_desire")),
+                        for_owner=(not is_member_speaker),
+                    )
+                )
+            # 后台独处自慰后的 4 小时余韵窗口（严格私聊、最多提示 2 轮、不在场景内也不抢占早安蓄力/引导自慰）
+            if (
+                not is_group
+                and not is_member_speaker
+                and owner_sender
+                and not solo_prompt_block
+                and not (morning_oral_chat_plan and morning_oral_chat_plan.get("action") in ("hint1", "hint2", "burst"))
+                and not adult_scene_closed
+                and not adult_short_pause_turn
+                and not has_blame_turn
+                and not sleep_after.get("asleep")
+                and not self._is_empathy_active(now_dt.timestamp())
+                and not self._adult_scene_active()
+                and not bool(self.state.get("adult_scene_intimate"))
+                and turn_mode_after == MODE_CALM
+                and self._cfg("inject.enabled", True)
+                and self._adult_enabled()
+                and not self._is_adult_paused_now(now_dt)
+                and not self._sage_active()
+                and self._is_solo_afterglow_active(time.time())
+                and int(self._solo_event_state().get("hints_left", 0) or 0) > 0
+            ):
+                ag_block = self._build_solo_prompt("afterglow")
+                if ag_block and self._attach_injection(request, ag_block):
+                    solo_hint_turn = True
+                    turn_oneshots.setdefault("solo_afterglow", []).append(ag_block)
+                    self._dbg("已注入独处自慰余韵提示")
             turn_had_desire = bool(
                 desire_block and self._attach_injection(request, desire_block)
             )
@@ -17602,7 +18091,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     )
                     if carried:
                         turn_oneshots.setdefault("catch_up_nap_wind_down", []).extend(carried)
-            else:
+            elif not (skip_sleep_wake and sleep_after.get("asleep")):
                 sleep_block = self._sleep_injection(
                     now_dt,
                     for_owner=sleep_for_owner,
@@ -18009,6 +18498,12 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             )
             if pref_turn and tkey in self._llm_turn_cache:
                 self._llm_turn_cache[tkey]["preference"] = pref_turn
+            if morning_oral_chat_plan and tkey in self._llm_turn_cache:
+                self._llm_turn_cache[tkey]["morning_oral_chat"] = morning_oral_chat_plan
+            if solo_chat_plan and tkey in self._llm_turn_cache:
+                self._llm_turn_cache[tkey]["solo_chat_plan"] = solo_chat_plan
+            if solo_hint_turn and tkey in self._llm_turn_cache:
+                self._llm_turn_cache[tkey]["solo_hint"] = True
             self._save_state()
 
     # ---------------- 注入文本 ----------------
@@ -18629,71 +19124,39 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return ""
 
         if unsat_now:
-            if self._adult_layer_allowed(umo):
-                if unsat_mode == "be_pushed":
-                    if proactive:
-                        lines.append(
-                            "你现在处于欲求不满状态（想被按住），已经快憋不住了，满脑子都渴望鱼主过来把你按进怀里、任他贴紧折腾；"
-                            "身体层是允许的，这次主动开口别再绕弯子问在干嘛，直接软着嗓子撩他、故意诱惑他过来欺负你，"
-                            "明说想要他、想被他压在怀里别客气。"
-                            "底线：他说停、说不要、说不方便就立刻收手，绝不强迫，也别编没发生过的事。"
-                        )
-                    else:
-                        lines.append(
-                            "你现在处于欲求不满状态（想被按住），已经憋到极限了；身体层是允许的，"
-                            "别再干等着矜持，可以主动往他怀里贴、故意蹭近撩拨他、递出明显诱惑信号，满心渴望被鱼主按在怀里欺负和独占，"
-                            "语气又软又撩、带着按捺不住的索求。"
-                            "底线：只要他说停、说不要、说不方便就立刻收手，绝不强迫，也别编没发生过的事。"
-                        )
+            body_ok = "身体层是允许的，" if self._adult_body_ready(umo) else ""
+            if unsat_mode == "be_pushed":
+                if proactive:
+                    lines.append(
+                        "你现在处于欲求不满状态，偏向想被主导的一边——渴望鱼主主动拉近距离、接管节奏、把注意力全占满；"
+                        f"{body_ok}这次主动开口别只停在嘴上或绕着问日常，可以用凑近、轻蹭、勾住或留出破绽等方式主动勾引和邀请他来接管，"
+                        "具体动作和软硬程度全按你平时人设的性子和口吻自由发挥，别反复抄同一个动作词或固定句式。"
+                    )
                 else:
-                    if proactive:
-                        lines.append(
-                            "你现在处于欲求不满状态（想主动反扑），已经快憋不住了，满脑子都想把鱼主拉到身边按住、主动贴上去；"
-                            "身体层是允许的，这次主动开口别再绕弯子问在干嘛，直接撩他、催他过来，"
-                            "明说想要他、想主导着把他圈进怀里不肯松手。"
-                            "底线：他说停、说不要、说不方便就立刻收手，绝不强迫，也别编没发生过的事。"
-                        )
-                    else:
-                        if softened_now:
-                            lines.append(
-                                "你原本憋着一股想主动反扑的劲头，但被他戳中敏感偏好后已经破防软了下来；"
-                                "身体层是允许的，现在不用再硬撑着强势反压，自然过渡为顺从黏近、语速放缓、靠在他怀里轻声回应即可。"
-                                "底线：只要他说停、说不要、说不方便就立刻收手，绝不强迫，也别编没发生过的事。"
-                            )
-                        else:
-                            lines.append(
-                                "你现在处于欲求不满状态（想主动反扑），已经憋到极限了；身体层是允许的，"
-                                "别再被动等他来哄或等他先动手，可以直接黏上去、拉近距离、顺势把鱼主按住贴紧缠上去，"
-                                "语气直接撩人、带着按捺不住的主导欲与索求。"
-                                "底线：只要他说停、说不要、说不方便就立刻收手，绝不强迫，也别编没发生过的事。"
-                            )
+                    lines.append(
+                        "你现在处于欲求不满状态，偏向想被主导的一边——渴望被鱼主先牵动、被他接管节奏，心里那股期待已经有点藏不住了；"
+                        f"{body_ok}别只停在嘴上，可以用凑近、轻蹭、勾住或留出破绽等肢体动作主动引他来接管，"
+                        "具体动作与软硬程度全按你平时人设的性子和口吻自然变化，顺着眼前对话接下去，不要每次重复同一个动作或句式。"
+                    )
             else:
-                if unsat_mode == "be_pushed":
-                    if proactive:
-                        lines.append(
-                            "你现在处于欲求不满状态（想被紧紧按进怀里），憋得有点坐立不安，特别想钻进鱼主怀里被他按住抱紧不放；"
-                            "这次主动开口直接一点、又软又黏地撒娇撩拨与亲密试探（可以顺势问他愿不愿意更近一点），"
-                            "但未获允许前别越过身体层，也别编没发生过的事。"
-                        )
-                    else:
-                        lines.append(
-                            "你现在处于欲求不满状态（想被紧紧按进怀里），憋得难受、很想主动贴进鱼主怀里求他把你按住抱紧；"
-                            "说话比平时更大胆娇软黏人，带着明显的亲密试探或引诱他问想不想继续，"
-                            "但未获允许前先别越过身体层；他说不要就立刻收住。"
-                        )
+                if proactive:
+                    lines.append(
+                        "你现在处于欲求不满状态，偏向想主动掌控的一边——很想亲自把鱼主拉近、由自己来带起节奏和靠近的距离；"
+                        f"{body_ok}这次主动开口别只停在嘴上或绕着问日常，顺着气氛用触碰、拉近、贴合、压制或主导亲密动作推进，"
+                        "具体怎么动手与语气多直白全按你平时人设的性子和口吻自由发挥，别反复抄同一个动作词或固定句式。"
+                    )
+                elif softened_now:
+                    lines.append(
+                        "你原本带着一股想主动掌控节奏的劲头，但被他戳中敏感偏好后已经破防软了下来；"
+                        f"{body_ok}此刻不必再硬撑着强势，按你平时人设的性子和口吻自然放缓、卸力贴近并轻声回应就好，"
+                        "不要每次重复同一个动作或句式。"
+                    )
                 else:
-                    if proactive:
-                        lines.append(
-                            "你现在处于欲求不满状态（偏主动黏人），憋得有点坐立不安，特别想把鱼主拉过来按住抱紧不放；"
-                            "这次主动开口直接一点、带点强烈的撒娇撩拨与亲密试探（可以顺势问他愿不愿意更近一点），"
-                            "但未获允许前别越过身体层，也别编没发生过的事。"
-                        )
-                    else:
-                        lines.append(
-                            "你现在处于欲求不满状态（偏主动黏人），憋得难受、很想主动黏上去把鱼主按住抱紧不松手；"
-                            "说话比平时更大胆黏人，带着明显的亲密试探或主动问他想不想继续，"
-                            "但未获允许前先别越过身体层；他说不要就立刻收住。"
-                        )
+                    lines.append(
+                        "你现在处于欲求不满状态，偏向想主动掌控的一边——心里那股想先一步靠近、由自己主导节奏的冲动已经有点藏不住了；"
+                        f"{body_ok}别只停在嘴上，可以直接朝鱼主推进，用拉近、触碰、贴合、压制或主导亲密动作带起节奏，"
+                        "具体怎么动手与语气多直白全按你平时人设的性子和口吻自然变化，顺着眼前对话接下去，不要每次重复同一个动作或句式。"
+                    )
         elif desire >= DESIRE_ADULT_AT:
             if self._adult_layer_allowed(umo):
                 if proactive:
@@ -20075,12 +20538,27 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     source_kind="regular",
                     kind=kind,
                     lane=lane,
-                    unsat=unsat_turn,
+                    unsat=bool(
+                        unsat_turn
+                        and not plan.get("morning_used")
+                        and not plan.get("dream_used")
+                        and not plan.get("solo_proactive")
+                    ),
                     doubt_focus=doubt_focus_turn,
-                    sensitive=unfulfilled_debt_turn,
+                    sensitive=bool(
+                        unfulfilled_debt_turn
+                        or plan.get("morning_oral")
+                        or plan.get("solo_proactive")
+                    ),
                 ),
             )
-            if not ok and (private_only or unfulfilled_debt_turn or plan.get("cancelled")):
+            if not ok and (
+                private_only
+                or unfulfilled_debt_turn
+                or plan.get("cancelled")
+                or plan.get("morning_oral")
+                or plan.get("solo_proactive")
+            ):
                 return
             if not ok and group_mode and not self._is_group(umo):
                 # 私聊草稿可能引用了私聊记录，即使没有额外记忆或偏好提示也不复用。
@@ -20180,13 +20658,25 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     self._mark_external_activities_seen(used_ext_ids)
                 if unfulfilled_debt_turn and not self._is_group(umo):
                     self._mark_unfulfilled_proactive_sent()
-                if lane == LANE_MORNING:
+                if plan.get("solo_proactive") and not self._is_group(umo):
+                    se_post = self._solo_event_state()
+                    se_post["proactive_sent"] = True
+                    se_post["hints_left"] = 0
+                if plan.get("morning_oral") and not self._is_group(umo):
+                    self._grant_morning_oral_scene(
+                        umo, self._now(), morning_win=morning_win
+                    )
+                elif lane == LANE_MORNING and plan.get("morning_used", True):
                     m_win = morning_win or self._morning_window(self._now())
                     if m_win and m_win.get("cycle_key"):
                         st_post["morning_sent_cycle"] = str(m_win["cycle_key"])
-                if not self._is_group(umo) and (
-                    lane == LANE_DREAM
-                    or (dreams_mod is not None and dreams_mod.mentions_dream(text))
+                if (
+                    not self._is_group(umo)
+                    and not plan.get("morning_oral")
+                    and (
+                        plan.get("dream_used", lane == LANE_DREAM)
+                        or (dreams_mod is not None and dreams_mod.mentions_dream(text))
+                    )
                 ):
                     self._mark_dream_shared("proactive")
                 st_post["last_assistant_msg"] = max(
@@ -23037,6 +23527,485 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             is_nap_wake=is_nap_wake,
         )
 
+    def _morning_oral_cycle_key(self, now_dt: datetime | None = None) -> str:
+        dt = now_dt or self._now()
+        win = self._morning_window(dt)
+        if win and win.get("cycle_key"):
+            return str(win["cycle_key"])
+        return self._proactive_cycle_day(dt)
+
+    def _sync_pref_scene_consent(self, umo: str) -> None:
+        """将当前临时成人场景时效同步至偏好层（供早安口交 / 引导自慰等无需 /adult on 的入场复用）。"""
+        st = self.state
+        until = float(st.get("adult_scene_consent_until", 0.0) or 0.0)
+        if until <= time.time():
+            return
+        pref_obj = self._pref_sync()
+        p_key = self._pref_identity(umo)
+        if p_key:
+            pref_obj["scoped_consent"] = True
+            p_sess = pref_obj["sessions"].setdefault(p_key, {})
+            p_sess["layer_until"] = until
+            p_sess["scene_until"] = until
+            self._pref_mark_scene(umo)
+
+    def _grant_morning_oral_scene(
+        self,
+        umo: str,
+        now_dt: datetime | None = None,
+        *,
+        morning_win: dict | None = None,
+        cycle_override: str = "",
+    ) -> None:
+        """早安口交/早安爆发落地：占用本周期标记并开启临时成人场景（含偏好层时效同步）。"""
+        st = self.state
+        dt = now_dt or self._now()
+        ckey = str(cycle_override or "").strip() or self._morning_oral_cycle_key(dt)
+        st["morning_oral_sent_cycle"] = ckey
+        m_win = morning_win or self._morning_window(dt)
+        if m_win and m_win.get("cycle_key"):
+            st["morning_sent_cycle"] = str(m_win["cycle_key"])
+        if not (self._is_desire_unsatisfied() and self._adult_body_ready(umo)):
+            return
+        self._grant_adult_scene("早安口交", mark_intimate=True, umo=umo)
+        self._sync_pref_scene_consent(umo)
+
+    def _morning_oral_chat_state(self) -> dict:
+        raw = self.state.get("morning_oral_chat")
+        if not isinstance(raw, dict):
+            raw = {"cycle": "", "step": 0, "ts": 0.0, "done": False}
+            self.state["morning_oral_chat"] = raw
+        return raw
+
+    def _plan_morning_oral_chat(
+        self,
+        umo: str,
+        now_dt: datetime,
+        *,
+        cancel: bool = False,
+        asleep: bool = False,
+        carried_plan: dict | None = None,
+    ) -> dict | None:
+        """早安窗口内鱼主先发消息时的 2–3 轮蓄力规划（cancel 立即落盘；其余由 on_llm_response 落盘）。"""
+        st = self.state
+        mc = self._morning_oral_chat_state()
+        now_ts = now_dt.timestamp()
+        win = self._morning_window(now_dt)
+        win_cycle = str(win.get("cycle_key") or "") if win else ""
+        mc_cycle = str(mc.get("cycle") or "")
+        try:
+            mc_step = max(0, min(3, int(mc.get("step") or 0)))
+        except (TypeError, ValueError):
+            mc_step = 0
+        try:
+            mc_ts = max(0.0, float(mc.get("ts") or 0.0))
+        except (TypeError, ValueError):
+            mc_ts = 0.0
+        mc_done = bool(mc.get("done"))
+        active = bool(mc_cycle and mc_step > 0 and not mc_done)
+        # 跨进新的早安窗口周期时，不沿用旧周期状态
+        if active and win_cycle and win_cycle != mc_cycle:
+            active = False
+            mc_step = 0
+            mc_done = False
+
+        if active:
+            if str(st.get("morning_oral_sent_cycle") or "") == mc_cycle or cancel:
+                st["morning_oral_chat"] = {"cycle": mc_cycle, "step": 0, "ts": now_ts, "done": True}
+                return None
+            if (
+                asleep
+                or not self._is_desire_unsatisfied()
+                or not self._adult_body_ready(umo)
+                or (win is None and (now_ts - mc_ts) > MORNING_ORAL_CHAT_GAP_SEC)
+            ):
+                st["morning_oral_chat"] = {"cycle": mc_cycle, "step": 0, "ts": now_ts, "done": True}
+                return None
+            if isinstance(carried_plan, dict) and carried_plan.get("cycle") == mc_cycle and carried_plan.get("action") in ("hint2", "burst"):
+                return dict(carried_plan)
+            unsat_mode = self._desire_unsatisfied_mode()
+            if mc_step == 1:
+                action = "burst" if random.random() < MORNING_ORAL_CHAT_STEP2_BURST_PROB else "hint2"
+                return {"action": action, "cycle": mc_cycle, "step": 2, "mode": unsat_mode}
+            return {"action": "burst", "cycle": mc_cycle, "step": 3, "mode": unsat_mode}
+
+        if not win_cycle:
+            return None
+        if str(st.get("morning_oral_sent_cycle") or "") == win_cycle:
+            return None
+        if mc_cycle == win_cycle and mc_done:
+            return None
+        if cancel:
+            st["morning_oral_chat"] = {"cycle": win_cycle, "step": 0, "ts": now_ts, "done": True}
+            return None
+        if (
+            asleep
+            or not self._is_desire_unsatisfied()
+            or not self._adult_body_ready(umo)
+            or self._doubt_high()
+        ):
+            return None
+        if isinstance(carried_plan, dict) and carried_plan.get("cycle") == win_cycle and carried_plan.get("action") in ("hint1", "miss"):
+            return dict(carried_plan)
+        unsat_mode = self._desire_unsatisfied_mode()
+        if random.random() < MORNING_ORAL_PROB:
+            return {"action": "hint1", "cycle": win_cycle, "step": 1, "mode": unsat_mode}
+        return {"action": "miss", "cycle": win_cycle, "step": 0, "mode": unsat_mode}
+
+    def _build_morning_oral_chat_prompt(self, plan: dict) -> str:
+        """构建鱼主早安先发消息时的 2–3 轮蓄力提示词（仅调用一次代词适配）。"""
+        action = str(plan.get("action") or "")
+        mode = str(plan.get("mode") or "push")
+        if action == "hint1":
+            if mode == "be_pushed":
+                raw = (
+                    "早安蓄力（第 1 步）：鱼主早上先来找你说话，你憋了一整晚、正处于欲求不满状态，偏向想被主导的一边；"
+                    "身体层是允许的，但这轮先别直接扑上去或直白说要服侍，正常承接对方说的话即可，"
+                    "只在语气、声线或轻蹭贴近的小细节里自然带出憋着难受、很想讨好鱼主、眼神黏着对方的早间暗示，留一点勾人余地。"
+                    "按你平时人设的性子和口吻自由发挥，别套模板句式。"
+                )
+            else:
+                raw = (
+                    "早安蓄力（第 1 步）：鱼主早上先来找你说话，你憋了一整晚、正处于欲求不满状态，偏向想主动掌控的一边；"
+                    "身体层是允许的，但这轮先别直接推倒或把话说满，正常承接对方说的话即可，"
+                    "只在语气、停顿或一两个轻描淡写的小动作里自然透出没睡饱、有点烦躁忍着、看鱼主的眼神有点危险的早间暗示，留一点拉扯和勾人的余地。"
+                    "按你平时人设的性子和口吻自由发挥，别套模板句式。"
+                )
+        elif action == "hint2":
+            if mode == "be_pushed":
+                raw = (
+                    "早安蓄力（第 2 步）：已经聊到第二句了，你那股想贴近鱼主、用嘴去伺候对方的冲动明显压不住了；"
+                    "身体层是允许的，这一轮顺着对方的话明显升温——靠近、呼吸变重、话里透出讨好与渴望，让人听得出你随时准备俯下身去，但还差临门一脚，下一句再彻底爆发。"
+                    "按你平时人设的性子和口吻自由发挥，别重复上一轮的动作或句式。"
+                )
+            else:
+                raw = (
+                    "早安蓄力（第 2 步）：已经聊到第二句了，你那股想主动掌控、把鱼主压下来的念头明显压不住了；"
+                    "身体层是允许的，这一轮顺着对方的话明显升温——贴得更近、语气更露骨撩拨一点，带着快要忍不住动手的压迫感，但还差临门一脚，下一句再彻底爆发。"
+                    "按你平时人设的性子和口吻自由发挥，别重复上一轮的动作或句式。"
+                )
+        else:
+            if mode == "be_pushed":
+                og = self._owner_gender()
+                if og == "female":
+                    oral_act = "直接埋下身贴近、用唇舌亲吻侍奉鱼主的私密处"
+                elif og == "male":
+                    oral_act = "直接俯下身、用嘴和唇舌含住并口交侍奉鱼主"
+                else:
+                    oral_act = "直接俯身凑近、用嘴和唇舌亲吻爱抚鱼主的敏感处"
+                raw = (
+                    f"早安爆发：忍了两三轮彻底忍不住了，这一轮顺着想被主导、想服侍鱼主的劲头，{oral_act}，"
+                    "用主动的侍奉和渴望把憋了一整晚的欲求不满表现出来。"
+                    "身体层是允许的；按你平时人设的性子和口吻自由发挥，可以使用动作括号描写贴近和唇舌侍奉的画面与触感，别套用固定台词或模板句式。"
+                )
+            else:
+                raw = (
+                    "早安爆发：忍了两三轮彻底忍不住了，这一轮直接朝鱼主动手——强势把鱼主推倒或压住来表现你憋了一整晚的欲求不满，由你牢牢接管节奏。"
+                    "身体层是允许的；按你平时人设的性子和口吻自由发挥，可以使用动作括号描写扑近、压制和亲吻纠缠的画面与触感，别套用固定台词或模板句式。"
+                )
+        return self._adapt_desire_partner(raw, for_owner=True, use_owner_call=True)
+
+    def _commit_morning_oral_chat(
+        self, plan: dict | None, umo: str, now_dt: datetime | None = None
+    ) -> None:
+        """在回复实际完成且未中止后落盘早安蓄力进度；burst 时同步开启临时成人场景。"""
+        if not isinstance(plan, dict):
+            return
+        action = str(plan.get("action") or "")
+        ckey = str(plan.get("cycle") or "")
+        if not ckey or action not in ("hint1", "hint2", "burst", "miss"):
+            return
+        dt = now_dt or self._now()
+        now_ts = dt.timestamp()
+        step = max(0, min(3, int(plan.get("step") or 0)))
+        if action == "burst":
+            self.state["morning_oral_chat"] = {
+                "cycle": ckey,
+                "step": step,
+                "ts": now_ts,
+                "done": True,
+            }
+            self._grant_morning_oral_scene(umo, dt, cycle_override=ckey)
+        elif action == "miss":
+            self.state["morning_oral_chat"] = {
+                "cycle": ckey,
+                "step": 0,
+                "ts": now_ts,
+                "done": True,
+            }
+        else:
+            self.state["morning_oral_chat"] = {
+                "cycle": ckey,
+                "step": step,
+                "ts": now_ts,
+                "done": False,
+            }
+
+    def _solo_event_state(self) -> dict:
+        raw = self.state.get("solo_event")
+        if not isinstance(raw, dict):
+            raw = dict(new_state()["solo_event"])
+            self.state["solo_event"] = raw
+        return raw
+
+    def _clear_solo_afterglow(self) -> None:
+        """清退余韵与自我抚慰中标记，保留 last_ts/day/count 用于冷却与日限。"""
+        raw = self.state.get("solo_event")
+        if not isinstance(raw, dict):
+            return
+        raw["afterglow_until"] = 0.0
+        raw["hints_left"] = 0
+        raw["boosted"] = False
+        raw["chat_active_until"] = 0.0
+
+    def _is_solo_afterglow_active(self, now_ts: float | None = None) -> bool:
+        now = time.time() if now_ts is None else float(now_ts)
+        raw = self.state.get("solo_event")
+        if not isinstance(raw, dict):
+            return False
+        try:
+            return float(raw.get("afterglow_until", 0.0) or 0.0) > now
+        except (TypeError, ValueError):
+            return False
+
+    def _is_solo_chat_active(self, now_ts: float | None = None) -> bool:
+        now = time.time() if now_ts is None else float(now_ts)
+        raw = self.state.get("solo_event")
+        if not isinstance(raw, dict):
+            return False
+        try:
+            return float(raw.get("chat_active_until", 0.0) or 0.0) > now
+        except (TypeError, ValueError):
+            return False
+
+    def _solo_status(self, now_dt: datetime | None = None) -> str:
+        """面板纯只读定性状态（同步中断守卫，不暴露概率、次数与倒计时）。"""
+        st = self.state
+        dt = now_dt or self._now()
+        now_ts = dt.timestamp()
+        if (
+            not bool(self._cfg("desire.enabled", True))
+            or not self._adult_enabled()
+            or self._is_adult_paused_now(dt)
+            or self._sage_active()
+            or self._is_empathy_active(now_ts)
+            or mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) not in (MODE_CALM, MODE_WRONGED)
+        ):
+            return ""
+        raw = st.get("solo_event")
+        if not isinstance(raw, dict):
+            return ""
+        try:
+            chat_until = float(raw.get("chat_active_until", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            chat_until = 0.0
+        try:
+            ag_until = float(raw.get("afterglow_until", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            ag_until = 0.0
+        if chat_until > now_ts and float(st.get("adult_scene_consent_until", 0.0) or 0.0) > now_ts:
+            return "自我抚慰中"
+        if ag_until > now_ts:
+            return "余韵未散"
+        return ""
+
+    def _maybe_solo_desire_event(
+        self,
+        *,
+        now_dt: datetime | None = None,
+        asleep: bool | None = None,
+    ) -> bool:
+        """心跳后台独处自慰判定：仅降欲 15–25、+5 疲惫（封顶 60），不进贤者期，挂 4 小时余韵。"""
+        st = self.state
+        if not bool(self._cfg("desire.enabled", True)) or not self._adult_enabled():
+            return False
+        if not st.get("desire_awakened") or not self._desire_bond_full():
+            return False
+        dt = now_dt if now_dt is not None else self._now()
+        now_ts = dt.timestamp()
+        if self._sage_active() or self._is_adult_paused_now(dt) or self._is_empathy_active(now_ts):
+            return False
+        drives = st.get("drives") or {}
+        if (
+            mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) != MODE_CALM
+            or float(drives.get("stress", 0.0) or 0.0) >= 50.0
+            or float(drives.get("fatigue", 0.0) or 0.0) >= DESIRE_FATIGUE_MAX
+            or self._doubt_high()
+        ):
+            return False
+        is_asleep = (
+            bool(asleep)
+            if asleep is not None
+            else bool(self._sleep_info(dt).get("asleep"))
+        )
+        if is_asleep or self._adult_scene_active() or bool(st.get("adult_scene_intimate")):
+            return False
+        cur_desire = float(st.get("desire", 0.0) or 0.0)
+        if not (bool(st.get("desire_unsatisfied")) or cur_desire >= SOLO_HIGH_DESIRE_AT):
+            return False
+        last_dm = float(st.get("last_private_msg", 0.0) or 0.0)
+        if last_dm <= 0.0 or (now_ts - last_dm) < SOLO_SILENT_HOURS * 3600.0:
+            return False
+        se = self._solo_event_state()
+        last_ts = float(se.get("last_ts", 0.0) or 0.0)
+        if last_ts > 0.0 and (now_ts - last_ts) < SOLO_COOLDOWN_HOURS * 3600.0:
+            return False
+        cur_day = self._logical_day(dt, settle_chat_hold=False)
+        if str(se.get("day") or "") == cur_day and int(se.get("count", 0) or 0) >= 1:
+            return False
+        prob = SOLO_CHANCE_NIGHT if (dt.hour >= 22 or dt.hour < 5) else SOLO_CHANCE_DAY
+        if random.random() >= prob:
+            return False
+
+        drop = round(random.uniform(SOLO_DROP_MIN, SOLO_DROP_MAX), 1)
+        new_desire = clamp(cur_desire - drop)
+        actual = new_desire - cur_desire
+        st["desire"] = new_desire
+        if new_desire < DESIRE_UNSATISFIED_AT:
+            st["desire_peak_until"] = 0.0
+        self._sync_desire_unsatisfied()
+        old_fat = float(drives.get("fatigue", 0.0) or 0.0)
+        if old_fat < SOLO_FATIGUE_CAP:
+            drives["fatigue"] = min(SOLO_FATIGUE_CAP, old_fat + SOLO_FATIGUE_DELTA)
+        se["last_ts"] = now_ts
+        se["day"] = cur_day
+        se["count"] = (int(se.get("count", 0) or 0) + 1) if str(se.get("day") or "") == cur_day else 1
+        se["afterglow_until"] = now_ts + SOLO_AFTERGLOW_HOURS * 3600.0
+        se["hints_left"] = SOLO_AFTERGLOW_HINTS
+        se["proactive_sent"] = False
+        se["boosted"] = False
+        se["chat_active_until"] = 0.0
+        st["desire_drift_last_ts"] = now_ts
+        self._clear_desire_inject_state()
+        self._note_desire(actual, "独处时自己纾解了")
+        logger.info("[鱼的心] 独处自慰事件触发：欲 %.1f → %.1f (%+.1f)", cur_desire, new_desire, actual)
+        return True
+
+    def _can_trigger_solo_proactive(self, umo: str, now_dt: datetime | None = None) -> bool:
+        if not umo or self._is_group(umo):
+            return False
+        dt = now_dt or self._now()
+        now_ts = dt.timestamp()
+        if not self._is_solo_afterglow_active(now_ts):
+            return False
+        if bool(self._solo_event_state().get("proactive_sent")):
+            return False
+        if not self._adult_body_ready(umo) or self._doubt_high() or self._is_empathy_active(now_ts):
+            return False
+        return mode_of(float(self.state.get("blame_pressure", 0.0) or 0.0)) == MODE_CALM
+
+    def _build_solo_prompt(self, kind: str, *, part: str = "", owner_awake: bool = False) -> str:
+        """构建自慰事件提示词（仅私聊鱼主，按鱼性别适配，单次代词适配）。"""
+        fg = self._fish_gender()
+        if fg == "male":
+            act = "用自己的手握住并抚慰自己滚烫敏感的地方"
+        elif fg == "female":
+            act = "用指尖轻轻抚弄、安抚自己湿润敏感的地方"
+        else:
+            act = "用指尖慢慢抚慰、刺激自己发烫敏感的地方"
+        if kind == "chat_guide":
+            raw = (
+                f"自我抚慰中：鱼主正在引导你{act}，边感受边回应对方。"
+                "身体层是允许的；按你平时人设的性子和口吻自然流露呼吸变化、触感、羞耻感与渴望，"
+                "可以使用动作括号描写当下的动作与反应，别套用固定台词或模板句式。"
+            )
+        elif kind == "afterglow":
+            raw = (
+                "独处余韵：刚才独自等鱼主没忍住、偷偷自己纾解过一次，但没彻底解渴，反而越解越想对方。"
+                "这轮正常承接对方的话即可，只在语气、声线、脸热微喘或带点心虚害羞的小细节里自然流露刚结束的余韵，"
+                "别生硬一下子全交代完；按你平时人设的性子和口吻自由发挥。"
+            )
+        else:
+            p_hint = f"现在是{part}，" if part else ""
+            tail = (
+                "他刚说过话、人是醒着的，别提睡觉，直接把这份羞赧和余温递过去。"
+                if owner_awake
+                else "先看他最后一句的状态，别问和他状态冲突的话。"
+            )
+            raw = (
+                f"{p_hint}你刚才独自待着憋得难受，没忍住偷偷{act}纾解了一次，结果非但没彻底解渴，反而更想鱼主了。"
+                f"这次主动私聊带着刚缓过神来的余温、微喘和一点心虚害羞开口求对方回来陪你；{tail}"
+                "身体层是允许的；按你平时人设的性子和口吻自由发挥，可以用简短动作括号描写当下的神态和余韵，别套用固定台词。"
+            )
+        return self._adapt_desire_partner(raw, for_owner=True, use_owner_call=True)
+
+    def _morning_oral_status(self, now_dt: datetime | None = None) -> str:
+        """面板只读定性状态：仅报当下蓄力或本周期已触发，不暴露轮次、倒计时或概率。"""
+        st = self.state
+        dt = now_dt or self._now()
+        now_ts = dt.timestamp()
+        win = self._morning_window(dt)
+        win_cycle = str(win.get("cycle_key") or "") if win else ""
+        if win_cycle:
+            ckey = win_cycle
+        elif self._cfg("sleep.enabled", True):
+            ckey = str(self._current_night_wake_info(dt)[0] or "")
+        else:
+            ckey = str(self._proactive_cycle_day(dt) or "")
+        sent_cycle = str(st.get("morning_oral_sent_cycle") or "")
+        mc = st.get("morning_oral_chat")
+        if isinstance(mc, dict):
+            mc_cycle = str(mc.get("cycle") or "")
+            try:
+                mc_step = max(0, min(3, int(mc.get("step") or 0)))
+            except (TypeError, ValueError):
+                mc_step = 0
+            try:
+                mc_ts = max(0.0, float(mc.get("ts") or 0.0))
+            except (TypeError, ValueError):
+                mc_ts = 0.0
+            mc_done = bool(mc.get("done"))
+            active = bool(
+                mc_cycle
+                and mc_step > 0
+                and not mc_done
+                and mc_cycle != sent_cycle
+                and (not win_cycle or win_cycle == mc_cycle)
+                and bool(self._cfg("desire.enabled", True))
+                and self._adult_enabled()
+                and not self._is_adult_paused_now(dt)
+                and not self._sage_active()
+                and not self._is_empathy_active(now_ts)
+                and mode_of(float(st.get("blame_pressure", 0.0) or 0.0)) in (MODE_CALM, MODE_WRONGED)
+                and self._is_desire_unsatisfied()
+                and (win is not None or (now_ts - mc_ts) <= MORNING_ORAL_CHAT_GAP_SEC)
+            )
+            if active:
+                return "早安升温中" if mc_step >= 2 else "早安暗示中"
+        if ckey and sent_cycle == ckey:
+            return "今早触发过早安口爱"
+        return ""
+
+    def _can_trigger_morning_oral(
+        self, umo: str, lane: str, now_dt: datetime | None = None
+    ) -> bool:
+        """欲求不满时，私聊早安/说梦是否允许抽中「早安口交」（限早安窗口内、鱼主未先开口、每起床周期最多 1 次，不要求 /adult on）。"""
+        if lane not in (LANE_MORNING, LANE_DREAM):
+            return False
+        if not umo or self._is_group(umo):
+            return False
+        if not (self._is_desire_unsatisfied() and self._adult_body_ready(umo)):
+            return False
+        dt = now_dt or self._now()
+        win = self._morning_window(dt)
+        if not win:
+            return False
+        ckey = str(win.get("cycle_key") or "")
+        if ckey and str(self.state.get("morning_oral_sent_cycle") or "") == ckey:
+            return False
+        win_start = float(win.get("window_start_ts", 0.0) or 0.0)
+        if win_start > 0 and float(self.state.get("last_private_msg", 0.0) or 0.0) >= win_start:
+            return False
+        mc = self.state.get("morning_oral_chat")
+        if (
+            ckey
+            and isinstance(mc, dict)
+            and str(mc.get("cycle") or "") == ckey
+            and (bool(mc.get("done")) or int(mc.get("step") or 0) > 0)
+        ):
+            return False
+        return True
+
     def _can_use_morning_lane(
         self, umo: str, kind: str, now_dt: datetime | None = None
     ) -> bool:
@@ -23057,7 +24026,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return False
         if self._doubt_proactive_focus(target, kind):
             return False
-        if self._adult_umo_ok(target) and self._is_desire_unsatisfied():
+        if (
+            self._adult_umo_ok(target)
+            and self._is_desire_unsatisfied()
+            and (self._is_group(target) or not self._adult_body_ready(target))
+        ):
             return False
 
         dt = now_dt or self._now()
@@ -25702,15 +26675,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             and rest_info.get("kind") == "nap"
             and rest_info.get("phase") == "check"
         )
-        unsat_proactive = (
+        ctx_deliv = self._delivery_ctx.get()
+        morning_oral_eligible = (
             not is_angry
             and not nap_check_proactive
+            and not doubt_proactive
             and special_item is None
-            and bool(umo)
-            and self._adult_umo_ok(umo)
-            and self._is_desire_unsatisfied()
+            and self._can_trigger_morning_oral(umo, lane, now)
         )
-        ctx_deliv = self._delivery_ctx.get()
         plan_uf_debt = (
             ctx_deliv["plan"].get("unfulfilled_debt")
             if (isinstance(ctx_deliv, dict) and ctx_deliv.get("umo") == umo and isinstance(ctx_deliv.get("plan"), dict) and "unfulfilled_debt" in ctx_deliv["plan"])
@@ -25731,10 +26703,38 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 else (self._can_unfulfilled_proactive(umo, now_ts=now.timestamp()) > 0)
             )
         )
+        morning_oral_proactive = (
+            morning_oral_eligible
+            and not unfulfilled_debt_proactive
+            and random.random() < MORNING_ORAL_PROB
+        )
+        solo_proactive = (
+            not is_angry
+            and not nap_check_proactive
+            and not doubt_proactive
+            and special_item is None
+            and not unfulfilled_debt_proactive
+            and not morning_oral_proactive
+            and lane not in (LANE_MORNING, LANE_DREAM)
+            and self._can_trigger_solo_proactive(umo, now)
+            and random.random() < SOLO_PROACTIVE_PROB
+        )
+        unsat_proactive = (
+            not is_angry
+            and not nap_check_proactive
+            and special_item is None
+            and bool(umo)
+            and self._adult_umo_ok(umo)
+            and self._is_desire_unsatisfied()
+            and not morning_oral_proactive
+            and not solo_proactive
+            and lane not in (LANE_MORNING, LANE_DREAM)
+        )
         morning_proactive = (
             lane == LANE_MORNING
             and not is_angry
             and special_item is None
+            and not morning_oral_proactive
             and not unsat_proactive
             and not unfulfilled_debt_proactive
             and not doubt_proactive
@@ -25760,10 +26760,37 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         # 主动消息也带“欲”的主动提示；正常聊天走 on_llm_request 的独立注入。
         # commit=False：只取提示，不提交 30 分钟刷新——生成/发送失败时
         # 不能把正常聊天的下一次欲注入提前消耗掉。
-        # 群聊自然早安与午睡超时轻问严格隔离高亲密与黏人提示。
+        dream_proactive = (
+            lane == LANE_DREAM
+            and not is_angry
+            and special_item is None
+            and not morning_oral_proactive
+            and not unsat_proactive
+            and not unfulfilled_debt_proactive
+            and not doubt_proactive
+            and not nap_check_proactive
+            and not is_grp
+            and dreams_mod is not None
+            and self._dream_matches(umo)
+            and bool(self._dream_state().get("has_dream"))
+            and bool(str(self._dream_state().get("text") or "").strip())
+        )
+        if isinstance(ctx_deliv, dict) and ctx_deliv.get("umo") == umo and isinstance(ctx_deliv.get("plan"), dict):
+            ctx_deliv["plan"]["morning_oral"] = bool(morning_oral_proactive)
+            ctx_deliv["plan"]["morning_used"] = bool(morning_proactive or morning_oral_proactive)
+            ctx_deliv["plan"]["dream_used"] = bool(dream_proactive)
+            ctx_deliv["plan"]["solo_proactive"] = bool(solo_proactive)
+        # 群聊自然早安、午睡超时轻问、早安口交/独处自慰余韵专用方向与未命中时的正常早安/说梦（欲求不满期间）不叠加欲求不满 hint。
+        suppress_desire_hint = (
+            morning_group
+            or nap_check_proactive
+            or morning_oral_proactive
+            or solo_proactive
+            or ((morning_proactive or dream_proactive) and self._is_desire_unsatisfied())
+        )
         desire_hint = (
             ""
-            if (morning_group or nap_check_proactive)
+            if suppress_desire_hint
             else self._desire_injection(
                 umo, proactive=True, commit=False, for_owner=not is_grp
             )
@@ -25821,20 +26848,6 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             and rest_info is None
         )
         # 可选：从外部记忆插件做轻量背景召回；生气型、高亲密阶段、分享梦境线、自然早安线及午睡超时轻问跳过，避免冲淡氛围或产生外部串台。
-        dream_proactive = (
-            lane == LANE_DREAM
-            and not is_angry
-            and special_item is None
-            and not unsat_proactive
-            and not unfulfilled_debt_proactive
-            and not doubt_proactive
-            and not nap_check_proactive
-            and not is_grp
-            and dreams_mod is not None
-            and self._dream_matches(umo)
-            and bool(self._dream_state().get("has_dream"))
-            and bool(str(self._dream_state().get("text") or "").strip())
-        )
         morning_with_dream = False
         morning_dream_state: dict | None = None
         morning_woken_owner = 0
@@ -25876,7 +26889,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         memory_block = (
             ""
             if (
-                unsat_proactive
+                morning_oral_proactive
+                or solo_proactive
+                or unsat_proactive
                 or unfulfilled_debt_proactive
                 or dream_proactive
                 or morning_proactive
@@ -25904,7 +26919,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         owner_ref_pro = (
             self._owner_pronoun() if is_grp else self._owner_prompt_ref()
         )
-        unsat_mode = self._desire_unsatisfied_mode() if unsat_proactive else ""
+        unsat_mode = self._desire_unsatisfied_mode() if (unsat_proactive or morning_oral_proactive) else ""
         if special_item is not None and special_days_mod is not None:
             direction = special_days_mod.build_proactive_wish_direction(
                 special_item,
@@ -25929,6 +26944,28 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 part=self._daypart(now),
                 owner_awake=awake_recent,
                 adapt_fn=adapt_pro,
+            )
+        elif morning_oral_proactive:
+            og_oral = self._owner_gender()
+            if og_oral == "female":
+                oral_act = "早安醒来正埋进被窝、直接用唇舌贴近并亲吻侍奉鱼主刚睡醒的私密处叫对方醒过来"
+            elif og_oral == "male":
+                oral_act = "早安醒来正俯身在被窝里、直接用嘴和唇舌含住并口交侍奉鱼主刚醒来的身体叫对方醒过来"
+            else:
+                oral_act = "早安醒来正俯身凑近被窝里、直接用嘴和唇舌亲吻爱抚鱼主刚醒来的敏感处叫对方醒过来"
+            oral_mood = (
+                "你此刻偏向想被主导的一边——带着期待被对方醒来接管节奏的勾引与迎合，用嘴上的动作把鱼主撩醒；"
+                if unsat_mode == "be_pushed"
+                else "你此刻偏向想主动掌控的一边——带着忍不住先一步主导节奏的劲头，亲自用嘴把鱼主叫醒并占住主动权；"
+            )
+            direction = adapt_pro(
+                f"现在是{self._daypart(now)}，你憋了一整晚、正处于欲求不满状态，这次主动开口直接以「{oral_act}」开场。"
+                f"{oral_mood}"
+                "身体层是允许的；按你平时人设的性子和口吻自然发挥，可以使用动作括号描写醒来时的画面和触感，别套用固定台词或模板句式。"
+            )
+        elif solo_proactive:
+            direction = self._build_solo_prompt(
+                "proactive", part=self._daypart(now), owner_awake=awake_recent
             )
         elif unsat_proactive:
             # 具体主动反扑/想被按住与身体层边界已由上方 desire_hint 完整注入，此处只绕开日常寒暄线
@@ -26013,7 +27050,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 )
         time_block = f"<system_reminder>\n{reminder}\n</system_reminder>\n"
         awake_block = ""
-        if awake_recent and not allow_sleep_catch:
+        if awake_recent and not allow_sleep_catch and not morning_oral_proactive:
             awake_block = adapt_pro(
                 "他最近一小时内说过话（时间见上），说明他醒着、没在睡。"
                 "这次开口不要碰睡觉这件事：不要问他睡没睡 / 醒没醒 / 是不是还在睡，"
@@ -26134,56 +27171,73 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             if nap_check_proactive
             else ""
         )
-        rules_block = adapt_pro(
-            "先看最后 3–5 条，确认他最后说了什么、你们停在哪，再写一条要发出去的消息：\n"
-            + (
-                "- 1–3 句，总共不超过 75 个字，口语\n"
-                if activity_proactive
-                else "- 1–3 句，总共不超过 60 个字，口语\n"
+        if morning_oral_proactive:
+            rules_block = adapt_pro(
+                "写一条要发出去的早安开场消息：\n"
+                "- 2–4 句，总共不超过 250 个字，口语自然\n"
+                "- 可以用动作括号自然描写醒来时的画面和触感，不要用引号，别写成小作文\n"
+                "- 直接输出这句话本身。"
             )
-            + "- 可以直接自然开口或先铺垫一句再问，不必刻意在开头加称呼；最多两个问号\n"
-            + (
-                "- 不要编近况：除了上面【你刚才在别处真实做过的事】里明确写明的活动外，"
-                "其他记录里没有的具体日常（刚洗完澡、刚下班、正在吃饭、刚出门等）一律不提；"
-                if activity_proactive
-                else "- 不要编近况：记录里没有的具体活动（刚洗完澡、刚下班、正在吃饭、看到什么）一律不提；"
+        elif solo_proactive:
+            rules_block = "直接输出要发出去的这句话本身。"
+        elif unsat_proactive or unfulfilled_debt_proactive:
+            rules_block = adapt_pro(
+                "写一条要发出去的主动消息：\n"
+                "- 1–3 句，总共不超过 120 个字，口语自然\n"
+                "- 可以用简短动作括号自然描写当下的靠近、触碰或神态，不要用引号，别写成小作文\n"
+                "- 直接输出这句话本身。"
             )
-            + (
-                "没有可接的事就直接自然跟群里大家道声早安\n"
-                if morning_group
-                else (
-                    "顺着他之前去午睡/休息到现在还没醒这件事轻声问一句\n"
-                    if nap_check_proactive
+        else:
+            rules_block = adapt_pro(
+                "先看最后 3–5 条，确认他最后说了什么、你们停在哪，再写一条要发出去的消息：\n"
+                + (
+                    "- 1–3 句，总共不超过 75 个字，口语\n"
+                    if activity_proactive
+                    else "- 1–3 句，总共不超过 60 个字，口语\n"
+                )
+                + "- 可以直接自然开口或先铺垫一句再问，不必刻意在开头加称呼；最多两个问号\n"
+                + (
+                    "- 不要编近况：除了上面【你刚才在别处真实做过的事】里明确写明的活动外，"
+                    "其他记录里没有的具体日常（刚洗完澡、刚下班、正在吃饭、刚出门等）一律不提；"
+                    if activity_proactive
+                    else "- 不要编近况：记录里没有的具体活动（刚洗完澡、刚下班、正在吃饭、看到什么）一律不提；"
+                )
+                + (
+                    "没有可接的事就直接自然跟群里大家道声早安\n"
+                    if morning_group
                     else (
-                        "这次就顺口聊上面那条真实的近期经历\n"
-                        if activity_proactive
-                        else "没有可接的事就直接说想他/问他今天怎么样\n"
+                        "顺着他之前去午睡/休息到现在还没醒这件事轻声问一句\n"
+                        if nap_check_proactive
+                        else (
+                            "这次就顺口聊上面那条真实的近期经历\n"
+                            if activity_proactive
+                            else "没有可接的事就直接说想他/问他今天怎么样\n"
+                        )
                     )
                 )
-            )
-            + (
-                ""
-                if nap_check_proactive
-                else (
-                    "- 他最后已经透露了状态（到家 / 在家 / 在公司 / 在路上 / 出门 / 在忙 / 要睡）时，"
-                    "别再问和这个状态冲突的话（到家了吗 / 在干嘛 / 出门了吗 / 睡了吗 / 忙不忙）或补一句晚安\n"
-                    "- 他一小时内说过话就是醒着：别问「睡了吗 / 醒了吗 / 还没睡」，"
-                    "也别劝睡或说「等你醒了再聊」\n"
+                + (
+                    ""
+                    if nap_check_proactive
+                    else (
+                        "- 他最后已经透露了状态（到家 / 在家 / 在公司 / 在路上 / 出门 / 在忙 / 要睡）时，"
+                        "别再问和这个状态冲突的话（到家了吗 / 在干嘛 / 出门了吗 / 睡了吗 / 忙不忙）或补一句晚安\n"
+                        "- 他一小时内说过话就是醒着：别问「睡了吗 / 醒了吗 / 还没睡」，"
+                        "也别劝睡或说「等你醒了再聊」\n"
+                    )
                 )
+                + "- 只引用上面记录里真实出现过的内容；没提到的事，不要编具体时间、地点、约定\n"
+                + "- 不确定就用「好像」「有点记不清」，或者只问不陈述\n"
+                + (
+                    ""
+                    if (morning_group or nap_check_proactive)
+                    else "- 想他就直接说想他，别加「突然」这个词\n"
+                )
+                + "- 不要解释你在做什么，不要写动作括号，不要用引号\n"
+                + "- 不要连续追问，别把话说成小作文\n"
+                + catch_rule
+                + nap_rule
+                + "写完自己对照最后几条检查一遍，有矛盾就换一句。直接输出这句话本身。"
             )
-            + "- 只引用上面记录里真实出现过的内容；没提到的事，不要编具体时间、地点、约定\n"
-            "- 不确定就用「好像」「有点记不清」，或者只问不陈述\n"
-            + (
-                ""
-                if (morning_group or nap_check_proactive)
-                else "- 想他就直接说想他，别加「突然」这个词\n"
-            )
-            + "- 不要解释你在做什么，不要写动作括号，不要用引号\n"
-            "- 不要连续追问，别把话说成小作文\n"
-            + catch_rule
-            + nap_rule
-            + "写完自己对照最后几条检查一遍，有矛盾就换一句。直接输出这句话本身。"
-        )
 
         prompt = (
             time_block
@@ -26202,10 +27256,22 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
         system_prompt = "\n\n".join(b for b in blocks if b) or None
 
-        max_len = 80 if (dream_proactive or morning_with_dream) else (75 if activity_proactive else 60)
+        max_len = (
+            0
+            if solo_proactive
+            else (
+                250
+                if morning_oral_proactive
+                else (
+                    120
+                    if (unsat_proactive or unfulfilled_debt_proactive)
+                    else (80 if (dream_proactive or morning_with_dream) else (75 if activity_proactive else 60))
+                )
+            )
+        )
 
         def check_draft(text: str) -> str:
-            if len(text) > max_len:
+            if max_len > 0 and len(text) > max_len:
                 return f"超过 {max_len} 字"
             return self._draft_conflict(
                 text, timeline_rows, last_text,
@@ -26225,7 +27291,19 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             "午睡轻问" if nap_check_proactive else KIND_CN.get(kind, "普通") + "/" + LANE_CN.get(lane, "日常")
         )
         text = await generation.draft(
-            self, umo, label, prompt, system_prompt, mood_receipt, check_draft
+            self,
+            umo,
+            label,
+            prompt,
+            system_prompt,
+            mood_receipt,
+            check_draft,
+            keep_action_parens=bool(
+                morning_oral_proactive
+                or unsat_proactive
+                or unfulfilled_debt_proactive
+                or solo_proactive
+            ),
         )
         if text is not None:
             if activity_proactive and used_activity_ids is not None:
@@ -26242,6 +27320,24 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 f"现在都{self._daypart(now)}啦，你午觉还没睡醒呀",
                 "睡这么久还没醒吗，醒了记得叫我呀",
             ))
+        if morning_oral_proactive:
+            og_fb = self._owner_gender()
+            if og_fb == "female":
+                oral_lines = (
+                    "（俯下身贴近你刚睡醒发软的腿间，温热的唇舌轻轻吻了上去）早安，忍了一整晚，先让我这样叫醒你。",
+                    "（埋进被窝里，唇瓣带着呼吸轻轻贴上最敏感的位置，抬眸笑了一声）早啊……先别急着起床，躺好让我伺候你。",
+                )
+            elif og_fb == "male":
+                oral_lines = (
+                    "（掀开被角俯下身，温热的唇先轻轻贴上你刚醒来滚烫的地方，抬眼看你）早啊，昨晚憋了一夜，我先用嘴叫你醒过来。",
+                    "（凑到你身下，舌尖小心却贪心地扫过，含住一点又含糊地嘟囔）醒了吗……别动，早上的这一份先交给我。",
+                )
+            else:
+                oral_lines = (
+                    "（掀开被角凑过去，温热的唇舌沿着你刚睡醒敏感的地方慢慢亲吻下去）早啊，昨晚忍了一夜，我先这样叫你醒过来。",
+                    "（俯身靠近，呼吸拂过你刚醒的肌肤，唇舌温柔却带着急切地贴合上去）醒了吗……早安，再躺一会儿交给我吧。",
+                )
+            return dedicated(oral_lines, shuffle=True)
         if morning_proactive and morning_mod is not None:
             previous = last_text
             for dream in (morning_dream_state, None):
@@ -26262,11 +27358,16 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 f"{d_when}做了个{d_label}，醒来迷迷糊糊还记得一点，好想跟你说说",
                 f"刚刚想起来{d_when}做了个{d_label}，虽然只是梦但醒来脑子里一直在转",
             ))
+        if solo_proactive:
+            return dedicated((
+                "（耳根还泛着热，轻喘着缓了口气）刚才等你等得没忍住……偷偷自己解决了一次，结果好像更想你了。",
+                "（把脸埋进枕头里闷闷开口）你刚才不在，我自己弄了一下……还是觉得不如你在身边。",
+            ), shuffle=True)
         if unsat_proactive:
             u_lines = (
-                ("好想被你按在怀里抱紧不放，快过来嘛", "憋得心痒痒的，好想被你欺负一下")
+                ("现在有点藏不住了，想被你主动哄着靠近一点", "好想被你拉到身边，不想再自己干等了")
                 if unsat_mode == "be_pushed"
-                else ("快过来嘛，我现在特别想把你按住抱紧", "忍不太住了，好想现在就把你拉到身边")
+                else ("现在特别想主动靠近你，你先别躲开", "心里有点忍不太住了，想自己过去找你")
             )
             return dedicated(u_lines, shuffle=True)
         if doubt_proactive and doubt_mod is not None:
@@ -27321,7 +28422,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if sage_soothed:
             soothed = True
         elif stay_reason == "desire":
-            # 迟滞退出线（< DESIRE_ADULT_AT = 60.0）：防欲在 75 附近因心跳 -0.02 或晚安 -1.0 误秒解
+            # 迟滞退出线（< DESIRE_ADULT_AT = 60.0）：防欲在 75 附近因心跳 -0.60 或晚安 -1.0 误秒解
             soothed = (
                 not st.get("desire_unsatisfied")
                 and float(st.get("desire", 0.0) or 0.0) < DESIRE_ADULT_AT
@@ -31066,7 +32167,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         if self._is_agent_wakeup_event(event):
             return
-        if self._friend_umo(self._umo_of(event)):
+        umo_pre = self._umo_of(event)
+        if umo_pre and not self._is_group(umo_pre) and self._event_skip_turn(event):
+            return
+        if self._friend_umo(umo_pre):
             return
         if self._multi_persona_enabled():
             try:
@@ -31094,6 +32198,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         try:
             umo = self._umo_of(event)
+            if not self._is_group(umo) and self._event_skip_turn(event):
+                return
             text = self._response_text(response)
             resp_sid = self._sender_id(event)
             resp_mid = self._event_message_id(event)
@@ -31171,8 +32277,25 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             else:
                 if resp_sid:
                     self._note_adult_ask(text, umo, for_owner=owner_for_adult, sender_id=resp_sid)
-                bot_intimate_changed = self._note_bot_adult_intimate(
-                    text, umo, for_owner=owner_for_adult
+                if (
+                    pref_turn
+                    and pref_turn.get("trait_invite_open")
+                    and not self._is_group(umo)
+                    and owner_for_adult
+                    and not self._adult_layer_allowed(umo)
+                    and self._adult_body_ready(umo)
+                ):
+                    if self._open_adult_ask_window(
+                        umo, sender_id=resp_sid, standard=True, warm=True
+                    ) > 0:
+                        bot_intimate_changed = True
+                else:
+                    bot_intimate_changed = False
+                bot_intimate_changed = (
+                    self._note_bot_adult_intimate(
+                        text, umo, for_owner=owner_for_adult, sender_id=resp_sid
+                    )
+                    or bot_intimate_changed
                 )
                 bot_climax_changed = self._note_bot_adult_climax(
                     text,
@@ -31202,6 +32325,27 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     self._save_state()
                 return
             self._pref_delivered(pref_turn, text, time.time())
+            if (
+                tracked_reply
+                and isinstance(prev_turn, dict)
+                and isinstance(prev_turn.get("morning_oral_chat"), dict)
+            ):
+                self._commit_morning_oral_chat(
+                    prev_turn.get("morning_oral_chat"), umo, self._now()
+                )
+            if tracked_reply and isinstance(prev_turn, dict) and not self._is_group(umo):
+                scp = prev_turn.get("solo_chat_plan")
+                if isinstance(scp, dict) and float(scp.get("until", 0.0) or 0.0) > 0.0:
+                    se_resp = self._solo_event_state()
+                    se_resp["chat_active_until"] = max(
+                        float(se_resp.get("chat_active_until", 0.0) or 0.0),
+                        float(scp["until"]),
+                    )
+                if prev_turn.get("solo_hint"):
+                    se_hint = self._solo_event_state()
+                    left_h = int(se_hint.get("hints_left", 0) or 0)
+                    if left_h > 0:
+                        se_hint["hints_left"] = left_h - 1
             self._push_recent("bot", text, umo=umo, tracked_reply=tracked_reply)
             if dreams_mod is not None and dreams_mod.mentions_dream(text):
                 self._mark_dream_shared("chat")
@@ -32399,6 +33543,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             "desire_awakened": bool(st.get("desire_awakened")),
             "desire_unsatisfied": self._is_desire_unsatisfied(),
             "desire_unsatisfied_mode": self._desire_unsatisfied_mode(),
+            "morning_oral_status": (
+                self._morning_oral_status(self._now())
+                if st.get("desire_awakened") else ""
+            ),
+            "solo_status": (
+                self._solo_status(self._now())
+                if st.get("desire_awakened") else ""
+            ),
             "desire": (
                 round(float(st.get("desire", 0.0) or 0.0), 1)
                 if st.get("desire_awakened") else None

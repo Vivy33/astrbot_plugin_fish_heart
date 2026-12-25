@@ -1004,6 +1004,18 @@ class PreferenceRuntime:
             session.get("scene_until", 0) > now and self._adult_scene_active())
         return bool(own and self._adult_layer_allowed(umo))
 
+    def _pref_xp_inquiry_ready(self, pref, session, umo, now, *, token=None):
+        """未开 /adult on 且未进场时，仅在私聊满足身体层硬条件且已升温（欲求不满或正处试探窗）时走 inquiry_only 轻询问。"""
+        if not session or not self._pref_flags()[1] or self._is_group(umo):
+            return False
+        if self.state.get("adult_paused"):
+            return False
+        heated = bool(
+            self._is_desire_unsatisfied()
+            or (isinstance(token, dict) and token.get("trait_ask_active"))
+        )
+        return bool(heated and self._adult_body_ready(umo))
+
     def _pref_grant(self, umo, event):
         key = self._pref_identity(umo, event)
         if key and not self._is_group(umo):
@@ -1180,7 +1192,10 @@ class PreferenceRuntime:
             return False
         if token.get("xp"):
             now = time.time()
-            if not self._pref_xp(token["pref"], session, token["umo"], now):
+            if token.get("pre_consent_inquiry") and token.get("inquiry_only"):
+                if not self._pref_xp_inquiry_ready(token["pref"], session, token["umo"], now, token=token):
+                    return False
+            elif not self._pref_xp(token["pref"], session, token["umo"], now):
                 return False
             if token.get("scene_required") and not self._pref_in_scene(session, now):
                 return False
@@ -1364,6 +1379,7 @@ class PreferenceRuntime:
             full_halt=full_halt,
             short_pause=short_pause,
             group=group,
+            sender_id=self._sender_id(event),
             requested=pg.requests(interaction),
             user=text,
             interaction=interaction,
@@ -1529,6 +1545,17 @@ class PreferenceRuntime:
         if not intimate:
             contexts = _guidance_contexts(contexts, token["topic"], pause_xp, token.get("skip_comfort"))
         asleep = self._sleep_info(self._now()).get("asleep")
+        if (
+            not asleep
+            and token.get("pre_consent_inquiry")
+            and token.get("inquiry_only")
+            and self._adult_body_ready(umo)
+            and re.search(r"要不要|愿不愿意|想不想|可不可以|行不行|好不好|试试", text)
+        ):
+            self._open_adult_ask_window(
+                umo, sender_id=str(token.get("sender_id") or ""), standard=True, warm=True
+            )
+            self._save_state()
         active = xp_active if contexts[0] == "adult" else daily
         events = []
         norm_evidence = None
@@ -1734,8 +1761,9 @@ class PreferenceRuntime:
         drives = self.state["drives"]
         in_scene = self._pref_in_scene(session, now)
         xp_allowed = self._pref_xp(pref, session, umo, now)
+        xp_inquiry_ok = xp_allowed or self._pref_xp_inquiry_ready(pref, session, umo, now, token=token)
         flirt_inquiry = (
-            chat and not group and xp_allowed and not in_scene
+            chat and not group and xp_inquiry_ok and not in_scene
             and topic in ("soft", "close") and not pace.get("pause_xp")
             and not token.get("skip_comfort")
         )
@@ -1760,7 +1788,9 @@ class PreferenceRuntime:
                     and _daily_wish_matches(wish["key"], topic, None, d_ctx[0], token["user"])):
                 flirt_inquiry = False
         allow_intimacy = flirt_inquiry and topic == "close"
-        xp = xp_allowed and (in_scene or not chat or flirt_inquiry)
+        xp = (xp_allowed and (in_scene or not chat)) or flirt_inquiry
+        if flirt_inquiry and not xp_allowed:
+            token["pre_consent_inquiry"] = True
         contexts = token["contexts"]
         if chat:
             contexts = pg.scenes(token.get("user", ""), xp)
