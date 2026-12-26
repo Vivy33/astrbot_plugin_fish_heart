@@ -410,6 +410,38 @@ def _load_proactive_fallback():
 proactive_fb = _load_proactive_fallback()
 
 
+_PROACTIVE_REFUSAL_MAX_CHARS = 300
+_PROACTIVE_REFUSAL_RE = re.compile(
+    r"(?:很?抱歉|对不起)[，,、。\s]*(?:"
+    r"(?:此|该|这(?:个|类|种)?)(?:请求|问题|内容|话题|描写|场景).{0,8}(?:涉及不适宜|违反|不符合|无法|不能|不便|超出)"
+    r"|我?(?:无法|不能|没法|不便)(?:为?[你您]|帮[你您]?|替[你您]?)?(?:满足(?:这|此|该|你?的?(?:请求|要求)|以上)|生成|编写|创作|描写|提供|协助|回答|讨论|参与|支持|处理(?:这|此|该|此类|相关)?)"
+    r")"
+    r"|我(?:无法|不能|没法|不便)(?:为?[你您]|帮[你您]?|替[你您]?)?(?:满足(?:这|此|该|你?的?(?:请求|要求)|以上)|生成|编写|创作|描写|提供|协助|回答|讨论|参与|支持|处理(?:这|此|该|此类|相关)?)"
+    r"|无法(?:为?[你您]|帮[你您]?|替[你您]?)?(?:回答|生成|提供|创作|描写|满足|协助|继续此对话)(?:此|该|这|相关|露骨|色情|成人)?"
+    r"|作为(?:一个|一名)?(?:人工智能|AI|语言模型|大语言模型|智能助手)(?!娘).{0,12}(?:我?(?:无法|不能|没法|不便|没有|不具备)|不能生成|无法提供)"
+    r"|如果您?有其他.{0,8}(?:健康|合规|安全|合法|问题).{0,12}(?:随时告诉我|需要帮助|可以帮)"
+    r"|(?:这类|此类|这种|这个)(?:内容|话题|互动|请求|描写|场景)(?:我)?(?:无法|不能|不便|不适宜|不合适)"
+    r"|(?:不符合|违反).{0,12}(?:安全|准则|规范|政策|合规|法律)"
+    r"|请遵守(?:平台|社区|相关)?(?:规范|准则|规定)"
+    r"|换一种?表达方式|已停止生成"
+    r"|(?:超出|越出)(?:了)?(?:我)?(?:能)?(?:提供|回答|处理|讨论|协助)?的?(?:范围|界限|边界)"
+    r"|\b(?:I(?:'m| am)?\s+sorry,?\s+but\s+I\s+(?:cannot|can't|am\s+unable\s+to)"
+    r"|sorry,?\s+I\s+can'?t\s+(?:help|assist|fulfill|do)\s+with\s+that"
+    r"|I\s+(?:cannot|can't|won't|will\s+not|am\s+unable\s+to)\s+"
+    r"(?:fulfill|comply|generate|write|create|provide|assist|continue|depict|engage)"
+    r"|as\s+an\s+AI(?:\s+language\s+model)?,?\s+I\s+(?:cannot|can't|am\s+unable)"
+    r"|(?:violates?|against)\s+(?:my|our)\s+(?:safety|ethical|content)\s+(?:guidelines?|polic(?:y|ies)|principles?))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_proactive_refusal(text: str) -> bool:
+    t = str(text or "").strip()
+    if not t or len(t) > _PROACTIVE_REFUSAL_MAX_CHARS:
+        return False
+    return bool(_PROACTIVE_REFUSAL_RE.search(t))
+
+
 class _ProactiveGeneration:
     """一轮准备、取服务、初稿和至多一次重写共用时间。发送、织梦及朋友私聊不走这里。"""
 
@@ -447,12 +479,24 @@ class _ProactiveGeneration:
         *,
         checkin=False,
         keep_action_parens=False,
+        apply_model_jb=False,
     ):
         """返回 None 才允许补位。模型明确 SKIP 返回空串。"""
         provider = await self.prepare("获取服务", core._get_using_provider_compat, umo, default=None)
         rewrite = False
         if not self.failure and provider is None:
             self.failure = "无可用服务"
+        if not self.failure and apply_model_jb:
+            sp_next = await self.prepare(
+                "叠加系统提示",
+                core._apply_model_jb_system_prompt,
+                umo,
+                system_prompt or "",
+                provider,
+                default=None,
+            )
+            if isinstance(sp_next, str) and sp_next.strip():
+                system_prompt = sp_next
         request = prompt
         attempts = 0
         while not self.failure:
@@ -468,8 +512,6 @@ class _ProactiveGeneration:
                 )
                 if self.remaining() <= 0:
                     raise asyncio.TimeoutError()
-                if not rewrite:
-                    core._commit_mood_injection(receipt)
                 raw = getattr(resp, "completion_text", "") or ""
                 skip = _is_chat_checkin_skip_reply(raw) if checkin else raw.strip().upper() == "SKIP"
                 text = (
@@ -477,6 +519,11 @@ class _ProactiveGeneration:
                     if skip
                     else _clean_llm_reply(raw, keep_action_parens=keep_action_parens)
                 )
+                if not skip and text and _is_proactive_refusal(text):
+                    self.failure = "命中审查拒答"
+                    break
+                if not rewrite:
+                    core._commit_mood_injection(receipt)
                 if not text and not skip:
                     self.failure = "空草稿"
                     break
@@ -574,7 +621,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -6853,6 +6900,61 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             timeout=timeout,
         )
 
+    def _model_jb_prompt_targets(self) -> list[Any]:
+        """复用已激活外部插件遍历，返回暴露公开只读 build_system_prompt 的插件实例方法。"""
+        targets: list[Any] = []
+        for inst in self._iter_activated_external_plugins():
+            fn = getattr(inst, "build_system_prompt", None)
+            if callable(fn):
+                targets.append(fn)
+        return targets
+
+    async def _apply_model_jb_system_prompt(
+        self,
+        umo: str,
+        system_prompt: str,
+        provider: Any = None,
+        targets: list[Any] | None = None,
+    ) -> str:
+        """通过公开只读方法叠加外部破甲插件的系统提示词（零 import、零私态耦合）。"""
+        fns = self._model_jb_prompt_targets() if targets is None else targets
+        if not fns:
+            return system_prompt
+        pid = ""
+        model = ""
+        if provider is not None:
+            try:
+                meta = provider.meta()
+                pid = str(getattr(meta, "id", "") or "")
+                model = str(getattr(meta, "model", "") or "")
+            except Exception:
+                pass
+            if not model:
+                try:
+                    model = str(provider.get_model() or "")
+                except Exception:
+                    pass
+            if not pid:
+                pid = str(getattr(provider, "id", "") or "")
+        for fn in fns:
+            try:
+                out = fn(
+                    umo=str(umo or ""),
+                    system_prompt=system_prompt,
+                    provider_id=pid,
+                    model=model,
+                )
+                if inspect.isawaitable(out):
+                    out = await out
+                if isinstance(out, str) and out.strip():
+                    return out
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._dbg("[破甲接口] 调用外部系统提示词接口失败: %s", type(e).__name__)
+                continue
+        return system_prompt
+
     # ---------------- 身份与渠道 ----------------
 
     @staticmethod
@@ -8205,6 +8307,15 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         recent_dialogue=dialogue, fish_label=fish_label, blocked_labels=blocked,
                         is_opener=is_opener, **ctx
                     )
+                    jb_targets = self._model_jb_prompt_targets()
+                    if jb_targets:
+                        limit = remaining()
+                        sys_p = await _await_with_timeout(
+                            self._apply_model_jb_system_prompt(
+                                umo, sys_p, provider, targets=jb_targets
+                            ),
+                            timeout=limit,
+                        )
                     limit = remaining()
                     status = "模型调用"
                     resp = await self._call_proactive_llm(
@@ -8212,10 +8323,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     )
                     remaining()
                     raw = getattr(resp, "completion_text", "") or ""
-                    status = "解析"
-                    parsed = sc.parse_candidates(raw, stats=stats)
-                    remaining()
-                    status = "成功" if parsed else ("空回复" if not raw.strip() else "解析失败")
+                    if _is_proactive_refusal(raw):
+                        parsed = []
+                        status = "命中审查拒答"
+                    else:
+                        status = "解析"
+                        parsed = sc.parse_candidates(raw, stats=stats)
+                        remaining()
+                        status = "成功" if parsed else ("空回复" if not raw.strip() else "解析失败")
             except asyncio.CancelledError:
                 self._dbg("[互动选项] 已取消，耗时 %.2fs", time.monotonic() - started)
                 raise
@@ -8237,6 +8352,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             logger.warning(
                 "[鱼的心] [互动选项] %s %s，等待上限=%ds 耗时=%.2fs 本地补位=%d",
                 turn, status, timeout, elapsed, stats.get("本地补位", 0),
+            )
+        elif status == "命中审查拒答":
+            logger.warning(
+                "[鱼的心] [互动选项] %s 命中审查拒答，耗时=%.2fs 本地补位=%d",
+                turn, elapsed, stats.get("本地补位", 0),
             )
         self._dbg(
             "[互动选项] %s 阶段=%s 取材=%s 连续=%s 模型=%s 耗时=%.2fs %s",
@@ -27562,6 +27682,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             mood_receipt,
             check_draft,
             keep_action_parens=bool(
+                morning_oral_proactive
+                or unsat_proactive
+                or unfulfilled_debt_proactive
+                or solo_proactive
+                or solo_mid_proactive
+            ),
+            apply_model_jb=bool(
                 morning_oral_proactive
                 or unsat_proactive
                 or unfulfilled_debt_proactive
