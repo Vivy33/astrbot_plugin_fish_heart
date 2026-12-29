@@ -128,13 +128,15 @@ def _uri_to_path(ref: str) -> str:
     if not s.lower().startswith("file://"):
         return s
     try:
-        from urllib.parse import unquote, urlparse
+        from urllib.parse import urlparse
         from urllib.request import url2pathname
 
         parsed = urlparse(s)
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             return ""
-        return url2pathname(unquote(parsed.path))
+        # url2pathname 自带解码。提前展开 %23 会把路径里的 # 当成片段起点，
+        # 也会把文件名中原样存在的 %xx 解码两遍。
+        return url2pathname(parsed.path)
     except Exception:
         return ""
 

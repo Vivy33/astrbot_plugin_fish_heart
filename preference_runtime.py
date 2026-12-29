@@ -515,6 +515,10 @@ async def _value(obj):
     return await obj if inspect.isawaitable(obj) else obj
 
 
+def _bump_revision(session):
+    session["revision"] = session.get("revision", 0) + 1
+
+
 def _reset_temporary(session):
     for field in ("pending", "wish", "consent", "asked_until", "scene_until", "layer_until",
                   "scene_at", "contexts", "context_at"):
@@ -720,7 +724,7 @@ class PreferenceRuntime:
 
     def _pref_cancel(self, pref, session=None, *, refusing=False, changed_kinds=None):
         for who in (pref.get("sessions", {}).values() if session is None else [session]):
-            who["revision"] = who.get("revision", 0) + 1
+            _bump_revision(who)
         for run in list(self._pref_runs.values()):
             if run["pref"] is pref and (session is None or run["session"] is session):
                 if changed_kinds is not None and run["kind"] not in changed_kinds:
@@ -751,19 +755,29 @@ class PreferenceRuntime:
             pending.pop("ambiguous", None)
             pending.pop("ambiguous_level", None)
 
-    async def _pref_shutdown(self):
+    def _pref_prepare_shutdown(self):
+        """在退出保存前同步清理待复核项。保留任务集合供异步收尾等待。"""
+        if not self._pref_live:
+            return
         self._pref_live = False
         self._pref_pacing.clear()
+        remaining = set(self._pref_tasks)
         for run in list(self._pref_runs.values()):
+            remaining.difference_update(run["tasks"])
             self._pref_drop(run)
         self._pref_initializing.clear()
-        tasks = list(self._pref_tasks)
-        for task in tasks:
+        for task in remaining:
             task.cancel()
+
+    async def _pref_shutdown(self):
+        self._pref_prepare_shutdown()
+        tasks = tuple(self._pref_tasks)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _pref_schedule(self, callback, *args):
+        if not self._pref_live:
+            return None
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -2009,6 +2023,8 @@ class PreferenceRuntime:
 
     # 一个运行中的场次只属于一个私聊。日常复核与高亲密片段分开。
     def _pref_fragment(self, token, role, ids, text):
+        if not self._pref_live:
+            return
         session = token["session"]
         pending = session["pending"]
         choices = pending.get("ambiguous", ()) if role == "user" else ()
@@ -2161,13 +2177,34 @@ class PreferenceRuntime:
                 changed = True
         return changed
 
-    def _pref_reset(self):
-        for channel in list(self._pref_pacing):
-            if channel[0] == self._pref_mode():
-                del self._pref_pacing[channel]
-        pref = self.state.get("preferences")
+    def _pref_prepare_reset(self):
+        """只构造候选档的偏好。保存失败时，原会话和在途任务仍然有效。"""
+        pref = copy.deepcopy(self.state.get("preferences"))
         if pref:
-            self._pref_cancel(pref)
             for session in pref.get("sessions", {}).values():
+                # 对齐 _pref_cancel 的会话版本，不在准备阶段碰运行态。
+                _bump_revision(session)
                 _reset_temporary(session)
         return pref
+
+    def _pref_finish_reset(self, old_state):
+        """主档提交后在原人格上下文取消旧任务，保留其他人格的节奏和会话。"""
+        mode = self._pref_mode()
+        for channel in list(self._pref_pacing):
+            if channel[0] == mode:
+                del self._pref_pacing[channel]
+        pref = old_state.get("preferences")
+        if pref:
+            self._pref_cancel(pref)
+            # 新档使用独立偏好对象，下一轮不能再把旧对象当成刚切走的人格。
+            for umo, previous in list(self._pref_routes.items()):
+                if previous is pref:
+                    del self._pref_routes[umo]
+            for session in pref.get("sessions", {}).values():
+                _reset_temporary(session)
+
+    def _pref_reset(self):
+        """保留原地重置偏好的调用方式。整档重置须先准备、提交再清理。"""
+        state = self.state
+        self._pref_finish_reset(state)
+        return state.get("preferences")

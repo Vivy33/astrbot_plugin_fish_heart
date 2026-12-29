@@ -216,14 +216,23 @@ class GroupScenes:
             return False
         if batch.get("options") and sc.typed_selections(text, batch["options"]):
             return True
+        if joined and self._social_group(umo):
+            # 参与过不代表每一句都是续接。保留明确的场内短句，日常同形词和转述仍按场外处理。
+            text = self._group_entry_text(text)
+            if not text.strip("，,。！!；;？?…"):
+                return False
         if re.search(r"我(?:喜欢|偏爱|想让|希望|更想)", text) and pg.invitation_keys(text, True):
             return True
-        if self._has_affirmative_adult_phrase(text, invites):
-            return True
-        if self._match_intimate_desire_tier(
-                self._normalize_intimate_action_text(text), in_adult_scene=True,
-                alias_re=self._fish_alias_regex(), exclude_wish_future=True):
-            return True
+        if self._social_group(umo) and not joined:
+            if self._group_explicit_entry(text):
+                return True
+        else:
+            if self._has_affirmative_adult_phrase(text, invites):
+                return True
+            if self._match_intimate_desire_tier(
+                    self._normalize_intimate_action_text(text), in_adult_scene=True,
+                    alias_re=self._fish_alias_regex(), exclude_wish_future=True):
+                return True
         if re.fullmatch(r"(?:我也?(?:想要?|要|来)?(?:加入|参与|参加|接着演|继续剧情)|继续剧情|接着演)[吧啦。！!]*", text):
             return True
         if joined and self._is_scene_reactive(text):
@@ -253,6 +262,28 @@ class GroupScenes:
                 return True
         return False
 
+    @staticmethod
+    def _group_direct_text(text):
+        """引号外的转述、假设和翻译指令可能用逗号分隔，作用到本句结束。"""
+        raw = re.sub(r"\s+", "", text or "")
+        raw = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|‘[^’]*’', "…", raw)
+        return re.sub(
+            r"(?:^|(?<=[，,。！!；;？?]))(?:"
+            r"(?:如果|假如|假设|要是|举例|比如|听说|有人说|(?:请|帮我|请帮我)?翻译)"
+            r"|[^，,。！!；;？?]{1,12}(?:[：:]|说(?:过|道)?[，,]|说(?=我想|我要)))"
+            r"[^。！!；;？?]*", "…", raw,
+        )
+
+    @classmethod
+    def _group_scene_refusal(cls, text):
+        """已在场的本人明确拒绝当前动作。引用、条件句和问句不算。"""
+        raw = cls._group_direct_text(text)
+        return any(re.fullmatch(
+            r"(?:我|请你?|你)?(?:现在|真的|已经|先)?(?:不想|不愿意|不要|不许|拒绝|别|不)"
+            r"(?:再|继续)?(?:(?:和|跟|与)[你我])?(?:亲热|亲亲?|接吻|吻|碰|做爱|缠绵|继续)"
+            r"(?:一下)?[你我]?[了吧啊呀…]*", part
+        ) for part in re.split(r"[，,。！!；;]", raw))
+
     def _group_turn_context(self, event, umo, raw, forwarded, picked):
         key = self._choice_key(umo)
         allowed = self._group_participant(event, umo)
@@ -267,11 +298,13 @@ class GroupScenes:
         here = bool(self.state.get("adult_scene_umo") and not self._scene_elsewhere(umo)
                     and self._adult_group_allowed(umo))
         joined = self._sender_id(event) in self._group_actors.get(key, ())
+        refusal = bool(here and joined and not muted and not selected
+                       and self._social_group(umo) and self._group_scene_refusal(raw))
         advance = selected or (not muted and not self._scene_elsewhere(umo)
                                and self._group_input(umo, raw, joined=joined))
         preserve_turn = False
         if here and not selected:
-            if not forwarded and self._is_adult_stop(re.sub(r"\s+", "", raw)):
+            if refusal or (not forwarded and self._is_adult_stop(re.sub(r"\s+", "", raw))):
                 advance = False
                 muted = not allowed
             elif not (joined and (self._is_soft_exit(raw) or self._finish_match_kind(raw))):
@@ -281,7 +314,7 @@ class GroupScenes:
                 muted = muted or not advance or busy or live_claim(self._intimate_pending_choices.get(key)) is not None
         spectator = here and muted and self._adult_scene_in_progress_for_choices(umo)
         return {"muted": muted, "selected": selected, "spectator": spectator, "preserve_turn": preserve_turn,
-                "advance": advance and not muted, "rev": self._intimate_choice_rev.get(key, 0)}
+                "refusal": refusal, "advance": advance and not muted, "rev": self._intimate_choice_rev.get(key, 0)}
 
     def _group_script_prompt(self, request, umo, blocks):
         ctx = self._group_turn.get() or {}
@@ -291,6 +324,9 @@ class GroupScenes:
             if (not self._cfg("inject.enabled", True) or not self.state.get("adult_scene_umo")
                     or self._scene_elsewhere(umo) or self.state.get("adult_paused")
                     or ctx["rev"] != self._intimate_choice_rev.get(key, 0)):
+                return
+            if self._social_group(umo):
+                self._attach_injection(request, "【本群场景·旁观】这位群友在场外聊天，只接眼前的话题，保持朋友间的分寸。场景进度保持原样。")
                 return
             block = "【本群场景·旁观】延续本群当前的高亲密氛围和语气，自然回应闲聊、调侃或提问。"
             if script:

@@ -77,9 +77,47 @@ def _scoped(rows, umo, now):
     return sorted(valid, key=_stamp)
 
 
-def _quiet_since(rows, group):
+def group_conversation(rows, umo, now):
+    """只接本群近六小时的真人发言。旧档无会话归属的片段不能拿来公开续聊。"""
+    return [r for r in _scoped(rows, umo, now)
+            if r.get("r") in ("owner", "other") and str(r["t"]).strip()]
+
+
+def group_scene(rows, umo, now):
+    # 在话题判定内平等看待每位发言人，仍按 author 区分谁提出了勿扰或恢复。
+    people = [dict(r, r="owner", author=r.get("author") or r.get("who") or r["r"])
+              for r in group_conversation(rows, umo, now)]
+    return recent_scene(people, umo, now, group=True)
+
+
+def group_suggestions(scene):
+    """只延续有公开话题依据的闲聊。没把握就留白。"""
+    return {
+        "游戏": ("说到游戏，大家更喜欢组队还是单排？", "最近有什么适合一起玩的游戏吗？"),
+        "影视": ("最近有什么值得追的剧或者电影吗？", "大家看剧会攒到完结再看吗？"),
+        "创作": ("有点好奇，大家灵感来了会先记在哪儿？",),
+        "吃饭": ("说到吃的，大家有什么百吃不腻的菜吗？",),
+        "点心": ("点心的话，大家站甜口还是咸口？",),
+    }.get(scene.name, ())
+
+
+def group_personal_appeal(text):
+    """仅拦广播中直接向某个人索求亲昵或抱怨冷落的短句，保留普通问候和转述。"""
+    body = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|‘[^’]*’', "…", text)
+    return bool(re.search(
+        r"(?:^|[，,。.！!？?~～…；;：:\n（）()【】*])\s*(?:"
+        r"(?:早安|早上好|晚安)?(?:亲爱的|老公|老婆|宝贝|宝宝)(?:早安|晚安)?|"
+        r"(?:亲爱的|老公|老婆|宝贝|宝宝)?(?:我?(?:也|有点|好|很|特别|真的)?想你|"
+        r"我?(?:只|最|真的)?(?:爱你|喜欢你)|我?(?:也|好)?想(?:要|和你)?(?:抱抱你?|亲亲你?|贴贴)|"
+        r"(?:轻轻|一把)?(?:吻住你|亲了亲你|扑进你怀里|钻进你怀里)|"
+        r"你?(?:怎么|为什么)(?:又|都|还|一直)?不(?:理我|回我)|"
+        r"(?:来|快来?|能不能)?(?:陪陪我|抱抱我|亲亲我|跟我贴贴|给我(?:一个)?抱抱)))"
+        r"(?:[了呀啊嘛啦呢吧吗哦哇呐哟噢]|好不好|一下)*(?:[，,。.！!？?~～…；;（）()【】*❤💕\s]|$)", body.strip()
+    ))
+
+
+def _quiet_senders(rows, group, paused):
     # 联系意愿独立于话题。TA 的收尾、旁人插话和“等我忙完了”都不代表本人已恢复。
-    paused = {}
     for row in rows:
         if row.get("r") != ("owner" if group else "user"):
             continue
@@ -95,7 +133,29 @@ def _quiet_since(rows, group):
                 paused.pop(author, None)
             elif _STOP.search(text) and not _OTHER.search(text.removeprefix("你")):
                 paused[author] = _stamp(row)
-    return max(paused.values(), default=0.0)
+    return paused
+
+
+def _quiet_since(rows, group):
+    return max(_quiet_senders(rows, group, {}).values(), default=0.0)
+
+
+def group_quiet_requests(records, now, row=None):
+    """保留仍在六小时内的勿扰请求。消息被其他聊天挤出短流水后，仍由本人解除。"""
+    live = [item for item in records if isinstance(item, dict)
+            and isinstance(item.get("author"), str) and isinstance(item.get("umo"), str)
+            and 0 < _stamp(item) <= now and now - _stamp(item) <= 21600] if isinstance(records, list) else []
+    if row and row.get("author"):
+        author = row["author"]
+        target = row["umo"]
+        same = {author: _stamp(item) for item in live
+                if item["umo"] == target and item["author"] == author}
+        current = _quiet_senders([dict(row, r="owner")], True, dict(same))
+        if current != same:
+            live = [item for item in live if item["umo"] != target or item["author"] != author]
+            if current:
+                live.append(dict(umo=target, author=author, ts=current[author]))
+    return live[-64:]
 
 
 def quiet_requested(rows, umo, now, *, group=False) -> bool:

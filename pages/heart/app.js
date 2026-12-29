@@ -43,6 +43,8 @@
   let SELECTED_PERSONA_ID = readSavedPersonaId();
   let CURRENT_PERSONA = null;
   let LOAD_SEQ = 0;
+  let STATE_LOADING = false;
+  let PERSONA_REV = 0;
 
   const FX = window.FishHeartFX || null;
   const AUTO_REFRESH_MS = 18000;
@@ -753,6 +755,167 @@
     return [label, text, tip];
   }
 
+  // 说明放在卡片外，避免被主动说话卡片的滚动区裁掉。刷新时复用按钮，保留键盘焦点。
+  const groupButton = document.createElement("button");
+  groupButton.type = "button";
+  groupButton.className = "chip group-chip";
+  const groupTip = document.createElement("div");
+  groupTip.id = "groupModeTip";
+  groupTip.className = "group-tip";
+  groupTip.hidden = true;
+  groupTip.tabIndex = -1;
+  groupTip.setAttribute("role", "tooltip");
+  groupButton.setAttribute("aria-describedby", groupTip.id);
+  groupButton.setAttribute("aria-pressed", "false");
+  document.body.appendChild(groupTip);
+
+  function groupModeChip(cfg, preview) {
+    const style = cfg.group_style;
+    const social = style === "social";
+    const special = style === "owner_special";
+    const on = cfg.group_everyone === true;
+    const named = on && (social || special || style === "free");
+    const name = social ? "群友日常" : special ? "鱼主特别" : "自由亲密";
+    const scope = named ? [style, cfg.group_owner_distinct === true, preview].join("/") : "";
+    if (scope !== groupButton.dataset.scope) groupTip.scrollTop = 0;
+    groupButton.dataset.scope = scope;
+    groupTip.replaceChildren();
+    const line = (tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      groupTip.appendChild(el);
+      return el;
+    };
+    if (typeof cfg.group_everyone !== "boolean") {
+      line("strong", "暂时无法读取群友模式。");
+      return ["群友模式", "未知", groupButton];
+    }
+    if (!named) {
+      // 老面板可能已经启用三档却没有返回档位和实际倍率，不猜测。
+      line("strong", on ? "群友模式已开启" : "群友模式已关闭");
+      line("p", on ? "暂时无法读取相处方式和倍率。" : "普通群聊沿用原有的情绪感知设置。");
+      return ["群友模式", on ? "开" : "关", groupButton];
+    }
+
+    line("strong", name);
+    if (preview) line("small", preview);
+    line("p", social ? "普通群聊里，TA 把大家都当朋友，聊天不增减亲密和依恋。"
+      : special ? "普通群聊里，只有鱼主能影响亲密和依恋，其他群友按朋友相处。"
+      : "普通群聊里，鱼主和群友都能影响亲密和依恋。");
+
+    const separate = !social && cfg.group_owner_distinct === true;
+    const values = [cfg.group_scale, cfg.group_negative_scale, cfg.group_channel_weight, cfg.group_member_factor];
+    if (separate) values.push(cfg.group_owner_scale, cfg.group_owner_negative_scale);
+    if ((!social && typeof cfg.group_owner_distinct !== "boolean")
+        || !values.every(n => Number.isFinite(n) && n >= 0)
+        || Math.abs(cfg.group_scale - cfg.group_channel_weight * cfg.group_member_factor) > Number.EPSILON) {
+      line("small", "暂时无法读取当前倍率。");
+      return ["群聊", name, groupButton];
+    }
+    if (!social && !separate) line("p", "暂未认出鱼主，所有人都按群友计算。");
+    // 只消除浮点尾数，保留长时间未互动时的小数和零权重。
+    const num = n => String(Number(n.toPrecision(15)));
+    const grid = line("div", "");
+    grid.className = "group-rates";
+    const row = (tag, ...cells) => cells.forEach(text => {
+      const cell = document.createElement(tag);
+      cell.textContent = text;
+      grid.appendChild(cell);
+    });
+    row("span", preview ? "倍率预览" : "当前基础倍率", "正向", "负向");
+    if (separate) row("b", "鱼主", "×" + num(cfg.group_owner_scale), "×" + num(cfg.group_owner_negative_scale));
+    row("b", separate ? "群友" : "所有人", "×" + num(cfg.group_scale), "×" + num(cfg.group_negative_scale));
+    line("small", `群友正向 = 群聊权重 ${num(cfg.group_channel_weight)} × 群友强度 ${num(cfg.group_member_factor)}`);
+    line("small", "权重随近期互动变化。念头奖励和安抚进度另算。");
+    line("small", "私聊和高亲密权限照旧。");
+    return ["群聊", name, groupButton];
+  }
+
+  let groupTipPinned = false;
+  let groupTipTimer;
+  let groupFocusFrame;
+  function showGroupTip() {
+    if (!groupButton.isConnected || groupButton.hidden) return;
+    const r = groupButton.getBoundingClientRect();
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const right = Math.min(document.documentElement.clientWidth, left + (view?.width || window.innerWidth));
+    const bottom = Math.min(window.innerHeight, top + (view?.height || window.innerHeight));
+    const clip = groupButton.closest(".proactive-scroll").getBoundingClientRect();
+    if (r.bottom <= Math.max(top, clip.top) || r.top >= Math.min(bottom, clip.bottom)
+        || r.right <= left || r.left >= right) {
+      hideGroupTip();
+      return;
+    }
+    groupTip.hidden = false;
+    groupTip.style.maxWidth = Math.max(0, right - left - 16) + "px";
+    // 横屏上下都放不下时，留在空间更大的一侧，说明内部可滚动，避免覆盖按钮反复触发移出。
+    // 直接测完整内容，临时解除限高会让正在阅读的滚动位置归零。
+    const above = r.top - top - 16, below = bottom - r.bottom - 16;
+    const up = groupTip.scrollHeight + 2 > below && above > below;
+    groupTip.style.maxHeight = Math.max(0, up ? above : below) + "px";
+    const w = groupTip.offsetWidth, h = groupTip.offsetHeight;
+    groupTip.style.left = Math.max(left + 8, Math.min((r.left + r.right - w) / 2, right - w - 8)) + "px";
+    groupTip.style.top = (up ? r.top - h - 8 : r.bottom + 8) + "px";
+  }
+
+  function hideGroupTip() {
+    clearTimeout(groupTipTimer);
+    cancelAnimationFrame(groupFocusFrame);
+    groupTipPinned = false;
+    groupButton.setAttribute("aria-pressed", "false");
+    groupTip.hidden = true;
+    groupTip.scrollTop = 0;
+  }
+  // 刷新、缩放和滚动只重新定位；只有再次进入或主动展开才撤销延迟关闭。
+  function openGroupTip() {
+    clearTimeout(groupTipTimer);
+    showGroupTip();
+  }
+  groupButton.addEventListener("pointerenter", e => { if (e.pointerType !== "touch") openGroupTip(); });
+  groupTip.addEventListener("pointerenter", () => clearTimeout(groupTipTimer));
+  for (const el of [groupButton, groupTip]) {
+    el.addEventListener("pointerleave", e => {
+      if (e.pointerType !== "touch" && !groupTipPinned) {
+        clearTimeout(groupTipTimer);
+        groupTipTimer = setTimeout(hideGroupTip, 180);
+      }
+    });
+    el.addEventListener("focusout", e => {
+      if (e.relatedTarget !== groupButton && e.relatedTarget !== groupTip) hideGroupTip();
+    });
+  }
+  groupButton.addEventListener("focus", () => {
+    if (groupButton.matches(":focus-visible")) groupFocusFrame = requestAnimationFrame(() => {
+      if (document.activeElement === groupButton) openGroupTip();
+    });
+  });
+  groupButton.addEventListener("keydown", e => {
+    if (!groupTip.hidden && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      groupTip.scrollTop += e.key === "ArrowDown" ? 40 : -40;
+    }
+  });
+  groupButton.addEventListener("click", () => {
+    if (groupTipPinned) return hideGroupTip();
+    groupTipPinned = true;
+    groupButton.setAttribute("aria-pressed", "true");
+    openGroupTip();
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!groupTip.hidden && !groupButton.contains(e.target) && !groupTip.contains(e.target)) hideGroupTip();
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") hideGroupTip(); });
+  document.addEventListener("scroll", e => {
+    if (!groupTip.hidden && e.target.contains(groupButton)) showGroupTip();
+  }, true);
+  function repositionGroupTip() {
+    if (!groupTip.hidden) showGroupTip();
+  }
+  window.addEventListener("resize", repositionGroupTip);
+  window.visualViewport?.addEventListener("resize", repositionGroupTip);
+  window.visualViewport?.addEventListener("scroll", repositionGroupTip);
+
   function renderProactive(d) {
     const cfg = d.config || {};
     const cooldown = d.proactive_cooldown_sec != null
@@ -837,6 +1000,10 @@
     const silentCap = cfg.silent_cap || 7;
     const joyGain = Math.round(d.daily_gain?.joy || 0);
     const joyCap = cfg.daily_cap?.joy || 0;
+    const groupPreview = !d.enabled ? "鱼心已暂停，当前不结算。"
+      : mp.removed ? "该人格已移除，以下为存档预览。"
+      : mp.uninitialized ? "该人格尚未互动，以下为初始预览。"
+      : mp.dormant ? "该人格正在休眠，以下为当前设置预览。" : "";
     const chips = [
       [
         "冷却/上限",
@@ -854,13 +1021,7 @@
         `最后一条对话 ${minIdle} 分钟内不主动发消息`,
       ],
       sleepScheduleChip(d),
-      [
-        "群友模式",
-        cfg.group_everyone ? "开" : "关",
-        cfg.group_everyone
-          ? `群友模式已开启｜正情绪：你 ×${cfg.group_owner_scale ?? 1} / 群友 ×${cfg.group_scale ?? 0.5}；负情绪：群友 ×${cfg.group_negative_scale ?? 0.35} / 你 ×${cfg.group_owner_negative_scale ?? 0.5}`
-          : "群友模式已关闭",
-      ],
+      groupModeChip(cfg, groupPreview),
       [
         "念头",
         d.thought_enabled ? `开 · +${thoughtPush}` : "关",
@@ -880,16 +1041,20 @@
       ],
     ];
     const box = $("chips");
-    box.replaceChildren();
-    chips.forEach(([k, v, tip]) => {
-      const s = document.createElement("span");
-      s.className = "chip";
+    chips.forEach(([k, v, tip], index) => {
+      const grouped = tip === groupButton;
+      const s = grouped ? groupButton : document.createElement("span");
+      if (!grouped) s.className = "chip";
       const val = document.createElement("b");
       val.textContent = v;
-      s.append(document.createTextNode(`${k} `), val);
-      if (tip) s.title = tip;
-      box.appendChild(s);
+      s.replaceChildren(document.createTextNode(`${k} `), val);
+      if (!grouped && tip) s.title = tip;
+      const old = box.children[index];
+      if (!old) box.appendChild(s);
+      else if (old !== s) old.replaceWith(s);
     });
+    groupButton.hidden = false;
+    if (!groupTip.hidden) showGroupTip();
 
     // 她"现在为什么安静 / 能不能开口"——把三个闸门直白讲出来
     const p = P();
@@ -2070,6 +2235,12 @@
       ? String((d.persona && d.persona.id) || SELECTED_PERSONA_ID || "")
       : "__single__";
     const isPersonaSwitch = LAST_RENDERED_PERSONA_KEY !== "" && LAST_RENDERED_PERSONA_KEY !== personaKey;
+    if (isPersonaSwitch) {
+      // 自动刷新也可能因目录变化回到默认人格。
+      PERSONA_REV++;
+      hideGroupTip();
+      groupButton.hidden = true;
+    }
     LAST_RENDERED_PERSONA_KEY = personaKey;
     LAST_RENDER_DATA = d;
     const diffInfo = FX
@@ -2123,6 +2294,9 @@
   }
 
   function fail(msg) {
+    PERSONA_REV++;
+    hideGroupTip();
+    groupButton.hidden = true;
     clearPreferenceWishes();
     renderActivePreferences(null);
     renderInject(null, true);
@@ -2177,9 +2351,14 @@
 
   async function load(opts) {
     const seq = ++LOAD_SEQ;
+    STATE_LOADING = true;
+    const requestedId = SELECTED_PERSONA_ID;
     const uiPrefsSeqAtStart = { ...UI_PREFS_KEY_SEQ };
     const switching = !!(opts && opts.switching);
     if (switching) {
+      PERSONA_REV++;
+      hideGroupTip();
+      groupButton.hidden = true;
       clearPreferenceWishes();
       renderActivePreferences(null);
       renderInject(null, true);
@@ -2193,7 +2372,7 @@
 
       if (VIEW && (typeof VIEW.apiGet === "function" || typeof VIEW.apiPost === "function")) {
         syncTheme(VIEW);
-        data = await fetchState(SELECTED_PERSONA_ID);
+        data = await fetchState(requestedId);
       } else if (typeof window.__FISH_HEART_DEMO__ === "object") {
         data = window.__FISH_HEART_DEMO__; // 本地预览
       } else {
@@ -2208,6 +2387,16 @@
       }
       const payload = data && data.data ? data.data : data;
       if (!payload || !payload.drives) throw new Error("返回数据里没有驱动数值");
+      if (payload.multi_persona) {
+        const currentId = String(payload.persona?.id || "").trim();
+        const ids = new Set((Array.isArray(payload.personas) ? payload.personas : [])
+          .map(item => String(item?.id || "").trim()));
+        // 旧桥接可能忽略参数，返回目录中的另一个人格。只有目标确实离开目录时才接受默认回退。
+        if (!currentId || (requestedId && currentId !== requestedId
+            && (ids.has(requestedId) || !ids.has(currentId)))) {
+          throw new Error("未能读取所选人格的状态，请重试或重新选择人格。");
+        }
+      }
       render(payload, { uiPrefsSeqAtStart });
     } catch (e) {
       if (seq !== LOAD_SEQ) return;
@@ -2221,7 +2410,10 @@
       }
       fail(msg);
     } finally {
-      if (seq === LOAD_SEQ && pickerWrap) pickerWrap.removeAttribute("aria-busy");
+      if (seq === LOAD_SEQ) {
+        STATE_LOADING = false;
+        if (pickerWrap) pickerWrap.removeAttribute("aria-busy");
+      }
     }
   }
 
@@ -2238,24 +2430,35 @@
     }, text.length > 22 ? 3200 : 2200);
   }
 
+  function personaReady() {
+    return !$("grid").hidden && $("personaSelectWrap")?.getAttribute("aria-busy") !== "true"
+      && (!MULTI_PERSONA || activePersonaIdForApi() === String(CURRENT_PERSONA?.id || "").trim());
+  }
+
   async function tick() {
+    if (!personaReady()) return;
+    const revision = PERSONA_REV;
+    const tickPersonaId = activePersonaIdForApi();
+    const current = () => revision === PERSONA_REV && personaReady() && tickPersonaId === activePersonaIdForApi();
     const btn = $("btnTick");
     btn.disabled = true;
     if (FX) FX.triggerHeartPulse();
     try {
       if (!VIEW) VIEW = await waitForBridge();
+      if (!current()) return;
       if (!VIEW || typeof VIEW.apiPost !== "function") throw new Error("当前环境不支持调用");
-      const tickPersonaId = MULTI_PERSONA
-        ? (SELECTED_PERSONA_ID || (CURRENT_PERSONA && CURRENT_PERSONA.id) || "")
-        : "";
       const tickBody = tickPersonaId ? { persona_id: tickPersonaId } : {};
       const res = await VIEW.apiPost(API_TICK, tickBody);
+      if (!current()) return;
       if (res && res.ok === false) {
         throw new Error(res.error || "心跳失败");
       }
       const rdata = (res && res.data && typeof res.data === "object")
         ? res.data
         : (res && typeof res === "object" ? res : {});
+      if ((rdata.multi_persona || rdata.persona?.id) && String(rdata.persona?.id || "").trim() !== tickPersonaId) {
+        throw new Error("心跳返回的人格与当前选择不一致，请刷新面板。");
+      }
       const sent = !!(res && (res.just_sent || rdata.just_sent));
       const uninitializedSkip = !!(res && (res.uninitialized_skip || rdata.uninitialized_skip));
       const dormantSkipProactive = !!(res && (res.dormant_skip_proactive || rdata.dormant_skip_proactive));
@@ -2299,7 +2502,7 @@
       }
       await load();
     } catch (e) {
-      toast(`操作失败：${e.message || e}`);
+      if (current()) toast(`操作失败：${e.message || e}`);
     } finally {
       btn.disabled = false;
     }
@@ -2771,6 +2974,7 @@
   }
 
   function openWallpaperEditor() {
+    if (!personaReady()) return;
     const modal = $("wpModal");
     const backdrop = $("wpBackdrop");
     const btn = $("btnWallpaper");
@@ -3074,9 +3278,7 @@
   }
 
   function openIdentityEditor() {
-    if (ID_EDITOR.saving || WP_EDITOR.saving) return;
-    const pickerWrap = $("personaSelectWrap");
-    if (pickerWrap && pickerWrap.getAttribute("aria-busy") === "true") return;
+    if (!personaReady() || ID_EDITOR.saving || WP_EDITOR.saving) return;
     if (WP_EDITOR.open) closeWallpaperEditor(true);
     ID_EDITOR.open = true;
     ID_EDITOR.fishGender = IDENTITY.fish_gender || "female";
@@ -3807,7 +4009,8 @@
   }
 
   function canAutoRefresh() {
-    return !document.hidden && !$("grid").hidden && !WP_EDITOR.saving && !WP_EDITOR.open && !ID_EDITOR.saving && !ID_EDITOR.open;
+    // 慢请求可能跨过轮询周期。用户仍可主动刷新或再次切换人格。
+    return !STATE_LOADING && !document.hidden && !$("grid").hidden && !WP_EDITOR.saving && !WP_EDITOR.open && !ID_EDITOR.saving && !ID_EDITOR.open;
   }
 
   function stopAutoRefresh() {

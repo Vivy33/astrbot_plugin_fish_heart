@@ -17,11 +17,12 @@ import inspect
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 try:
     from astrbot.api import logger
@@ -539,6 +540,23 @@ def wake_from_dormant(state: dict[str, Any], now_ts: float | None = None) -> boo
         if old_pro > 0.0:
             shifted = min(now, old_pro + paused_sec)
             state["last_proactive"] = shifted
+            wait_start = old_pro
+            # 群广播可能晚于仍在等回复的私聊。休眠冻结两只时钟，惩罚只看私聊。
+            if state.get("awaiting_since"):
+                try:
+                    start = float(state["awaiting_since"])
+                except (ValueError, TypeError, OverflowError):
+                    start = 0.0
+                if 0 < start <= old_pro:
+                    wait_start = start
+                    shifted = min(now, start + paused_sec)
+                    state["awaiting_since"] = shifted
+                else:
+                    state.pop("awaiting_since", None)
+            # 晾私聊的去重标记就是等待起点。只迁移本次已结算的标记。
+            meta = state.get("doubt_meta")
+            if isinstance(meta, dict) and meta.get("dm_ignore_caught_ts") == wait_start:
+                meta["dm_ignore_caught_ts"] = shifted
             elapsed = now - shifted
             if elapsed < 6.0 * 3600.0:
                 state["penalized_6h"] = False
@@ -565,26 +583,103 @@ def _read_json_dict(path: str) -> dict[str, Any]:
     return raw
 
 
-def _atomic_write_json(path: str, data: dict[str, Any]) -> None:
-    tmp = path + ".tmp"
+class CommitResult(NamedTuple):
+    """只表示主档提交结论。辅助文件失败不能把已提交改成失败。"""
+
+    status: str
+    auxiliary_failed: bool = False
+
+    @property
+    def committed(self) -> bool:
+        return self.status == "committed"
+
+    @property
+    def unknown(self) -> bool:
+        return self.status == "unknown"
+
+
+_WriteGuard = Callable[[], bool] | None
+_FileStamp = tuple[int, int, int, int]
+
+
+def _allowed(can_write: _WriteGuard) -> bool:
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        return can_write is None or bool(can_write())
     except Exception:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
+        return False
+
+
+def _file_present(path: str) -> bool:
+    """只把明确不存在视作缺档，不能吞掉权限、目录错误等。"""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def state_has_history(path: str) -> bool:
+    """主档缺失时查找备份、隔离痕迹。目录无法检查时由上层处理读保护。"""
+    if _file_present(path + ".bak") or _file_present(path + ".bak.pending"):
+        return True
+    prefix = os.path.basename(path) + ".corrupt-"
+    try:
+        return any(name.startswith(prefix) for name in os.listdir(os.path.dirname(path) or "."))
+    except FileNotFoundError:
+        return False
+
+
+def _quarantine_path(path: str) -> str:
+    base = path + ".corrupt-" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest = base
+    i = 0
+    while _file_present(dest):
+        i += 1
+        dest = f"{base}_{i:02d}"
+    return dest
+
+
+def _write_temporary(path: str, payload: bytes, *, sync: bool = False) -> str:
+    """同目录独占临时文件，不复用旧版 .tmp，也不清除别人的临时文件。"""
+    f = tempfile.NamedTemporaryFile(dir=os.path.dirname(path) or ".", delete=False)
+    try:
+        with f:
+            if f.write(payload) != len(payload):
+                raise OSError("临时文件写入不完整")
+            if sync:
+                f.flush()
+                os.fsync(f.fileno())
+        return f.name
+    except Exception:
+        _remove_temp(f.name)
         raise
+
+
+def _remove_temp(tmp: str) -> None:
+    try:
+        os.remove(tmp)
+    except Exception:
+        pass
+
+
+def _replace_auxiliary(path: str, payload: bytes, can_write: _WriteGuard) -> bool:
+    if not _allowed(can_write):
+        return False
+    tmp = _write_temporary(path, payload)
+    try:
+        if not _allowed(can_write):
+            return False
+        os.replace(tmp, path)
+        return True
+    finally:
+        _remove_temp(tmp)
 
 
 def state_backup_for_read(path: str) -> str:
     """兼容旧版 0.5.9 遗留的 .bak.pending：主档原子替换移走 .tmp 后优先读取它。"""
     backup = path + ".bak"
     pending = backup + ".pending"
-    if os.path.isfile(pending) and not os.path.exists(path + ".tmp"):
+    if _file_present(pending) and not _file_present(path + ".tmp"):
         return pending
     return backup
 
@@ -612,38 +707,154 @@ def _file_has_legacy_residue(
         return False
 
 
-def persist_cleaned_state_files(path: str, cleaned_state: dict[str, Any]) -> bool:
+def persist_cleaned_state_files(
+    path: str, cleaned_state: dict[str, Any], *, can_write: _WriteGuard = None
+) -> bool:
     """主动清理旧版个人喜好/限制残留后，同步刷新主档与 .bak 并删除 .bak.pending。"""
+    result = commit_cleaned_state_files(path, cleaned_state, can_write=can_write)
+    return result.committed and not result.auxiliary_failed
+
+
+def commit_cleaned_state_files(
+    path: str, cleaned_state: dict[str, Any], *, can_write: _WriteGuard = None,
+    primary_guard: _WriteGuard = None,
+) -> CommitResult:
+    """只有替换主档前才检查旧主档签名。提交后刷新备份使用正常写入权。"""
+    result = commit_state_file(
+        path, cleaned_state, can_write=can_write, skip_next_bak=True, primary_guard=primary_guard,
+    )
+    if not result.committed:
+        return result
     try:
-        _atomic_write_json(path, cleaned_state)
-        _atomic_copy_file(path, path + ".bak")
-        cleanup_legacy_pending_backup(path)
-        return True
+        if not _atomic_copy_file(path, path + ".bak", can_write=can_write):
+            return CommitResult("committed", True)
+        if _file_present(path + ".bak.pending"):
+            if not _allowed(can_write) or not cleanup_legacy_pending_backup(path):
+                return CommitResult("committed", True)
+        return result
     except Exception as exc:
         logger.warning("[鱼的心] 主动清理旧版偏好存档失败: %s", _fmt_exc(exc))
-        return False
+        return CommitResult("committed", True)
 
 
-def _atomic_copy_file(src_path: str, dst_path: str) -> bool:
-    if not os.path.exists(src_path):
+def _atomic_copy_file(
+    src_path: str, dst_path: str, *, can_write: _WriteGuard = None
+) -> bool:
+    if not _allowed(can_write):
         return False
-    dst_tmp = dst_path + ".tmp"
     try:
         with open(src_path, "rb") as sf:
             payload = sf.read()
         if not payload:
             return False
-        with open(dst_tmp, "wb") as df:
-            df.write(payload)
-        os.replace(dst_tmp, dst_path)
-        return True
+        return _replace_auxiliary(dst_path, payload, can_write)
     except Exception:
-        try:
-            if os.path.exists(dst_tmp):
-                os.remove(dst_tmp)
-        except OSError:
-            pass
         return False
+
+
+def _read_bytes_or_missing(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+_committing_paths: set[str] = set()
+
+
+def commit_state_file(
+    path: str,
+    candidate: dict[str, Any],
+    *,
+    can_write: _WriteGuard = None,
+    skip_next_bak: bool = False,
+    require_backup: bool = True,
+    reset: bool = False,
+    primary_guard: _WriteGuard = None,
+) -> CommitResult:
+    """目录属主负责实例互斥。这里仅防同一事件循环中的同步回调重入同一主档。"""
+    try:
+        path = os.fspath(path)
+        key = os.path.normcase(os.path.realpath(path))
+    except (OSError, TypeError, ValueError):
+        return CommitResult("failed")
+    if key in _committing_paths:
+        return CommitResult("failed")
+    _committing_paths.add(key)
+    try:
+        return _commit_state_file(path, candidate, can_write, skip_next_bak, require_backup, reset, primary_guard)
+    finally:
+        _committing_paths.discard(key)
+
+
+def _commit_state_file(
+    path: str, candidate: dict[str, Any], can_write: _WriteGuard,
+    skip_next_bak: bool, require_backup: bool, reset: bool, primary_guard: _WriteGuard,
+) -> CommitResult:
+    """只有主档替换调用本身异常时，才需比较新旧原始字节。"""
+    failed = CommitResult("failed")
+    if not isinstance(candidate, dict) or not _allowed(can_write):
+        return failed
+    auxiliary_failed = False
+    try:
+        payload = json.dumps(candidate, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        old = _read_bytes_or_missing(path)
+        if not _allowed(can_write):
+            return failed
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = _write_temporary(path, payload, sync=True)
+    except Exception as exc:
+        logger.warning("[鱼的心] 主档提交准备失败: %s", _fmt_exc(exc))
+        return failed
+
+    try:
+        if old is not None:
+            if reset and not skip_next_bak:
+                try:
+                    skip_next_bak = not isinstance(json.loads(old.decode("utf-8")), dict)
+                except ValueError:
+                    skip_next_bak = True
+            if reset and skip_next_bak:
+                # 显式重置受保护/损坏的档案时先另存原始字节，不能拿它覆盖好备份。
+                if not _replace_auxiliary(_quarantine_path(path), old, can_write):
+                    return failed
+            elif not skip_next_bak:
+                try:
+                    copied = _atomic_copy_file(path, path + ".bak", can_write=can_write)
+                except Exception:
+                    copied = False
+                if not copied:
+                    if require_backup or reset:
+                        return failed
+                    auxiliary_failed = True
+        # 临时文件同步、隔离和备份都可能耗时。最后一次核对必须紧邻主档替换。
+        if not _allowed(can_write) or not _allowed(primary_guard):
+            return failed
+        try:
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                actual = _read_bytes_or_missing(path)
+            except Exception:
+                return CommitResult("unknown")
+            if actual == old:
+                return failed
+            if actual != payload:
+                return CommitResult("unknown")
+    except Exception as exc:
+        logger.warning("[鱼的心] 主档替换前备份失败: %s", _fmt_exc(exc))
+        return failed
+    finally:
+        _remove_temp(tmp)
+
+    # 走过提交点，即使有待清理的辅助文件也不能反转成功结论。
+    try:
+        if not skip_next_bak and old is not None and not auxiliary_failed and _file_present(path + ".bak.pending"):
+            auxiliary_failed = not (_allowed(can_write) and cleanup_legacy_pending_backup(path))
+    except Exception:
+        auxiliary_failed = True
+    return CommitResult("committed", auxiliary_failed)
 
 
 class PersonaStore:
@@ -656,6 +867,7 @@ class PersonaStore:
         normalize_fn: Callable[[dict[str, Any]], dict[str, Any]],
         corrupt_keep: int = STATE_CORRUPT_KEEP,
         has_legacy_residue_fn: Callable[[Any], bool] | None = None,
+        can_write: _WriteGuard = None,
     ) -> None:
         self.data_dir = str(data_dir)
         self.personas_dir = os.path.join(self.data_dir, "personas")
@@ -663,13 +875,23 @@ class PersonaStore:
         self._new_state_fn = new_state_fn
         self._normalize_fn = normalize_fn
         self._has_legacy_residue_fn = has_legacy_residue_fn
+        self._can_write = can_write
         self._corrupt_keep = max(1, int(corrupt_keep or STATE_CORRUPT_KEEP))
 
         self._states: dict[str, dict[str, Any]] = {}
+        # 人格解析会让出事件循环。只让换根使旧命令失效，绝不把普通保存算成重置。
+        self._generation = 0
+        self._replaced_at: dict[str, int] = {}
         self._display_names: dict[str, str] = {}
         self._io_blocked: set[str] = set()
-        self._io_block_logged: set[str] = set()
         self._skip_next_bak: set[str] = set()
+        self._existing_migration_targets: set[str] = set()
+        self._migration_unknown = False
+        self._index_io_blocked = False
+        self._index_stamp: tuple[int, int, int, int] | None = None
+        # 清洗时可能只有文件名，尚无可还原的人格 ID。按真实主档路径封锁。
+        self._unknown_paths: set[str] = set()
+        self._primary_stamps: dict[str, _FileStamp] = {}
         self._index: dict[str, Any] = self._load_index()
 
     # ---------------- 内部路径与索引 ----------------
@@ -707,6 +929,10 @@ class PersonaStore:
     def _normalize_index(self, raw: dict[str, Any]) -> dict[str, Any]:
         idx = self._empty_index()
         idx["legacy_migrated_to"] = normalize_persona_id(raw.get("legacy_migrated_to"))
+        if not idx["legacy_migrated_to"] and (
+            raw.get("legacy_migration_uncertain") or raw.get("legacy_migrated_to") != ""
+        ):
+            idx["legacy_migration_uncertain"] = True
         try:
             idx["legacy_migrated_at"] = float(raw.get("legacy_migrated_at", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -755,22 +981,63 @@ class PersonaStore:
 
     def _load_index(self) -> dict[str, Any]:
         """纯读加载 `index.json`（不创建目录或文件）；损坏时尝试从 `index.json.bak` 恢复。"""
+        damaged = False
         for candidate in (self.index_path, self.index_path + ".bak"):
-            if not os.path.isfile(candidate):
-                continue
             try:
                 raw = _read_json_dict(candidate)
-                return self._normalize_index(raw)
-            except Exception:
+                index = self._normalize_index(raw)
+            except FileNotFoundError:
                 continue
-        return self._empty_index()
+            except ValueError:
+                damaged = True
+                continue
+            except Exception as exc:
+                # 即使旧备份可读，也不能拿它覆盖本次未读到的有效主索引。
+                self._index_io_blocked = True
+                logger.warning("[鱼的心] 人格索引读取失败，本实例暂停写索引: %s", _fmt_exc(exc))
+                continue
+            if candidate == self.index_path:
+                self._remember_index()
+            elif not index["legacy_migrated_to"]:
+                index["legacy_migration_uncertain"] = True
+            return index
+
+        index = self._empty_index()
+        try:
+            existing = any(".json" in name for name in os.listdir(self.personas_dir))
+        except FileNotFoundError:
+            existing = False
+        except OSError:
+            self._index_io_blocked = True
+            existing = True
+        if damaged or existing:
+            # 旧版人格主档可能没有来源标记。索引重建也不能把来源不明变成“从未迁移”。
+            index["legacy_migration_uncertain"] = True
+        return index
+
+    def _remember_index(self) -> None:
+        try:
+            self._index_stamp = self._stamp(self.index_path)
+        except OSError:
+            self._index_io_blocked = True
 
     def _save_index(self) -> bool:
+        if self._index_io_blocked or not _allowed(self._can_write):
+            return False
         try:
             os.makedirs(self.personas_dir, exist_ok=True)
-            if os.path.isfile(self.index_path):
-                _atomic_copy_file(self.index_path, self.index_path + ".bak")
-            _atomic_write_json(self.index_path, self._index)
+            payload = json.dumps(self._index, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+            if self._index_stamp is not None:
+                previous = self._index_stamp
+                self._remember_index()
+                if self._index_io_blocked or previous != self._index_stamp:
+                    self._index_io_blocked = True
+                    return False
+                if not _atomic_copy_file(self.index_path, self.index_path + ".bak", can_write=self._can_write):
+                    return False
+            if not _replace_auxiliary(self.index_path, payload, self._can_write):
+                return False
+            self._remember_index()
             return True
         except Exception as e:
             logger.warning("[鱼的心] 保存人格索引 index.json 失败: %s", _fmt_exc(e))
@@ -823,53 +1090,127 @@ class PersonaStore:
 
     # ---------------- 坏档留档与容灾 ----------------
 
-    def _quarantine_corrupt_file(self, path: str, pid: str) -> str:
-        """把损坏的档案移走留档为 `<stem>.json.corrupt-YYYYmmdd_HHMMSS` 并裁剪历史份数。"""
-        if not os.path.exists(path):
-            return ""
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        base_corrupt = f"{path}.corrupt-{stamp}"
-        corrupt_path = base_corrupt
-        idx = 1
-        while os.path.exists(corrupt_path):
-            corrupt_path = f"{base_corrupt}_{idx:02d}"
-            idx += 1
+    def _quarantine_corrupt_file(
+        self, path: str, pid: str | None, expected: _FileStamp
+    ) -> tuple[str, _FileStamp | None] | None:
+        """返回隔离件名称和预期主档签名。移走后应当缺档，复制后仍应是原坏档。"""
+        if not _allowed(self._can_write) or path in self._unknown_paths:
+            return None
+        try:
+            corrupt_path = _quarantine_path(path)
+            if self._stamp(path) != expected:
+                return None
+        except OSError:
+            return None
 
-        saved = False
         try:
             os.replace(path, corrupt_path)
-            saved = True
         except OSError:
             try:
-                with open(path, "rb") as sf, open(corrupt_path, "wb") as df:
-                    df.write(sf.read())
-                saved = True
-                self._skip_next_bak.add(pid)
+                with open(path, "rb") as sf:
+                    if not _replace_auxiliary(corrupt_path, sf.read(), self._can_write):
+                        return None
+                if self._stamp(path) != expected:
+                    return None
+                remaining = expected
+                if pid:
+                    # 复制留档后原坏档仍在。跳过备份时也须核对读取前的签名。
+                    self._primary_stamps[pid] = expected
+                    self._skip_next_bak.add(pid)
             except OSError as ce:
                 logger.warning(
-                    "[鱼的心] 留档损坏的人格状态失败 (%s): %s", pid, _fmt_exc(ce)
+                    "[鱼的心] 留档损坏的人格状态失败 (%s): %s", pid or os.path.basename(path), _fmt_exc(ce)
                 )
-                return ""
+                return None
+        else:
+            if _file_present(path):
+                return None
+            remaining = None
+            if pid:
+                self._primary_stamps.pop(pid, None)
 
-        if saved:
-            try:
-                parent = os.path.dirname(path) or "."
-                prefix = os.path.basename(path) + ".corrupt-"
-                old_files = sorted(
-                    f for f in os.listdir(parent) if f.startswith(prefix)
-                )
-                excess = len(old_files) - self._corrupt_keep
-                for fname in old_files[: max(0, excess)]:
-                    try:
-                        os.remove(os.path.join(parent, fname))
-                    except OSError:
-                        pass
-            except OSError:
-                pass
-            return os.path.basename(corrupt_path)
-        return ""
+        try:
+            parent = os.path.dirname(path) or "."
+            prefix = os.path.basename(path) + ".corrupt-"
+            old_files = sorted(
+                f for f in os.listdir(parent) if f.startswith(prefix)
+            )
+            excess = len(old_files) - self._corrupt_keep
+            for fname in old_files[: max(0, excess)]:
+                try:
+                    if not _allowed(self._can_write):
+                        break
+                    os.remove(os.path.join(parent, fname))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return os.path.basename(corrupt_path), remaining
 
     # ---------------- 老档无损迁移 ----------------
+
+    def _normalize_stored(self, raw: dict[str, Any], *, recovered: bool = False) -> dict[str, Any]:
+        # 归一化可能就地删除字段，或返回全新的字典。来源证据须先提取再保留。
+        has_mark = "_legacy_migration" in raw
+        mark = raw.get("_legacy_migration")
+        recovered = recovered or "_storage_recovered" in raw
+        loaded = self._normalize_fn(raw)
+        if not isinstance(loaded, dict):
+            raise ValueError("normalize_fn 返回非 dict")
+        if recovered:
+            loaded["_storage_recovered"] = True
+        if has_mark:
+            loaded["_legacy_migration"] = mark
+        return loaded
+
+    def _recover_migration_target(self) -> str:
+        """仅在将要首次迁移且索引无记录时查证，不能按新的默认人格重复复制。"""
+        try:
+            names = set(os.listdir(self.personas_dir))
+        except FileNotFoundError:
+            return ""
+        found = ""
+        for name in names:
+            if name == "index.json" or name.startswith("index.json."):
+                continue
+            stem, sep, suffix = name.partition(".json")
+            if not sep:
+                continue
+            if suffix:
+                if (suffix in (".bak", ".bak.pending") or suffix.startswith(".corrupt-")) and stem + sep not in names:
+                    raise ValueError("仅有备份或隔离文件，无法确认迁移来源")
+                continue
+            path = os.path.join(self.personas_dir, name)
+            if path in self._unknown_paths:
+                raise ValueError("主档写入结果不明")
+            raw = _read_json_dict(path)
+            if "_legacy_migration" not in raw:
+                continue
+            mark = raw["_legacy_migration"]
+            pid = normalize_persona_id(mark.get("target")) if isinstance(mark, dict) else ""
+            if not pid or mark.get("source") != "state.json" or path != self.state_path_for(pid) or found:
+                raise ValueError("迁移来源或目标冲突")
+            found = pid
+        return found
+
+    def _record_migration(self, pid: str, display_name: str = "") -> None:
+        now = time.time()
+        self._index.pop("legacy_migration_uncertain", None)
+        self._index["legacy_migrated_to"] = pid
+        self._index["legacy_migrated_at"] = now
+        try:
+            self._upsert_index_persona(pid, display_name, now_ts=now)
+            if not _file_present(self.bak_path_for(pid)) and not _atomic_copy_file(
+                self.state_path_for(pid), self.bak_path_for(pid), can_write=self._can_write
+            ):
+                logger.warning("[鱼的心] 迁移主档已提交，备份尚未生成")
+        except Exception as exc:
+            logger.warning("[鱼的心] 迁移主档已提交，辅助文件需修复: %s", _fmt_exc(exc))
+        try:
+            if not self._save_index():
+                logger.warning("[鱼的心] 迁移主档已提交，索引尚待修复")
+        except Exception as exc:
+            logger.warning("[鱼的心] 迁移主档已提交，索引更新失败: %s", _fmt_exc(exc))
 
     def migrate_legacy_if_needed(
         self,
@@ -886,18 +1227,29 @@ class PersonaStore:
 
         绝不删除、移动或修改原 `state.json`，确保关回单心模式可无缝回退。
         """
-        if self._index.get("legacy_migrated_to"):
+        if (not _allowed(self._can_write) or self._migration_unknown or self._index_io_blocked
+                or self._index.get("legacy_migrated_to")):
             return False
 
         pid = self._canon_id(target_persona_id)
         target_path = self.state_path_for(pid)
-        if os.path.exists(target_path):
+        if not legacy_state_path or self.is_io_blocked(pid) or pid in self._existing_migration_targets:
             return False
-
-        if not legacy_state_path or not os.path.isfile(legacy_state_path):
-            return False
-
         try:
+            if not _file_present(legacy_state_path):
+                return False
+            migrated = self._recover_migration_target()
+            if migrated:
+                self._record_migration(migrated)
+                return False
+            if self._index.get("legacy_migration_uncertain"):
+                self._migration_unknown = True
+                return False
+            if (_file_present(target_path) or state_has_history(target_path)
+                    or pid in self._states or pid in self._index.get("personas", {})):
+                # 该目标已有独立档，重复进入加载流程时无需反复全盘扫描。
+                self._existing_migration_targets.add(pid)
+                return False
             raw = _read_json_dict(legacy_state_path)
         except Exception as e:
             logger.warning(
@@ -906,42 +1258,80 @@ class PersonaStore:
             return False
 
         try:
-            normalized = self._normalize_fn(raw)
-            if not isinstance(normalized, dict):
-                return False
+            normalized = self._normalize_stored(raw)
+            normalized["_legacy_migration"] = {"source": "state.json", "target": pid}
         except Exception as e:
             logger.warning(
                 "[鱼的心] 归一化旧版 state.json 失败，跳过多人格迁移: %s", _fmt_exc(e)
             )
             return False
 
-        try:
-            os.makedirs(self.personas_dir, exist_ok=True)
-            _atomic_write_json(target_path, normalized)
-            _atomic_copy_file(target_path, self.bak_path_for(pid))
-        except Exception as e:
-            logger.warning(
-                "[鱼的心] 写入迁移人格档案失败 (%s): %s", pid, _fmt_exc(e)
-            )
+        result = commit_state_file(target_path, normalized, can_write=self._can_write)
+        if result.unknown:
+            self._migration_unknown = True
+            self._unknown_paths.add(target_path)
+        if not result.committed:
             return False
 
-        now = time.time()
         self._states[pid] = normalized
-        self._io_blocked.discard(pid)
-        self._io_block_logged.discard(pid)
-        self._skip_next_bak.discard(pid)
-
+        self._remember_primary(pid)
         dname = self._fallback_name(pid, display_name)
         self._display_names[pid] = dname
-        self._index["legacy_migrated_to"] = pid
-        self._index["legacy_migrated_at"] = now
-        self._upsert_index_persona(
-            pid, dname, now_ts=now, dormant=False, dormant_since=0.0
-        )
-        self._save_index()
+        self._record_migration(pid, dname)
         return True
 
     # ---------------- 按人格读写与容灾 ----------------
+
+    @staticmethod
+    def _stamp(path: str) -> _FileStamp:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def _primary_matches(self, path: str, pid: str | None, expected: _FileStamp | None) -> bool:
+        """None 明确表示应当缺档。不能因跳过备份而放弃主档保护。"""
+        try:
+            matches = not _file_present(path) if expected is None else self._stamp(path) == expected
+            if matches:
+                return True
+        except OSError:
+            pass
+        if pid:
+            self._io_blocked.add(pid)
+        return False
+
+    def _remember_primary(self, pid: str) -> None:
+        try:
+            self._primary_stamps[pid] = self._stamp(self.state_path_for(pid))
+        except OSError:
+            self._io_blocked.add(pid)
+
+    def inspect_state(self, persona_id: str) -> tuple[dict[str, Any] | None, str]:
+        """只读核对唯一主档，返回热档副本或未归一化的冷档。不建档、不补备份。"""
+        pid = self._canon_id(persona_id)
+        path = self.state_path_for(pid)
+        if path in self._unknown_paths:
+            return None, "unknown"
+        if pid in self._io_blocked:
+            return None, "blocked"
+        hot = self._states.get(pid)
+        try:
+            try:
+                raw = _read_json_dict(path)
+            except FileNotFoundError:
+                if state_has_history(path):
+                    return None, "recovered"
+                if pid in self._primary_stamps or pid in self._index.get("personas", {}):
+                    return None, "blocked"
+                return None, "unsaved" if hot is not None else "missing"
+            if "_storage_recovered" in raw or (hot is not None and "_storage_recovered" in hot):
+                return None, "recovered"
+            if hot is not None:
+                if self._primary_stamps.get(pid) != self._stamp(path):
+                    return None, "blocked"
+                return copy.deepcopy(hot), "primary"
+            return raw, "primary"
+        except Exception:
+            return None, "blocked"
 
     def has_saved_state(self, persona_id: str) -> bool:
         """检查该人格是否在内存已建档或磁盘存在档案文件（纯读，绝不建档）。"""
@@ -972,15 +1362,13 @@ class PersonaStore:
                 return (loaded, True)
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             # 纯读不留档不改磁盘，仅尝试只读 .bak
-            bak_path = state_backup_for_read(path)
-            if os.path.isfile(bak_path):
-                try:
-                    bak_raw = _read_json_dict(bak_path)
-                    restored = self._normalize_fn(bak_raw)
-                    if isinstance(restored, dict):
-                        return (restored, True)
-                except Exception:
-                    pass
+            try:
+                bak_raw = _read_json_dict(state_backup_for_read(path))
+                restored = self._normalize_fn(bak_raw)
+                if isinstance(restored, dict):
+                    return (restored, True)
+            except Exception:
+                pass
         except Exception:
             pass
         return (self._new_state_fn(), False)
@@ -1001,11 +1389,55 @@ class PersonaStore:
                     ds = 0.0
                 state[_DORMANT_STATE_KEY] = ds if ds > 0.0 else time.time()
 
+    def _clean_files(
+        self, path: str, state: dict[str, Any], pid: str | None, expected: _FileStamp | None
+    ) -> CommitResult:
+        if path in self._unknown_paths:
+            return CommitResult("unknown")
+        result = commit_cleaned_state_files(
+            path, state, can_write=self._can_write,
+            primary_guard=lambda: self._primary_matches(path, pid, expected),
+        )
+        if result.unknown:
+            self._unknown_paths.add(path)
+        if pid:
+            if result.committed and not result.auxiliary_failed:
+                self._skip_next_bak.discard(pid)
+            else:
+                # 旧偏好清洗未完成，日常保存不可将旧主档反向复制到健康备份。
+                self._skip_next_bak.add(pid)
+        return result
+
+    def _recover_corrupt(
+        self, path: str, pid: str, expected: _FileStamp
+    ) -> dict[str, Any]:
+        bak_path = state_backup_for_read(path)
+        # 先确认备份可读。暂时的权限错误不得先移走主档，制造不可自动恢复的缺档。
+        try:
+            raw = _read_json_dict(bak_path)
+            dirty = self._has_legacy_residue_fn is not None and self._has_legacy_residue_fn(raw)
+            restored = self._normalize_stored(raw, recovered=True)
+            clean = dirty or _file_present(path + ".bak.pending")
+        except (FileNotFoundError, ValueError):
+            restored = self._new_state_fn()
+            restored["_storage_recovered"] = True
+            clean = False
+        isolated = self._quarantine_corrupt_file(path, pid, expected)
+        if isolated is None:
+            # 留档失败时原始证据仍在主档，禁止自动保存覆盖。
+            self._io_blocked.add(pid)
+        elif clean and self._clean_files(path, restored, pid, isolated[1]).committed:
+            self._remember_primary(pid)
+        logger.warning("[鱼的心] 人格 %s 主档损坏，恢复来源待核实（%s）", pid, isolated[0] if isolated else "留档失败")
+        return restored
+
     def get_or_create_state(
         self, persona_id: str, display_name: str = ""
     ) -> dict[str, Any]:
-        """获取或初始化指定人格的可写状态，内置坏档留档恢复 `.bak` 与独立 I/O 写保护。"""
+        """获取可写状态。旧实例退役后连惰性补档、清洗和隔离也不得执行。"""
         pid = self._canon_id(persona_id)
+        if not _allowed(self._can_write):
+            return self.peek_state(pid)[0]
         clean_name = str(display_name or "").strip()
         if clean_name and not _is_none_sentinel(clean_name):
             self._display_names[pid] = clean_name
@@ -1013,110 +1445,59 @@ class PersonaStore:
             if isinstance(meta, dict):
                 meta["name"] = clean_name
                 meta["display_name"] = clean_name
-
         if pid in self._states:
             return self._states[pid]
-
-        self._io_blocked.discard(pid)
-        self._io_block_logged.discard(pid)
-        self._skip_next_bak.discard(pid)
-
         path = self.state_path_for(pid)
-        bak_path = state_backup_for_read(path)
+        if self.is_io_blocked(pid):
+            return self._new_state_fn()
 
-        if not os.path.exists(path):
-            st = self._new_state_fn()
-            self._states[pid] = st
-            return st
-
+        expected = None
         try:
-            raw = _read_json_dict(path)
-            raw_dirty = bool(
-                self._has_legacy_residue_fn is not None
-                and self._has_legacy_residue_fn(raw)
-            )
-            loaded = self._normalize_fn(raw)
-            if not isinstance(loaded, dict):
-                raise ValueError("normalize_fn 返回非 dict")
-            pending_bak = path + ".bak.pending"
-            needs_clean = bool(
-                raw_dirty
-                or (
-                    self._has_legacy_residue_fn is not None
-                    and _file_has_legacy_residue(path + ".bak", self._has_legacy_residue_fn)
-                )
-                or os.path.exists(pending_bak)
-            )
-            if needs_clean:
-                persist_cleaned_state_files(path, loaded)
-            elif not os.path.exists(bak_path):
-                _atomic_copy_file(path, bak_path)
+            try:
+                expected = self._stamp(path)
+                raw = _read_json_dict(path)
+                dirty = self._has_legacy_residue_fn is not None and self._has_legacy_residue_fn(raw)
+                loaded = self._normalize_stored(raw)
+            except FileNotFoundError:
+                if (expected is not None or pid in self._primary_stamps or pid in self._index.get("personas", {})
+                        or state_has_history(path)):
+                    raise OSError("有历史存档痕迹但主档缺失")
+                loaded = self._new_state_fn()
+            except ValueError:
+                if expected is None:
+                    raise
+                loaded = self._recover_corrupt(path, pid, expected)
+            else:
+                # 不能把读到的旧内容绑定到后来换入的新文件。
+                if not self._primary_matches(path, pid, expected):
+                    raise OSError("读取期间主档发生变化")
+                self._primary_stamps[pid] = expected
+                if (dirty or _file_has_legacy_residue(path + ".bak", self._has_legacy_residue_fn)
+                        or _file_present(path + ".bak.pending")):
+                    if self._clean_files(path, loaded, pid, expected).committed:
+                        self._remember_primary(pid)
+                elif not _file_present(path + ".bak"):
+                    _atomic_copy_file(path, path + ".bak", can_write=self._can_write)
             self._sync_dormant_from_index(pid, loaded)
-            self._states[pid] = loaded
-            return loaded
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
-            corrupt_name = self._quarantine_corrupt_file(path, pid)
-            if os.path.exists(bak_path):
-                try:
-                    bak_raw = _read_json_dict(bak_path)
-                    bak_dirty = bool(
-                        self._has_legacy_residue_fn is not None
-                        and self._has_legacy_residue_fn(bak_raw)
-                    )
-                    restored = self._normalize_fn(bak_raw)
-                    if not isinstance(restored, dict):
-                        raise ValueError("normalize_fn 返回非 dict")
-                    if bak_dirty or os.path.exists(path + ".bak.pending"):
-                        persist_cleaned_state_files(path, restored)
-                    logger.warning(
-                        "[鱼的心] 人格 %s 状态解析失败（已留档 %s），已从备份恢复: %s",
-                        pid,
-                        corrupt_name or "留档失败",
-                        _fmt_exc(e),
-                    )
-                    self._sync_dormant_from_index(pid, restored)
-                    self._states[pid] = restored
-                    return restored
-                except Exception as be:
-                    logger.warning(
-                        "[鱼的心] 人格 %s 状态解析失败（已留档 %s），备份也无法读取（%s），已重置: %s",
-                        pid,
-                        corrupt_name or "留档失败",
-                        _fmt_exc(be),
-                        _fmt_exc(e),
-                    )
-                    st = self._new_state_fn()
-                    self._states[pid] = st
-                    return st
-            logger.warning(
-                "[鱼的心] 人格 %s 状态解析失败（已留档 %s，无可用备份），已重置: %s",
-                pid,
-                corrupt_name or "留档失败",
-                _fmt_exc(e),
-            )
-            st = self._new_state_fn()
-            self._states[pid] = st
-            return st
-        except OSError as e:
+        except Exception as exc:
             self._io_blocked.add(pid)
             logger.warning(
-                "[鱼的心] 读取人格 %s 状态发生 I/O 错误，已暂停该人格写盘以保护原文件: %s",
-                pid,
-                _fmt_exc(e),
+                "[鱼的心] 读取人格 %s 状态异常，已暂停该人格写盘以保护原文件: %s",
+                pid, _fmt_exc(exc),
             )
-            st = self._new_state_fn()
-            self._states[pid] = st
-            return st
-        except Exception as e:
-            self._io_blocked.add(pid)
-            logger.warning(
-                "[鱼的心] 读取人格 %s 状态出现异常，已暂停该人格写盘以保护原文件: %s",
-                pid,
-                _fmt_exc(e),
-            )
-            st = self._new_state_fn()
-            self._states[pid] = st
-            return st
+            loaded = self._new_state_fn()
+        self._states[pid] = loaded
+        return loaded
+
+    def generation(self, persona_id: str | None = None) -> int:
+        """未选定目标时取当前序号，选定后仅核对该人格的最后换代序号。"""
+        if persona_id is None:
+            return self._generation
+        return self._replaced_at.get(self._canon_id(persona_id), 0)
+
+    def _invalidate_generation(self, pid: str) -> None:
+        self._generation += 1
+        self._replaced_at[pid] = self._generation
 
     def set_state(
         self,
@@ -1126,105 +1507,191 @@ class PersonaStore:
     ) -> dict[str, Any]:
         """在内存中直接绑定该人格状态对象（供 `core.state = ...` 兼容写路径使用，不自动落盘）。"""
         pid = self._canon_id(persona_id)
+        if not _allowed(self._can_write) or self.is_io_blocked(pid):
+            return state
+        previous = self._states.get(pid)
+        if previous is not None:
+            for field in ("_legacy_migration", "_storage_recovered"):
+                if field in previous:
+                    state[field] = previous[field]
         clean_name = str(display_name or "").strip()
         if clean_name and not _is_none_sentinel(clean_name):
             self._display_names[pid] = clean_name
+        if previous is not state:
+            self._invalidate_generation(pid)
         self._states[pid] = state
         return state
 
     def reset_state(
         self, persona_id: str, display_name: str = ""
     ) -> dict[str, Any]:
-        """重置单人格内存状态并解除该人格的 I/O 写保护（不影响其他人格）。"""
+        """兼容原调用方式。只有显式重置主档成功才更换根对象并解除保护。"""
         pid = self._canon_id(persona_id)
-        self.clear_io_blocked(pid)
+        candidate = self._new_state_fn()
+        if self.save_candidate(pid, candidate, display_name, reset=True).committed:
+            return candidate
+        return self._states[pid] if pid in self._states else self.peek_state(pid)[0]
+
+    @staticmethod
+    def _publish_hot(hot: dict[str, Any], candidate: dict[str, Any]) -> None:
+        """原地发布已确认的增量，保留异步调用方持有的根、驱动和未变字段引用。"""
+        for key in hot.keys() - candidate.keys():
+            del hot[key]
+        for key, value in candidate.items():
+            if key in hot and (hot[key] is value or hot[key] == value):
+                continue
+            if key == "drives" and isinstance(hot.get(key), dict) and isinstance(value, dict):
+                hot[key].clear()
+                hot[key].update(value)
+            else:
+                hot[key] = value
+
+    def save_candidate(
+        self, persona_id: str, candidate: dict[str, Any], display_name: str = "", *,
+        reset: bool = False, require_backup: bool = True,
+    ) -> CommitResult:
+        """显式候选提交。普通增量保留热档身份，冷档提交不挂入缓存。"""
+        pid = self._canon_id(persona_id)
+        path = self.state_path_for(pid)
+        if path in self._unknown_paths:
+            return CommitResult("unknown")
+        if not _allowed(self._can_write) or not isinstance(candidate, dict):
+            return CommitResult("failed")
+        if pid in self._io_blocked and not reset:
+            return CommitResult("failed")
+
+        hot = self._states.get(pid)
+        skip = pid in self._skip_next_bak or pid in self._io_blocked
+        primary_guard = None
+        try:
+            previous = hot
+            if hot is not None and pid not in self._io_blocked:
+                # 重置也可能从旧热档继承偏好等字段。主档被换掉或消失时先拒绝这一份候选。
+                expected = self._primary_stamps.get(pid)
+
+                def primary_guard() -> bool:
+                    return self._primary_matches(path, pid, expected)
+
+                if not primary_guard():
+                    return CommitResult("failed")
+            if reset or hot is None:
+                try:
+                    previous = _read_json_dict(path)
+                except FileNotFoundError:
+                    if not reset:
+                        return CommitResult("failed")
+                    # 明确损坏且本实例已成功留档，允许用户主动建立新起点。
+                    # 直接缺档的占位有读保护，绝不能据此复活或覆盖旧备份。
+                    restored_hot = (hot is not None and hot.get("_storage_recovered") is True
+                                    and pid not in self._io_blocked and pid not in self._primary_stamps)
+                    if not restored_hot and (pid in self._io_blocked or pid in self._primary_stamps
+                                             or pid in self._index.get("personas", {}) or state_has_history(path)):
+                        self._io_blocked.add(pid)
+                        return CommitResult("failed")
+                except ValueError:
+                    if not reset:
+                        return CommitResult("failed")
+                    skip = True
+                if reset and (skip or previous is None) and "_legacy_migration" not in (previous or {}):
+                    # 冷坏档重置时，迁移证据可能只在尚未覆盖的 .bak 中。
+                    try:
+                        backup = _read_json_dict(state_backup_for_read(path))
+                    except (FileNotFoundError, ValueError):
+                        backup = {}
+                    if "_legacy_migration" in backup:
+                        candidate["_legacy_migration"] = backup["_legacy_migration"]
+            if previous is not None:
+                if "_legacy_migration" in previous:
+                    candidate["_legacy_migration"] = previous["_legacy_migration"]
+                if not reset and "_storage_recovered" in previous:
+                    candidate["_storage_recovered"] = True
+        except OSError:
+            self._io_blocked.add(pid)
+            return CommitResult("failed")
+
+        if reset:
+            # 新重置进入提交阶段便作废旧调用，即使本次提交失败也不恢复旧调用。
+            self._invalidate_generation(pid)
+        result = commit_state_file(
+            path, candidate, can_write=self._can_write, skip_next_bak=skip,
+            require_backup=require_backup, reset=reset, primary_guard=primary_guard,
+        )
+        if result.unknown:
+            self._unknown_paths.add(path)
+        if not result.committed:
+            return result
+
         self._skip_next_bak.discard(pid)
-        st = self._new_state_fn()
-        self._states[pid] = st
-        meta = self._index.get("personas", {}).get(pid)
-        if isinstance(meta, dict):
-            meta["dormant"] = False
-            meta["dormant_since"] = 0.0
-        clean_name = str(display_name or "").strip()
-        if clean_name and not _is_none_sentinel(clean_name):
-            self._display_names[pid] = clean_name
-        return st
+        try:
+            if reset:
+                self._states[pid] = candidate
+                self._io_blocked.discard(pid)
+            elif hot is not None and hot is not candidate:
+                try:
+                    self._publish_hot(hot, candidate)
+                except Exception:
+                    # 盘上已提交。再从唯一主档同步发布一次，仍不一致则封锁该档。
+                    self._publish_hot(hot, _read_json_dict(path))
+            self._remember_primary(pid)
+        except Exception:
+            # 盘上已提交，内存却无法确认一致。不得再从旧热档覆盖。
+            self._unknown_paths.add(path)
+            return CommitResult("committed", True)
+
+        try:
+            if display_name:
+                self._display_names[pid] = self._fallback_name(pid, display_name)
+            try:
+                dormant_since = float(candidate.get(_DORMANT_STATE_KEY, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                dormant_since = 0.0
+            self._upsert_index_persona(
+                pid, display_name, dormant=dormant_since > 0.0,
+                dormant_since=dormant_since if dormant_since > 0.0 else 0.0,
+            )
+            if not self._save_index():
+                return CommitResult("committed", True)
+        except Exception:
+            return CommitResult("committed", True)
+        return result
 
     def save_state(self, persona_id: str, display_name: str = "") -> bool:
-        """原子备份 `.bak` 并原子写盘该人格状态，同时更新 `index.json` 元数据。"""
+        """日常保存仍尽力备份。显式重置和独立候选默认要求必要备份成功。"""
         pid = self._canon_id(persona_id)
-        if pid in self._io_blocked:
-            if pid not in self._io_block_logged:
-                self._io_block_logged.add(pid)
-                logger.warning(
-                    "[鱼的心] 人格 %s 状态处于读错误保护状态，已跳过覆盖写盘", pid
-                )
-            return False
-
         state = self._states.get(pid)
-        if state is None:
+        if state is None or self.is_io_blocked(pid):
             return False
-
-        path = self.state_path_for(pid)
-        bak_path = self.bak_path_for(pid)
-        tmp_path = path + ".tmp"
-        try:
-            os.makedirs(self.personas_dir, exist_ok=True)
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-            if pid in self._skip_next_bak:
-                self._skip_next_bak.discard(pid)
-            elif os.path.exists(path):
-                _atomic_copy_file(path, bak_path)
-            os.replace(tmp_path, path)
-            cleanup_legacy_pending_backup(path)
-        except Exception as e:
-            logger.warning("[鱼的心] 保存人格 %s 状态失败: %s", pid, _fmt_exc(e))
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
-            return False
-
-        try:
-            dormant_since = float(state.get(_DORMANT_STATE_KEY, 0.0) or 0.0)
-        except (TypeError, ValueError):
-            dormant_since = 0.0
-        self._upsert_index_persona(
-            pid,
-            display_name,
-            dormant=dormant_since > 0.0,
-            dormant_since=dormant_since if dormant_since > 0.0 else 0.0,
-        )
-        self._save_index()
-        return True
+        return self.save_candidate(pid, state, display_name, require_backup=False).committed
 
     def cleanup_legacy_saved_files(self) -> int:
         """启动时扫描已存在的人格档案，主动清理 0.5.9 遗留个人喜好/限制与 .bak.pending；干净档案不动。"""
-        if self._has_legacy_residue_fn is None or not os.path.isdir(self.personas_dir):
+        if (not _allowed(self._can_write) or self._has_legacy_residue_fn is None
+                or not os.path.isdir(self.personas_dir)):
             return 0
         cleaned_count = 0
         try:
             names = sorted(os.listdir(self.personas_dir))
         except OSError:
             return 0
+        protected = {self.state_path_for(pid) for pid in self._io_blocked}
+        loaded_ids = {self.state_path_for(pid): pid for pid in self._states}
         for fname in names:
             if not fname.endswith(".json") or fname == "index.json":
                 continue
             path = os.path.join(self.personas_dir, fname)
-            if not os.path.isfile(path):
+            if path in protected or path in self._unknown_paths or not os.path.isfile(path):
                 continue
             pending_bak = path + ".bak.pending"
             from_corrupt_bak = False
+            expected = None
             try:
+                expected = self._stamp(path)
                 raw = _read_json_dict(path)
             except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-                bak_read = state_backup_for_read(path)
-                if not os.path.isfile(bak_read):
+                if expected is None:
                     continue
                 try:
-                    raw = _read_json_dict(bak_read)
+                    raw = _read_json_dict(state_backup_for_read(path))
                 except Exception:
                     continue
                 from_corrupt_bak = True
@@ -1238,15 +1705,29 @@ class PersonaStore:
             if not needs_clean:
                 continue
             try:
+                pid = loaded_ids.get(path)
+                known = pid in self._primary_stamps
+                if known and self._primary_stamps[pid] != self._stamp(path):
+                    self._io_blocked.add(pid)
+                    continue
+                loaded = self._normalize_stored(raw, recovered=from_corrupt_bak)
+                if pid:
+                    self._sync_dormant_from_index(pid, loaded)
                 if from_corrupt_bak:
-                    self._quarantine_corrupt_file(path, fname)
-                loaded = self._normalize_fn(raw)
-                if isinstance(loaded, dict) and persist_cleaned_state_files(path, loaded):
+                    isolated = self._quarantine_corrupt_file(path, pid, expected)
+                    if isolated is None:
+                        continue
+                    expected = isolated[1]
+                result = self._clean_files(path, loaded, pid, expected)
+                if result.committed and pid:
+                    # 仅清洗旧盘内容，既有热档可能另有尚未保存的增量。未绑定主档的占位对象原地载入。
+                    hot = self._states[pid]
+                    if not known:
+                        self._publish_hot(hot, loaded)
+                    self._sync_dormant_from_index(pid, hot)
+                    self._remember_primary(pid)
+                if result.committed and not result.auxiliary_failed:
                     cleaned_count += 1
-                    for pid in list(self._states.keys()):
-                        if self.state_path_for(pid) == path:
-                            self._sync_dormant_from_index(pid, loaded)
-                            self._states[pid] = loaded
             except Exception as exc:
                 logger.warning("[鱼的心] 清理人格档案 %s 旧偏好残留失败: %s", fname, _fmt_exc(exc))
         return cleaned_count
@@ -1263,12 +1744,18 @@ class PersonaStore:
         return list(self._states.keys())
 
     def is_io_blocked(self, persona_id: str) -> bool:
-        return self._canon_id(persona_id) in self._io_blocked
+        pid = self._canon_id(persona_id)
+        return pid in self._io_blocked or self.is_commit_unknown(pid)
+
+    def is_commit_unknown(self, persona_id: str) -> bool:
+        return self.state_path_for(persona_id) in self._unknown_paths
 
     def clear_io_blocked(self, persona_id: str) -> None:
+        """只允许未缓存的档案重新尝试加载。热档占位须由确认成功的重置替换。"""
         pid = self._canon_id(persona_id)
+        if pid in self._states or not _allowed(self._can_write) or self.is_commit_unknown(pid):
+            return
         self._io_blocked.discard(pid)
-        self._io_block_logged.discard(pid)
 
     def list_saved_personas(self) -> list[dict[str, Any]]:
         """返回 `index.json` 中记录的已建档人格元数据副本列表（含已从 AstrBot 删除的旧档）。"""
@@ -1282,7 +1769,7 @@ class PersonaStore:
     def record_session_persona(self, umo: str, persona_id: str) -> None:
         """在内存与 `index.json` 中轻量记住会话最近一次绑定的 `persona_id`。"""
         u = str(umo or "").strip()
-        if not u:
+        if not u or not _allowed(self._can_write):
             return
         pid = self._canon_id(persona_id)
         sessions = self._index.setdefault("sessions", {})
@@ -1319,7 +1806,7 @@ class PersonaStore:
     def mark_dormant(self, persona_id: str, now_ts: float | None = None) -> None:
         """标记已建档人格进入休眠冻结状态（幂等，已休眠时不重复写盘或覆盖休眠起点）。"""
         pid = self._canon_id(persona_id)
-        if not self.has_saved_state(pid):
+        if not _allowed(self._can_write) or self.is_io_blocked(pid) or not self.has_saved_state(pid):
             return
         ts = time.time() if now_ts is None else float(now_ts)
 
@@ -1336,17 +1823,7 @@ class PersonaStore:
                 return
             if cur_ds <= 0.0:
                 st[_DORMANT_STATE_KEY] = ts
-                dormant_ts = ts
-            else:
-                dormant_ts = cur_ds
-            # 若未处于 I/O 保护则顺便落盘保存休眠标记，重启后仍知其休眠起点
-            if not self.is_io_blocked(pid):
-                self.save_state(pid)
-            else:
-                self._upsert_index_persona(
-                    pid, now_ts=ts, dormant=True, dormant_since=dormant_ts
-                )
-                self._save_index()
+            self.save_state(pid)
             return
 
         if meta_already:
@@ -1361,7 +1838,7 @@ class PersonaStore:
         persona_id: str = "",
     ) -> bool:
         """唤醒曾休眠的人格状态并同步清除索引休眠标记。"""
-        if not isinstance(state, dict):
+        if not _allowed(self._can_write) or not isinstance(state, dict):
             return False
 
         pid = normalize_persona_id(persona_id) if persona_id else ""
@@ -1373,6 +1850,8 @@ class PersonaStore:
 
         # 若 state 自身缺休眠时间戳但索引已标休眠（例如旧档重启同步场景），先回填
         if pid:
+            if self.is_io_blocked(pid) or (pid in self._states and self._states[pid] is not state):
+                return False
             self._sync_dormant_from_index(pid, state)
 
         woke = wake_from_dormant(state, now_ts=now_ts)

@@ -200,6 +200,16 @@ def is_vibe_suppressed(
     return False
 
 
+# 沿用同一份每日气象，群聊只换表达方式，不重掷或改写私聊的底色。
+_GROUP_VIBES = {
+    "sunny": ("晴朗·元气", "今天精神挺好，可以轻快地接两句玩笑"),
+    "soft": ("微风·松弛", "今天整个人懒洋洋的，语气可以放松一点"),
+    "clingy": ("小云·爱凑热闹", "今天比平时更想凑热闹，有感兴趣的话题就聊两句"),
+    "tsundere": ("微凉·嘴硬", "今天有点嘴硬，偶尔拌两句嘴，留点分寸"),
+    "playful": ("星火·爱捣蛋", "今天有点皮，喜欢接梗、和群友互相打趣"),
+}
+
+
 def build_vibe_injection(
     vibe_key: str,
     mode: str,
@@ -209,6 +219,7 @@ def build_vibe_injection(
     owner_woken: int = 0,
     outsider_woken: int = 0,
     woken_scope: str = "night",
+    social: bool = False,
 ) -> tuple[str, str]:
     """生成注入进心境块的单行当日底色与稳定签名；被压制时返回空串。
 
@@ -224,7 +235,10 @@ def build_vibe_injection(
     key = str(meta["key"])
     label = str(meta["label"])
     if not meta.get("disturbed"):
-        return key, f"今日底色（{label}）：{meta['hint']}。"
+        hint = meta["hint"]
+        if social:
+            label, hint = _GROUP_VIBES.get(key, (label, hint))
+        return key, f"今日底色（{label}）：{hint}。"
 
     ow = max(0, int(owner_woken or 0))
     outw = max(0, int(outsider_woken or 0))
@@ -255,6 +269,12 @@ def build_vibe_injection(
         return _emit(f"{key}:out:calm", detail)
 
     # role == "owner"：面对鱼主
+    if social:
+        if ow >= 3:
+            tone = "有点起床气" if ow < 5 else "明显没精神，带点小怨气"
+            return _emit(f"{key}:own:{'heavy' if ow >= 5 else 'mild'}",
+                         f"昨晚作息时间里被他吵醒了 {ow} 次，今天{tone}，可以简短抱怨一句")
+        return _emit(f"{key}:own:calm", "昨晚没睡踏实，今天有点困，别迁怒眼前的人")
     if ow >= 5:
         detail = (
             f"昨晚作息时间里被他反复吵醒了 {ow} 次、几乎没睡好，"

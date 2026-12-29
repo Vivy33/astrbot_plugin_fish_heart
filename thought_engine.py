@@ -134,6 +134,7 @@ KIND_META: dict[str, dict] = {
         "reward": {"duty": 2, "joy": 3, "fatigue": -2},
         "release": {"duty": -2},
         "events": ("task",),
+        "no_soft_settle": True,
         # 门槛要比基线（50）高出足够多，否则几次求助就长期锁定在"想做事"
         "trigger": lambda d, e, w: (
             0.9 if _g(d, "duty") >= 65 and _g(d, "fatigue") < 65 else 0.0
@@ -235,7 +236,7 @@ KEYWORD_KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("praise", ("厉害", "真棒", "太棒", "好棒", "优秀", "了不起", "佩服",
                 "可爱", "谢谢", "夸夸你", "夸你")),
     ("ask_day", ("过得", "怎么样", "怎么样呀", "顺利", "累不累", "还好吗")),
-    ("task", ("帮我", "给你", "安排", "做点", "需要我", "帮个忙")),
+    ("task", ("帮我", "帮个忙", "帮一下", "帮下忙", "帮帮忙", "请你帮忙", "你能帮忙", "你可以帮忙", "麻烦你", "拜托你", "替我", "给我安排")),
     ("talk", ("今天", "跟你说", "告诉你", "我跟你讲")),
     ("quiet", ("歇", "休息", "睡", "安静", "别忙了")),
 )
@@ -248,7 +249,7 @@ THOUGHT_HOW: dict[str, str] = {
     "hug": "哄她或亲昵一下（抱抱/贴贴/亲亲/摸摸头/蹭蹭）",
     "talk": "回她一句就行",
     "ask_day": "回她一句就行",
-    "task": "找她帮个忙（帮我/安排…）",
+    "task": "找她帮个忙（帮我/帮个忙/麻烦你/拜托你…）",
     "quiet": "安静一会儿，疲劳/压力降下来会自动完成",
     "dwell": "及时回她",
     "company": "回她一句，或说陪陪她",
@@ -533,8 +534,6 @@ def auto_complete(thought: dict, drives: dict) -> str | None:
     kind = str(thought.get("kind"))
     if kind == "quiet" and _g(drives, "fatigue") <= 45 and _g(drives, "stress") <= 35:
         return "安静了会儿，缓过来了"
-    if kind == "task" and _g(drives, "duty") <= 40:
-        return "事儿做完啦，心里踏实"
     return None
 
 
