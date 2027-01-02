@@ -672,7 +672,7 @@ def _thought_summary(
 
 
 PLUGIN_NAME = "astrbot_plugin_fish_heart"
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 
 # 注入钩子优先级：AstrBot 按优先级 **降序** 执行。
 # 天使之心 = 40，TTS = 0，这里用 -10 表示最后一个执行（只追加、不覆盖）。
@@ -1568,6 +1568,26 @@ CLAUSE_IMPERATIVE_RE = re.compile(
     r"(?:吧|啊|呀|了|啦)?$"
 )
 _CLAUSE_SPLIT_RE = re.compile(r"([，,。！？!?；;\n])")
+_BLAME_ACTION_BLOCK_RE = re.compile(r"[（(][^（()）\n]{1,200}[）)]|\*[^*\n]{1,200}\*")
+_BLAME_SELF_FAULT_RE = re.compile(
+    r"(?<!每次都)(?<!怎么又)(?<!老是)(?<!总是)(?<!不要)(?<!不能)(?<!不该)"
+    r"(?<!干嘛)(?<!干吗)(?<!为什么)(?<!凭什么)(?<!只会)(?<!光会)"
+    r"(?<!别都)(?<!老都)(?<!总都)(?<!又都)(?<!你都)"
+    r"(?<![你他她别不没老总又来要再])"
+    r"怪(?:我|我自己)(?![咯喽啰])(?!.{0,3}(?:惯着|宠着|纵容|放纵)你)|"
+    r"(?:都|全)?是我(?:的错|太?不好|太粗心|太笨|太傻|太糊涂|没做好|没记住|忘了|忘带)"
+)
+_BLAME_FIRST_PERSON_MID_RE = re.compile(
+    r"(?<![被让叫惹气害怪])我(?:自己)?(?:也|老|总|老是|总是|还|真是)?(?:每次都|怎么又)"
+)
+_BLAME_EXPLICIT_YOU_MID_RE = re.compile(
+    r"(?<![让害叫惹使给替帮对向跟和把被])你[^，,。！？!?；;\n我]{0,6}(?:每次都|怎么又)"
+)
+
+
+def _mask_blame_action_blocks(text: str) -> str:
+    """将括号/星号动作旁白替换成等长空格，保持字符索引与外部分句标点一致。"""
+    return _BLAME_ACTION_BLOCK_RE.sub(lambda m: " " * len(m.group(0)), text or "")
 
 # 转发聊天记录标记：
 # - 位于行首、独立成行或后跟空白/冒号的 [聊天记录] / [合并转发] / [转发] / [转发消息] / [转发的聊天记录]
@@ -1665,22 +1685,39 @@ def _strip_third_party(text: str) -> str:
     直接跳过；后一句有“你”但没有脏词，不会凑成责怪。
     例外：紧跟逗号后「就是用来/拿来/专门 + 骂你」的词例前分句仍指向「你」。
     """
-    parts = _CLAUSE_SPLIT_RE.split(text or "")
+    src = text or ""
+    spoken_src = _mask_blame_action_blocks(src)
+    parts: list[tuple[int, int, bool]] = []
+    pos = 0
+    for m in _CLAUSE_SPLIT_RE.finditer(spoken_src):
+        if m.start() > pos:
+            parts.append((pos, m.start(), False))
+        parts.append((m.start(), m.end(), True))
+        pos = m.end()
+    if pos < len(src):
+        parts.append((pos, len(src), False))
+
     out: list[str] = []
-    for idx, part in enumerate(parts):
-        if not part:
-            continue
-        if _CLAUSE_SPLIT_RE.fullmatch(part):
+    for idx, (s, e, is_sep) in enumerate(parts):
+        part = src[s:e]
+        if is_sep:
             out.append(part)
             continue
-        next_is_q = idx + 3 < len(parts) and parts[idx + 3] in ("?", "？")
+        next_is_q = (
+            idx + 3 < len(parts)
+            and parts[idx + 3][2]
+            and src[parts[idx + 3][0]:parts[idx + 3][1]] in ("?", "？")
+        )
         keep_term_link = (
             idx + 2 < len(parts)
-            and parts[idx + 1] in ("，", ",")
+            and parts[idx + 1][2]
+            and (not parts[idx + 2][2])
+            and src[parts[idx + 1][0]:parts[idx + 1][1]] in ("，", ",")
             and not next_is_q
-            and _match_term_purpose_clause(part, parts[idx + 2])
+            and _match_term_purpose_clause(part, src[parts[idx + 2][0]:parts[idx + 2][1]])
         )
-        if "你" in part or CLAUSE_IMPERATIVE_RE.match(part.strip()) or keep_term_link:
+        spoken = spoken_src[s:e]
+        if "你" in spoken or CLAUSE_IMPERATIVE_RE.match(spoken.strip()) or keep_term_link:
             out.append(part)
         else:
             out.append("□" * len(part))
@@ -1771,8 +1808,9 @@ def _hits_blame_hard(text: str, *, mode: str = MODE_CALM) -> bool:
         if k == "讨厌你" and mode == MODE_CALM and _is_playful_hate_only(probe):
             continue
         return True
-    # "烦死了""恶心"在说工作、说电影时也常用，必须句中出现"你"才算冲她
-    if "你" in probe and any(k in probe for k in KW_BLAME_HARD_NEED_YOU):
+    # "烦死了""恶心"在说工作、说电影时也常用，必须句中正文（不含纯旁白动作块）出现"你"才算冲她
+    spoken_probe = _mask_blame_action_blocks(probe)
+    if "你" in spoken_probe and any(k in spoken_probe for k in KW_BLAME_HARD_NEED_YOU):
         return True
     return _hits_gun(probe)
 
@@ -1781,24 +1819,43 @@ def _hits_blame_mid(text: str, *, full_text: str = "") -> bool:
     probe = _blame_probe(text)
     if any(k in probe for k in KW_BLAME_MID_DIRECT):
         return True
-    # "你又熬夜了""这个没用"都不是在骂她；要求这一句里有"你"
-    if "你" not in probe:
+    # "你又熬夜了""这个没用"都不是在骂她；要求正文（剥离旁白动作块后）出现"你"
+    spoken_probe = _mask_blame_action_blocks(probe)
+    if "你" not in spoken_probe:
         return False
-    clauses = _split_blame_clauses(probe)
+    spoken_clauses = _split_blame_clauses(spoken_probe)
+    ctx_clauses = spoken_clauses
+    if full_text:
+        cand = _split_blame_clauses(_mask_blame_action_blocks(_blame_probe(full_text)))
+        if len(cand) != len(spoken_clauses):
+            cand = _split_blame_clauses(
+                _mask_blame_action_blocks(_blame_probe(_blame_speech(full_text)))
+            )
+        if len(cand) == len(spoken_clauses):
+            ctx_clauses = cand
     for k in KW_BLAME_MID_NEED_YOU:
-        if k not in probe:
+        if k not in spoken_probe:
             continue
         if k in ("怎么又", "每次都"):
-            for cl in clauses:
-                if k in cl and not _clause_is_care(cl) and not MILD_PRAISE_RE.search(cl):
-                    return True
+            for idx, scl in enumerate(spoken_clauses):
+                if k not in scl or _clause_is_care(scl) or MILD_PRAISE_RE.search(scl):
+                    continue
+                if _BLAME_FIRST_PERSON_MID_RE.search(scl):
+                    continue
+                if not _BLAME_EXPLICIT_YOU_MID_RE.search(scl) and (
+                    _BLAME_SELF_FAULT_RE.search(ctx_clauses[idx])
+                    or (idx > 0 and _BLAME_SELF_FAULT_RE.search(ctx_clauses[idx - 1]))
+                    or (idx + 1 < len(ctx_clauses) and _BLAME_SELF_FAULT_RE.search(ctx_clauses[idx + 1]))
+                ):
+                    continue
+                return True
             continue
         return True
     # 昵称句里的"笨"按打趣算："小笨鱼你真笨"不记，"小笨鱼你没用"照记
     if any(k in (text or "") for k in PET_NAMES):
         return False
     # "笨"只认明确骂法："你真笨""笨死了"算，"小笨鱼你在干嘛"不算
-    return any(k in probe for k in KW_BEN_INSULT)
+    return any(k in spoken_probe for k in KW_BEN_INSULT)
 
 
 BUYING_OUT_PREFIX = "你"
@@ -1877,8 +1934,8 @@ def _hits_blame_mild(text: str, *, full_text: str = "") -> bool:
     # 真骂人会带硬词，仍会被 hard/mid 抓住。
     if any(k in (text or "") for k in PET_NAMES):
         return False
-    t = text or ""
-    ctx = full_text or t
+    t = _mask_blame_action_blocks(text or "")
+    ctx = full_text or (text or "")
     clauses = _split_blame_clauses(t)
     ctx_third_health = bool(_BLAME_THIRD_HEALTH_RE.search(ctx))
     for k in KW_BLAME_MILD:
@@ -5293,6 +5350,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         )
         self._llm_turn_cache: dict[str, dict[str, Any]] = {}
         self._group_blame_targets: dict[tuple[str, str], tuple[str, str | None, float]] = {}
+        self._status_only_last_set: frozenset[str] | None = None
+        self._status_only_epoch: dict[str, int] = {}
         # 外部只读心跳快照：纯内存记账（不进 state.json），用进程级随机前缀生成跨重启唯一的 tick_id
         self._heartbeat_boot_id: str = uuid.uuid4().hex[:12]
         self._heartbeat_records: dict[str, dict[str, Any]] = {}
@@ -7311,14 +7370,111 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         parts = raw.split(":")
         return len(parts) == 3 and all(p.strip() for p in parts)
 
+    def _status_only_groups(self) -> frozenset[str]:
+        """返回设为「仅提供公开状态」的规范化群会话集合（仅接受合法群聊 UMO，忽略私聊与纯群号）。"""
+        raw = self._cfg("inject.status_only_groups", [])
+        if not raw:
+            return frozenset()
+        if isinstance(raw, str):
+            items = re.split(r"[\r\n,，]+", raw)
+        elif isinstance(raw, (list, tuple, set)):
+            items = raw
+        else:
+            return frozenset()
+        out: set[str] = set()
+        for item in items:
+            if not isinstance(item, str):
+                continue
+            val = item.strip()
+            if not val or not self._valid_umo(val) or not self._is_group(val):
+                continue
+            out.add(group_scenes.scene_scope(val))
+        return frozenset(out)
+
+    def _is_status_only_umo(self, umo: str) -> bool:
+        """纯只读判断：当前会话是否配置为仅提供公开状态（绝不改写任何状态或内存缓存）。"""
+        raw = str(umo or "").strip()
+        if not raw or not self._is_group(raw):
+            return False
+        groups = self._status_only_groups()
+        if not groups:
+            return False
+        return group_scenes.scene_scope(raw) in groups
+
+    def _purge_status_only_group_volatile(self, scope: str) -> None:
+        """群切入仅状态模式时清理该群易失内存缓存（群寻址、轮次缓存、待选菜单并推进选项代次）。"""
+        blame_targets = getattr(self, "_group_blame_targets", None)
+        if isinstance(blame_targets, dict):
+            for k in [k for k in blame_targets if group_scenes.scene_scope(k[0]) == scope]:
+                blame_targets.pop(k, None)
+        cache = getattr(self, "_llm_turn_cache", None)
+        if isinstance(cache, dict):
+            for k in list(cache.keys()):
+                parts = k.split("\x00")
+                if any(self._is_group(p) and group_scenes.scene_scope(p) == scope for p in parts):
+                    cache.pop(k, None)
+        pending = getattr(self, "_intimate_pending_choices", None)
+        if isinstance(pending, dict):
+            for k in list(pending.keys()):
+                parts = k.split("\x00")
+                if any(self._is_group(p) and group_scenes.scene_scope(p) == scope for p in parts):
+                    pending.pop(k, None)
+                    self._intimate_choice_rev[k] = int(self._intimate_choice_rev.get(k, 0) or 0) + 1
+
+    def _sync_status_only_epoch(self) -> frozenset[str]:
+        """仅在活跃入口/出站路径调用：同步仅状态群代次并清理新切入群的易失缓存（不在只读快照中调用）。"""
+        cur = self._status_only_groups()
+        prev = getattr(self, "_status_only_last_set", None)
+        if prev is None:
+            self._status_only_last_set = cur
+            return cur
+        if cur != prev:
+            epochs = getattr(self, "_status_only_epoch", None)
+            if not isinstance(epochs, dict):
+                epochs = {}
+                self._status_only_epoch = epochs
+            for scope in (cur ^ prev):
+                epochs[scope] = int(epochs.get(scope, 0) or 0) + 1
+            for scope in (cur - prev):
+                self._purge_status_only_group_volatile(scope)
+            self._status_only_last_set = cur
+        return cur
+
+    def _status_only_epoch_of(self, umo: str) -> int:
+        """返回群会话的仅状态单调代次（非群聊恒为 0）。"""
+        raw = str(umo or "").strip()
+        if not raw or not self._is_group(raw):
+            return 0
+        self._sync_status_only_epoch()
+        epochs = getattr(self, "_status_only_epoch", None)
+        if not isinstance(epochs, dict):
+            return 0
+        return int(epochs.get(group_scenes.scene_scope(raw), 0) or 0)
+
+    def _status_only_blocked(self, umo: str, since_epoch: int | None = None) -> bool:
+        """活跃入口/异步恢复专用：当前处于仅状态，或自 since_epoch 以来发生过切入/切出时返回 True。"""
+        raw = str(umo or "").strip()
+        if not raw or not self._is_group(raw):
+            return False
+        cur = self._sync_status_only_epoch()
+        scope = group_scenes.scene_scope(raw)
+        if scope in cur:
+            return True
+        if since_epoch is not None:
+            epochs = getattr(self, "_status_only_epoch", None)
+            cur_ep = int(epochs.get(scope, 0) or 0) if isinstance(epochs, dict) else 0
+            if cur_ep != since_epoch:
+                return True
+        return False
+
     def _canonical_umo(self, umo: str) -> str:
         """把“只填了末段 ID”的旧配置接回最近会话；其它畸形值不猜。"""
         raw = str(umo or "").strip()
         if self._valid_umo(raw):
-            return "" if self._friend_umo(raw) else raw
+            return "" if (self._friend_umo(raw) or self._is_status_only_umo(raw)) else raw
         last = str(self.state.get("umo") or "").strip()
         if raw and self._valid_umo(last) and raw == last.rsplit(":", 1)[-1]:
-            return "" if self._friend_umo(last) else last
+            return "" if (self._friend_umo(last) or self._is_status_only_umo(last)) else last
         return ""
 
     def _channel_weight(self, is_group: bool) -> float:
@@ -7539,6 +7695,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if self._is_agent_wakeup_event(event) or not self._cfg("enabled", True):
             return "", None
         umo = self._umo_of(event)
+        if self._status_only_blocked(umo):
+            return "", None
         key = (umo, self._bot_self_id(event))
         _, target = self._group_address(event)
         pending = self._group_blame_targets
@@ -7788,7 +7946,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
     def _adult_group_allowed(self, umo: str) -> bool:
         """指定群会话是否允许启用高亲密阶段扩展（要求总开关 + 群聊扩展开关 + 命中白名单）。"""
-        if not umo or not self._is_group(umo):
+        if not umo or not self._is_group(umo) or self._is_status_only_umo(umo):
             return False
         if not self._adult_group_enabled():
             return False
@@ -8755,7 +8913,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
     # 框架分段回复在 on_llm_response 之后发送，必须等最后一段完成。流式路径另有结束事件。
     @getattr(filter, "after_message_sent", lambda: lambda fn: fn)()
     async def _choices_after_sent(self, event: AstrMessageEvent) -> None:
-        if self._is_agent_wakeup_event(event):
+        if self._is_agent_wakeup_event(event) or self._status_only_blocked(self._umo_of(event)):
             return
         gate = event.get_extra("fish_heart_choices_ready", None)
         if isinstance(gate, asyncio.Event):
@@ -8763,7 +8921,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
     @getattr(filter, "on_decorating_result", lambda: lambda fn: fn)()
     async def _choices_stream_finished(self, event: AstrMessageEvent) -> None:
-        if self._is_agent_wakeup_event(event):
+        if self._is_agent_wakeup_event(event) or self._status_only_blocked(self._umo_of(event)):
             return
         result = event.get_result()
         if getattr(getattr(result, "result_content_type", None), "name", "") == "STREAMING_FINISH":
@@ -8783,6 +8941,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         self, umo: str, *, msg_id: str = "", event=None
     ) -> asyncio.Task | None:
         """在 TA 回复后异步生成并纯出站发送 4 条可选互动（绝不阻塞主回复，绝不污染历史/recent/外部记忆）。"""
+        if self._is_status_only_umo(umo):
+            return None
         if not self._interactive_choices_enabled(umo):
             return None
         if not self._adult_scene_in_progress_for_choices(umo):
@@ -8852,10 +9012,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         msg_id: str,
         gate: asyncio.Event | None = None,
     ) -> bool:
+        so_epoch = self._status_only_epoch_of(umo)
+
         def _still_valid() -> bool:
             return (
                 int(self._intimate_choice_rev.get(tkey, 0) or 0) == expected_rev
                 and self.state is state_ref
+                and not self._status_only_blocked(umo, so_epoch)
                 and (self._is_group(umo) or float(state_ref.get("last_private_msg", 0.0) or 0.0) == last_private_before)
                 and self._interactive_choices_enabled(umo)
                 and self._adult_scene_in_progress_for_choices(umo)
@@ -16308,16 +16471,18 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 if k not in GROUP_PRIVATE_EFFECTS
             }
         engine.apply_reward(st, payload)
-        if weight != 1.0:
-            for k, old in before_drives.items():
+        if weight != 1.0 or is_group:
+            for k in list(st["drives"].keys()):
+                old = before_drives.get(k, 50.0)
                 new = float(st["drives"].get(k, old))
-                target = old + (new - old) * weight
-                # 群聊天花板同样只约束"往上涨"
+                target = old + (new - old) * weight if weight != 1.0 else new
+                # 群聊天花板同样只约束"往上涨"，不压低原本已高于上限的值
                 if is_group and target > old and k in GROUP_CAPS:
                     target = min(target, max(GROUP_CAPS[k], old))
                 st["drives"][k] = clamp(target)
-            new_exp = float(st.get("expectation", 0.0) or 0.0)
-            st["expectation"] = clamp(before_exp + (new_exp - before_exp) * weight)
+            if weight != 1.0:
+                new_exp = float(st.get("expectation", 0.0) or 0.0)
+                st["expectation"] = clamp(before_exp + (new_exp - before_exp) * weight)
 
     def _settle_thoughts(
         self,
@@ -16683,11 +16848,21 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                     delta *= heat
                     if k in ("attachment", "intimacy"):
                         delta *= self._bond_gain_scale()
-                # 每日收益上限：他今天还能让她往这个方向涨多少
-                if delta > 0 and k in DAILY_GAIN_CAP:
-                    delta = self._clip_daily_gain(k, delta)
-                    if delta <= 0:
+                # 先按 0..100 与群聊上限（只约束上涨、不压低旧值）计算本轮真正可涨幅，
+                # 再按实际正向增量扣除每日额度，避免被上限拦截时虚耗额度。
+                if delta > 0:
+                    max_target = 100.0
+                    if is_group and k in GROUP_CAPS:
+                        max_target = max(GROUP_CAPS[k], old)
+                    headroom = max(0.0, max_target - old)
+                    if headroom <= 0.0:
                         continue
+                    if delta > headroom:
+                        delta = headroom
+                    if k in DAILY_GAIN_CAP:
+                        delta = self._clip_daily_gain(k, delta)
+                        if delta <= 0:
+                            continue
                 new = clamp(old + delta)
                 # 群聊只限制"往上涨"的天花板，不把已经更高的值压下来
                 if is_group and delta > 0 and k in GROUP_CAPS:
@@ -17962,7 +18137,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
     async def group_choice_message(self, event: AstrMessageEvent):
         """已放行群聊中仅有效选择可主动唤起模型，先占用再交给常规请求钩子。"""
         umo = self._umo_of(event)
+        so_epoch = self._status_only_epoch_of(umo)
         if (not self._cfg("enabled", True) or not self._is_group(umo)
+                or self._status_only_blocked(umo, so_epoch)
                 or self._is_agent_wakeup_event(event) or intimate_scripts_mod is None):
             return
         raw, forwarded, _ = self._event_recent_text(event)
@@ -17970,6 +18147,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         if self._multi_persona_enabled():
             pid, pname = await persona_store_mod.resolve_session_persona_id(self.context, umo)
+            if self._status_only_blocked(umo, so_epoch):
+                return
             if not self._persona_store.has_saved_state(pid):
                 return
             with self._use_persona(pid, pname):
@@ -17993,7 +18172,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if not has_pending and not has_turn_cache:
             return
         umo = self._umo_of(event)
-        if not umo or self._friend_umo(umo):
+        so_epoch = self._status_only_epoch_of(umo)
+        if not umo or self._friend_umo(umo) or self._status_only_blocked(umo, so_epoch):
             return
         if not self._is_group(umo) and self._event_skip_turn(event):
             return
@@ -18029,6 +18209,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 pid, pname = await persona_store_mod.resolve_session_persona_id(
                     self.context, umo
                 )
+                if self._status_only_blocked(umo, so_epoch):
+                    return
                 with self._use_persona(pid, pname):
                     idx, chosen, rewritten = _do_expand()
             else:
@@ -18047,6 +18229,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if self._is_agent_wakeup_event(event):
             return
         umo_pre = self._umo_of(event)
+        so_epoch = self._status_only_epoch_of(umo_pre)
+        if self._status_only_blocked(umo_pre, so_epoch):
+            return
         if umo_pre and not self._is_group(umo_pre) and self._event_skip_turn(event):
             return
         if self._friend_umo(umo_pre):
@@ -18061,6 +18246,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 pid, pname = await persona_store_mod.resolve_session_persona_id(
                     self.context, umo
                 )
+                if self._status_only_blocked(umo, so_epoch):
+                    return
                 if umo:
                     self._persona_store.record_session_persona(umo, pid)
                 with self._use_persona(pid, pname):
@@ -18079,6 +18266,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
 
     async def _on_llm_request_inner(self, event: AstrMessageEvent, request) -> None:
         umo = self._umo_of(event)
+        if self._is_status_only_umo(umo):
+            return
         if not self._is_group(umo):
             await self._process_chat_request(event, request)
             return
@@ -18119,6 +18308,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         try:
             umo = self._umo_of(event)
+            if self._is_status_only_umo(umo):
+                return
             is_group = self._is_group(umo)
             if not is_group and self._event_skip_turn(event):
                 return
@@ -18475,6 +18666,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             self._sleep_info(now_dt)
             self._apply_woken_hangover(now_dt)
             # 先认人：群友模式里 A 惹的生气不能撒到 B 头上。
+            so_epoch = self._status_only_epoch_of(umo) if is_group else 0
             owner_sender = self._is_bound_owner(event, umo)
             speaker_key = self._speaker_key(event, umo, owner_sender)
             base_mode_before = mode_of(float(self.state.get("blame_pressure", 0.0)))
@@ -18526,7 +18718,11 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             # 两条异步判责路径都可能跨过换档或改名单。按结算时的身份统一取渠道权重、关系边界与归责。
             if is_group:
                 owner_sender = self._is_bound_owner(event, umo)
-                if not self._cfg("enabled", True) or (not self._cfg_group("enabled", False) and not owner_sender):
+                if (
+                    not self._cfg("enabled", True)
+                    or self._status_only_blocked(umo, so_epoch)
+                    or (not self._cfg_group("enabled", False) and not owner_sender)
+                ):
                     return  # 已失去参与资格的在途消息不能继续走鱼主结算。
                 speaker_key = self._speaker_key(event, umo, owner_sender)
                 turn_mode_before = self._mode_for_speaker(speaker_key, base_mode_before)
@@ -19490,6 +19686,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 and dreams_mod.is_asking_dream(text)
             ):
                 await self._maybe_generate_dream(now_dt=now_dt)
+                if is_group and self._status_only_blocked(umo, so_epoch):
+                    if attachments := self._turn_injected_ctx.get():
+                        attachments.detach(request)
+                    return
             dream_block = self._dream_injection(
                 umo,
                 text,
@@ -21289,11 +21489,14 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         st = self.state
         target = str(self._cfg("proactive.target_umo", "") or "").strip()
         last = str(st.get("umo") or "").strip()
-        if self._friend_umo(last):
+        if self._friend_umo(last) or self._is_status_only_umo(last):
             last = ""
         group_mode = bool(self._cfg_group("enabled", False))
 
         if target:
+            if self._is_status_only_umo(target):
+                self._dbg("目标会话已设为仅共享状态，跳过主动开口：%r", target)
+                return ""
             fixed = self._canonical_umo(target)
             if not fixed:
                 logger.warning(
@@ -22107,7 +22310,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         img_comp, meme_key, meme_label = picked_meme[:3]
                         send_start_ts = time.time()
                         meme_sent = False
-                        if self._valid_umo(umo) and not self._friend_umo(umo):
+                        if self._valid_umo(umo) and not self._friend_umo(umo) and not self._is_status_only_umo(umo):
                             try:
                                 meme_sent = bool(
                                     await _await_with_timeout(
@@ -23499,7 +23702,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                         img_comp, meme_key, meme_label = picked_cc[:3]
                         send_start_ts = time.time()
                         meme_sent = False
-                        if self._valid_umo(umo) and not self._friend_umo(umo):
+                        if self._valid_umo(umo) and not self._friend_umo(umo) and not self._is_status_only_umo(umo):
                             try:
                                 meme_sent = bool(
                                     await _await_with_timeout(
@@ -32545,6 +32748,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             nap_until_dt = datetime.fromtimestamp(nap_until_ts, tz=now.tzinfo)
             return {
                 "enabled": True,
+                "now_ts": now_ts,
+                "configured_wake_ts": cal.configured_window(plan_day).wake.timestamp(),
                 "asleep": True,
                 "bedtime": f"{nap_start_dt:%H:%M}",
                 "base_bedtime": base_bed_str,
@@ -32892,6 +33097,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             wake_ts = actual_wake_ts
         return {
             "enabled": True,
+            "now_ts": now_ts,
             "show_daily_schedule": bool(sleep_len and not asleep and window.reveal_ts <= now_ts
                                         < min(wake_dt.timestamp(), actual_wake_ts)),
             "early_woken": bool(early_sleep and actual_wake_ts <= now_ts < wake_dt.timestamp()),
@@ -34195,7 +34401,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         st = self.state if isinstance(self.state, dict) else {}
         target = str(self._cfg("proactive.target_umo", "") or "").strip()
         last = str(st.get("umo") or "").strip()
-        if self._friend_umo(last):
+        if self._friend_umo(last) or self._is_status_only_umo(last):
             last = ""
         group_mode = bool(self._cfg_group("enabled", False))
         try:
@@ -34707,6 +34913,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         latest = next((r for r in reversed(recent) if r.get("r") in roles), {})
         return (
             id(st), self._current_persona_id(), st.get("last_private_msg"), style,
+            self._is_status_only_umo(umo), self._status_only_epoch_of(umo),
             st.get("last_owner_group_msg") if group else None,
             latest.get("ts"), st.get("last_proactive"),
             (st.get("chat_checkin") or {}).get("last_sent_ts"),
@@ -34835,7 +35042,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         media_meta: dict | None = None,
     ) -> bool:
         """代发只能确认整体结果。内置发送逐段收据，不把未送出的动作写入成长或历史。"""
-        if "_before" in plan and plan["_before"] != self._proactive_checkpoint(umo):
+        if self._status_only_blocked(umo) or (
+            "_before" in plan and plan["_before"] != self._proactive_checkpoint(umo)
+        ):
             plan["cancelled"] = True
             self._dbg("[主动消息] 取消发送，生成期间有新消息或会话已变化")
             return False
@@ -34906,8 +35115,13 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         media_meta = receipt.get("media_meta") if isinstance(receipt, dict) else None
         cur_pid = receipt["persona"] if receipt else self._current_persona_id()
         friend = receipt.get("friend") if receipt else None
+        so_epoch = self._status_only_epoch_of(umo)
         # 朋友私聊可在未建档人格的只读预览中投递，沿用它自己的 valid() 核验。
         def delivery_expired() -> bool:
+            if self._status_only_blocked(umo, so_epoch):
+                if receipt is not None:
+                    receipt["plan"]["cancelled"] = True
+                return True
             return not friend and (
                 not self._can_dispatch() or (receipt is not None and self.state is not receipt["state"])
             )
@@ -34968,7 +35182,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         async def _delivery_cancelled(*, check_persona: bool, seg_text: str) -> bool:
             if friend:
                 return not await friend.valid()
-            if self._friend_umo(umo):
+            if self._friend_umo(umo) or self._status_only_blocked(umo, so_epoch):
+                if receipt is not None and self._status_only_blocked(umo, so_epoch):
+                    receipt["plan"]["cancelled"] = True
                 return True
             if not receipt:
                 return delivery_expired()
@@ -35217,6 +35433,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if self._is_agent_wakeup_event(event):
             return
         umo_pre = self._umo_of(event)
+        so_epoch = self._status_only_epoch_of(umo_pre)
+        if self._status_only_blocked(umo_pre, so_epoch):
+            return
         if umo_pre and not self._is_group(umo_pre) and self._event_skip_turn(event):
             return
         if self._friend_umo(umo_pre):
@@ -35230,6 +35449,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 pid, pname = await persona_store_mod.resolve_session_persona_id(
                     self.context, umo
                 )
+                if self._status_only_blocked(umo, so_epoch):
+                    return
                 if umo:
                     self._persona_store.record_session_persona(umo, pid)
                 with self._use_persona(pid, pname):
@@ -35247,6 +35468,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             return
         try:
             umo = self._umo_of(event)
+            if self._is_status_only_umo(umo):
+                return
             if not self._is_group(umo) and self._event_skip_turn(event):
                 return
             text = self._response_text(response)
@@ -36219,32 +36442,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         return None
 
     def _sleep_public_payload(self, sleep: dict | None = None) -> dict:
-        """给 WebUI 面板的非剧透作息载荷：只展示当下已发生的状态，不提前剧透未到点的熬夜/通宵计划。"""
+        """给 WebUI 面板的非剧透作息载荷：只展示当下已发生的状态与平时基准作息，不剧透未来时刻或未到点的顺延。"""
         info = sleep if isinstance(sleep, dict) else self._sleep_info()
         enabled = bool(info.get("enabled"))
-        asleep = bool(info.get("asleep"))
-        in_base = bool(info.get("in_base_sleep"))
-        in_debt = bool(info.get("all_nighter_debt"))
-        in_nap = bool(info.get("catch_up_nap"))
-        chat_delayed = bool(info.get("chat_delayed"))
-        base_bed = str(info.get("base_bedtime") or info.get("bedtime") or "")
-        base_wake = str(info.get("base_wake") or info.get("wake") or "")
-        raw_wake_ts = float(info.get("wake_ts") or 0.0)
-        raw_wake_shift = int(info.get("wake_shift_minutes") or 0)
-        raw_early_wake = int(info.get("early_wake_shift_minutes") or 0)
-        base_wake_ts = (
-            max(0.0, raw_wake_ts - raw_wake_shift * 60.0 + raw_early_wake * 60.0)
-            if (raw_wake_ts > 0.0 and (raw_wake_shift > 0 or raw_early_wake > 0))
-            else raw_wake_ts
-        )
-        show_daily = bool(info.get("show_daily_schedule")) and not asleep
-        if show_daily:
-            base_wake_ts = float(info.get("regular_wake_ts") or base_wake_ts)
-        elif info.get("early_woken") or not (asleep or in_nap or in_debt or in_base):
-            # 揭晓前连时间戳也只返回平时作息，不能用它反推当晚的随机计划。
-            base_bed = str(self._cfg("sleep.bedtime", "23:30"))
-            base_wake = str(self._cfg("sleep.wake", "07:30"))
-            base_wake_ts = float(info.get("configured_wake_ts") or base_wake_ts)
         tz_st = self._tz_status()
 
         if not enabled:
@@ -36279,69 +36479,84 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
                 "utc_warning": tz_st["utc_warning"],
             }
 
+        asleep = bool(info.get("asleep"))
+        in_base = bool(info.get("in_base_sleep"))
+        in_debt = bool(info.get("all_nighter_debt"))
+        in_nap = bool(info.get("catch_up_nap"))
+        chat_delayed = bool(info.get("chat_delayed"))
+
+        # 面板始终只下发配置里的平时作息基准，绝不暴露每日随机浮动、实际入睡/醒来时刻或补睡醒来时刻
+        bed_hm = parse_clock(str(self._cfg("sleep.bedtime", "23:30") or ""))
+        wake_hm = parse_clock(str(self._cfg("sleep.wake", "07:30") or ""))
+        pub_bed = (
+            f"{bed_hm[0]:02d}:{bed_hm[1]:02d}"
+            if bed_hm is not None
+            else str(info.get("base_bedtime") or "")
+        )
+        pub_wake = (
+            f"{wake_hm[0]:02d}:{wake_hm[1]:02d}"
+            if wake_hm is not None
+            else str(info.get("base_wake") or "")
+        )
+        pub_wake_ts = float(info.get("configured_wake_ts") or 0.0)
+        now_ts = float(info.get("now_ts") or 0.0)
+        if now_ts <= 0.0:
+            try:
+                now_ts = self._now().timestamp()
+            except Exception:
+                now_ts = time.time()
+        reg_wake_ts = float(info.get("regular_wake_ts") or 0.0)
+        oversleep_reveal_ts = max(reg_wake_ts, pub_wake_ts)
+
+        raw_ins_reason = str(info.get("insomnia_reason") or "")
+        safe_ins_reason = "" if raw_ins_reason in ("desire", "desire_interrupted") else raw_ins_reason
+
         if in_nap or asleep or (in_debt and not in_base):
-            # 已真正睡着（含早睡/熬夜后睡着/顺延起床/补睡）或已熬到天亮进通宵欠觉：事实已成，如实展示
-            pub_bed = str(info.get("bedtime") or base_bed)
-            pub_wake = str(info.get("wake") or base_wake)
-            pub_stay_up = bool(info.get("stay_up"))
-            pub_stay_min = int(info.get("stay_up_minutes") or 0)
-            pub_wake_shift = raw_wake_shift
-            pub_oversleep = bool(info.get("oversleep"))
+            # 已真正睡着（含早睡/熬夜后睡着/过点顺延/补睡）或已熬到天亮进通宵欠觉：
+            # 只报已发生状态，不报未来预计醒来时间、分钟偏移或未过正常起床点的顺延。
+            pub_stay_up = bool(info.get("stay_up")) and (
+                in_nap or in_debt or int(info.get("stay_up_minutes") or 0) >= 30
+            )
+            pub_oversleep = bool(
+                asleep
+                and (not in_nap)
+                and info.get("oversleep")
+                and (oversleep_reveal_ts <= 0.0 or now_ts >= oversleep_reveal_ts)
+            )
             pub_all_nighter = bool(info.get("all_nighter"))
             pub_in_debt = in_debt
             pub_insomnia = bool(info.get("insomnia"))
-            raw_ins_reason = str(info.get("insomnia_reason") or "")
-            pub_ins_reason = "" if raw_ins_reason in ("desire", "desire_interrupted") else raw_ins_reason
-            pub_early = bool(info.get("early_sleep")) and asleep
-            pub_early_min = int(info.get("early_sleep_minutes") or 0) if pub_early else 0
-            pub_early_wake = raw_early_wake if pub_early else 0
-            # 通宵后尚未补觉，内部 wake_ts 已指向下一晚。只公开已经过去的正常起床点。
-            pub_wake_ts = (float(info.get("regular_wake_ts") or 0.0)
-                           if in_debt and not (asleep or in_nap) else raw_wake_ts)
+            pub_ins_reason = safe_ins_reason
+            pub_early = bool(info.get("early_sleep")) and asleep and (not in_nap)
         elif in_base:
             # 已过平时入睡点但尚未睡着：只展示「熬夜中 / 失眠中 / 陪聊未睡」，绝不提前剧透具体几点睡或整晚会通宵
-            pub_bed = base_bed
-            pub_wake = base_wake
             pub_stay_up = bool(info.get("stay_up") or info.get("all_nighter"))
-            pub_stay_min = 0
-            pub_wake_shift = 0
             pub_oversleep = False
             pub_all_nighter = False
             pub_in_debt = False
             pub_insomnia = bool(info.get("insomnia"))
-            raw_ins_reason = str(info.get("insomnia_reason") or "")
-            pub_ins_reason = "" if raw_ins_reason in ("desire", "desire_interrupted") else raw_ins_reason
+            pub_ins_reason = safe_ins_reason
             pub_early = False
-            pub_early_min = 0
-            pub_early_wake = 0
-            pub_wake_ts = base_wake_ts
         else:
-            # 白天清醒期（尚未到实际入睡点）：只展示平时作息与昨夜余韵（groggy/well_rested），绝不剧透今晚早睡/熬夜/通宵计划
-            pub_bed = base_bed
-            pub_wake = base_wake
+            # 白天清醒期：只展示平时作息与昨夜余韵（groggy/well_rested），绝不剧透今晚早睡/熬夜/通宵计划
             pub_stay_up = False
-            pub_stay_min = 0
-            pub_wake_shift = 0
             pub_oversleep = False
             pub_all_nighter = False
             pub_in_debt = False
             pub_insomnia = False
             pub_ins_reason = ""
             pub_early = False
-            pub_early_min = 0
-            pub_early_wake = 0
-            pub_wake_ts = base_wake_ts
 
         pub_chat_delayed = chat_delayed and (in_base or not bool(info.get("early_sleep")))
         return {
-            "show_daily_schedule": show_daily,
+            "show_daily_schedule": False,
             "enabled": True,
             "asleep": asleep,
             "bedtime": pub_bed,
             "wake": pub_wake,
             "stay_up": pub_stay_up,
-            "stay_up_minutes": pub_stay_min,
-            "wake_shift_minutes": pub_wake_shift,
+            "stay_up_minutes": 0,
+            "wake_shift_minutes": 0,
             "oversleep": pub_oversleep,
             "groggy": bool(info.get("groggy")),
             "all_nighter": pub_all_nighter,
@@ -36351,12 +36566,12 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             "catch_up_nap": in_nap,
             "catch_up_nap_reason": str(info.get("catch_up_nap_reason") or "") if in_nap else "",
             "chat_delayed": pub_chat_delayed,
-            "chat_hold_until": str(info.get("chat_hold_until") or "") if pub_chat_delayed else "",
-            "chat_over_minutes": int(info.get("chat_over_minutes") or 0) if pub_chat_delayed else 0,
+            "chat_hold_until": "",
+            "chat_over_minutes": 0,
             "chat_delay_minutes": self._chat_delay_minutes(),
             "early_sleep": pub_early,
-            "early_sleep_minutes": pub_early_min,
-            "early_wake_shift_minutes": pub_early_wake,
+            "early_sleep_minutes": 0,
+            "early_wake_shift_minutes": 0,
             "well_rested": bool(info.get("well_rested")),
             "in_base_sleep": in_base,
             "wake_ts": pub_wake_ts,
@@ -37559,6 +37774,9 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         开启 desire.adult_allow_group 后鱼主也可在放行群聊中使用。
         """
         umo = self._umo_of(event)
+        so_epoch = self._status_only_epoch_of(umo)
+        if self._status_only_blocked(umo, so_epoch):
+            return
         if not self._is_group(umo) and not self._private_manager(event, umo):
             yield event.plain_result(self._adult_cmd_auth_error(event, umo))
             return
@@ -37569,6 +37787,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             pid, pname = await persona_store_mod.resolve_session_persona_id(
                 self.context, umo
             )
+            if self._status_only_blocked(umo, so_epoch):
+                return
             has_saved = self._persona_store.has_saved_state(pid)
             raw_a = (getattr(event, "message_str", "") or "").strip()
             parts_a = raw_a.split(maxsplit=1)
@@ -37604,6 +37824,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
     async def _adult_cmd_inner(
         self, event: AstrMessageEvent, umo: str, *, auth_checked: bool = False
     ):
+        if self._is_status_only_umo(umo):
+            return
         if not auth_checked:
             auth_err = self._adult_cmd_auth_error(event, umo)
             if auth_err:
@@ -38273,7 +38495,10 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         raw_arg = raw.split(maxsplit=1)[1].strip() if len(raw.split(maxsplit=1)) > 1 else "status"
         arg = raw_arg.lower()
         umo = self._umo_of(event)
+        so_epoch = self._status_only_epoch_of(umo)
 
+        if self._status_only_blocked(umo, so_epoch):
+            return
         if arg == "umo":
             async for out in self._emotion_cmd_inner(event, umo, raw_arg, arg):
                 yield out
@@ -38298,12 +38523,16 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
             await self._ensure_multi_persona_migrated(
                 fallback_umo=umo, refresh_default=False
             )
+            if self._status_only_blocked(umo, so_epoch):
+                return
             if resetting and (not self._storage_writable() or not self._multi_persona_enabled()):
                 yield event.plain_result("没有完成重置，当前人格环境已变化。请重新确认后再试。")
                 return
             pid, pname = await persona_store_mod.resolve_session_persona_id(
                 self.context, umo
             )
+            if self._status_only_blocked(umo, so_epoch):
+                return
             if resetting and (
                 not self._storage_writable() or not self._multi_persona_enabled()
                 or self._persona_store.generation(pid) > started
@@ -38437,6 +38666,8 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
     async def _emotion_cmd_inner(
         self, event: AstrMessageEvent, umo: str, raw_arg: str, arg: str
     ):
+        if self._is_status_only_umo(umo):
+            return
         if raw_arg.split(maxsplit=1)[:1] in (["主动偏好"], ["她的偏好"]):
             yield event.plain_result(await self._pref_command(event, umo, raw_arg))
             return
@@ -38876,9 +39107,7 @@ class EmotionCore(group_scenes.GroupScenes, pref_runtime.PreferenceRuntime, Star
         if sleep_st.get("chat_delayed") and (
             sleep_st.get("in_base_sleep") or not sleep_st.get("early_sleep")
         ):
-            lines.append(
-                f"作息：陪聊未睡（停聊后预计 {sleep_st.get('chat_hold_until') or sleep_st.get('bedtime')} 睡）"
-            )
+            lines.append("作息：陪聊未睡（停聊后过一会儿会去睡）")
         if sleep_st.get("enabled") and self._tz_status()["utc_warning"]:
             lines.append(
                 "时区提示：当前环境为 UTC+0，若你在东八区请在「作息→作息与本地时区」选择北京时间。"

@@ -25,8 +25,14 @@ def observer(filters, *, on_group=None):
         def filter(self, event, cfg):
             service = _current() if _current else None
             if service is not None:
+                umo = service.core._umo_of(event)
+                status_only = getattr(service.core, "_status_only_blocked", None) or getattr(
+                    service.core, "_is_status_only_umo", None
+                )
+                if callable(status_only) and status_only(umo):
+                    return False
                 service.observe(event)
-                if on_group is not None and service.core._is_group(service.core._umo_of(event)):
+                if on_group is not None and service.core._is_group(umo):
                     on_group(service.core, event)
             return False
 

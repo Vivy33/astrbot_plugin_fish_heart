@@ -715,25 +715,27 @@
 
   function sleepScheduleChip(d) {
     if (!d.sleep?.enabled) return ["作息", "关", "未开启作息时间表"];
-    // 只用面板收到的公开时间，避免浏览器时区和提前睡、熬夜等安排影响揭晓时刻。
-    const schedule = d.sleep.show_daily_schedule ? "当日作息" : "平时作息";
+    // 面板只展示当下已发生的状态与平时基准作息，不剧透未来入睡/醒来时间或未到点的顺延。
+    const schedule = "平时作息";
     const hours = `${d.sleep.bedtime}–${d.sleep.wake}`;
     let label = "作息";
     let text;
     let tip = "";
     if (d.sleep.catch_up_nap) {
-      text = `补睡中 · ${d.sleep.wake} 醒`;
-      tip = `正在补睡（预计 ${d.sleep.wake} 醒）`;
+      text = "补睡中";
+      tip = "正在补睡（醒来后才可能开口）";
     } else if (d.sleep.asleep) {
       const detail = d.sleep.oversleep ? " · 顺延"
         : d.sleep.early_sleep ? " · 早睡"
-        : d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? " · 熬夜" : "";
-      text = `睡着 · ${d.sleep.wake} 起${detail}`;
-      tip = `当前睡眠中（${hours}，预计 ${d.sleep.wake} 起${detail}）`;
+        : d.sleep.stay_up ? " · 熬夜" : "";
+      const tipDetail = d.sleep.oversleep ? "，顺延中"
+        : d.sleep.early_sleep ? "，今晚早睡"
+        : d.sleep.stay_up ? "，今晚熬夜" : "";
+      text = `睡着中${detail}`;
+      tip = `当前睡眠中（${schedule} ${hours}${tipDetail}）`;
     } else if (d.sleep.chat_delayed) {
-      const holdUntil = d.sleep.chat_hold_until || d.sleep.bedtime;
-      text = `陪聊未睡 · ${holdUntil} 睡`;
-      tip = `过了入睡点还在陪聊，停聊后预计 ${holdUntil} 睡`;
+      text = "陪聊未睡";
+      tip = "过了入睡点还在陪聊，停聊后过一会儿会去睡";
     } else if (d.sleep.all_nighter_debt) {
       const fat = Math.round(d.drives?.fatigue || 0);
       const kindLbl = d.sleep.insomnia ? "失眠通宵中" : "通宵欠觉中";
@@ -1077,13 +1079,18 @@
         ? `${p}在回避：主动说话被冻结，但「已读不回」已关闭，你说话${p}照常回。`
         : `${p}在回避：主动说话被冻结；私聊 ${d.silent_streak || 0}/${cap} 条（这一条回 ${pct}%）、群聊 ${d.silent_streak_group || 0}/${cap} 条不回。`;
     } else if (d.sleep?.asleep) {
-      readiness = d.sleep.catch_up_nap
-        ? (d.sleep.catch_up_nap_reason === "owner_urge"
-          ? `${p}听你的去补睡了（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`
-          : `${p}通宵熬不住了，正在补睡（预计 ${d.sleep.wake} 醒），醒来后才可能开口。`)
-        : `${p}睡着了（${d.sleep.bedtime}-${d.sleep.wake}${d.sleep.oversleep ? "，顺延起床" : (d.sleep.early_sleep ? "，今晚早睡" : (d.sleep.stay_up && Number(d.sleep.stay_up_minutes || 0) >= 30 ? "，今晚熬夜" : ""))}），${d.sleep.wake} 之后才可能开口。`;
+      if (d.sleep.catch_up_nap) {
+        readiness = d.sleep.catch_up_nap_reason === "owner_urge"
+          ? `${p}听你的去补睡了，醒来后才可能开口。`
+          : `${p}通宵熬不住了，正在补睡，醒来后才可能开口。`;
+      } else {
+        const note = d.sleep.oversleep ? "（顺延起床中）"
+          : d.sleep.early_sleep ? "（今晚早睡）"
+          : d.sleep.stay_up ? "（今晚熬夜）" : "";
+        readiness = `${p}睡着了${note}，醒来后才可能开口。`;
+      }
     } else if (d.sleep?.chat_delayed) {
-      readiness = `${p}过了入睡点还在陪聊天（停聊后预计 ${d.sleep.chat_hold_until || d.sleep.bedtime} 睡），暂停主动开口。`;
+      readiness = `${p}过了入睡点还在陪聊天，停聊后过一会儿会去睡，暂停主动开口。`;
     } else if (stayUpBlocked) {
       readiness = `${p}过了入睡点还在${d.sleep?.insomnia ? "失眠" : "熬夜"}，当前未开启熬夜主动，不会半夜主动打扰你。`;
     } else if (!proactiveOn) {

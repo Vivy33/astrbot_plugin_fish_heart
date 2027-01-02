@@ -6,6 +6,7 @@
 
 | 版本 | 简介 |
 |---|---|
+| 0.6.7 | 新增指定群「只共享状态」模式（`inject.status_only_groups`，适配统御核心等其他聊天插件），在目标群跳过全部聊天观察、命令、注入与主动出站并保留公开只读快照，支持热切换与防旧任务复活；升级 WebUI、`/api/heart` 与 `/心 status` 作息防剧透（隐藏一切预计醒来/入睡时刻与未过正常起床点的顺延，始终只展示平时基准作息与当下状态）；修复群聊满权重常规念头越过关系上限（70/80）、普通群聊事件被上限拦住仍虚耗每日额度、「主动靠到你身边（`lean`）」小心愿漏判，以及动作旁白含「你」叠加「每次都 / 怎么又」自责误判中责的问题。 |
 | 0.6.6 | 群聊新增「群友日常」「鱼主特别」，默认沿用「自由亲密」。群主动和私聊等待分开，面板可看相处方式和倍率。减少长聊复读，调整求助结算、私聊安抚和夜间唤醒，新增欲自然回落速度。修复零权重奖励、迟到回复误结算、多人格恢复档覆盖和手动心跳误报成功。加强存档、重置和重载保护。外部活动耗能仅完成隔离验证。 |
 | 0.6.5 | 后台直连的高亲密主动通道（早安口爱 / 欲求不满 / 未尽兴讨债 / 自慰进行中与余韵坦白）与互动选项接入外部破甲公开只读 `build_system_prompt()` 并新增审查拒答拦截与本地兜底；全面修复 18 项日常小心愿的礼貌正反问请求误杀、跨分句与括号动作承接、高频自然表达及 15 分钟补认漏判（含「主动靠到你身边」全链路），并加固家具/宠物/第三方/日常伴随活动/自夸等反例边界。 |
 | 0.6.4 | 新增欲求不满下的「早安口爱」主动事件与早安先发消息渐进升温爆发、两阶段独处（进行中随机 `60–120m` 撞破演出、作息与沉默联动、进行中含糊短消息）与引导「自慰事件」（余韵联动、短贤者与主动自由坦白），支持敏感偏好与高亲密主动偏好自然升温进入成人层，面板补早安口爱与自慰只读定性状态，支持通用跨插件单轮跳过标记；欲自然回落调快至 `0.60`，统一去模板化欲求不满与未尽兴提示词，按层级放宽主动高亲密字数与动作括号并在主动语音合成前自动剥离括号；修复词例教学骂人对象误判、早安/说梦漏口与标记误消耗、自慰与早安蓄力/外部活动串台等多项边界。 |
@@ -48,6 +49,30 @@
 | 0.1.0 | 首个版本 |
 
 > 章节约定：**新增** = 新功能 / 新配置；**修复** = 行为纠正；**改动** = 语义或默认值调整；**兼容** = 升级注意事项。
+
+---
+
+## 0.6.7
+
+### 新增
+
+- **指定群「只共享状态」模式（`inject.status_only_groups`，适配统御核心等其他聊天插件）**　在「心境注入」新增群会话名单（默认空列表，独立于群友模式生效），仅接受合法的三段完整群会话标识，自动归并 QQ 群内独立会话（`发送者号_群号`），自动忽略私聊标识、纯群号与非法项。命中名单的群会话会从最早入口跳过六类聊天副作用：入站观察器（含群寻址）、群数字选项（`priority=100`）、LLM 请求钩子（含预展开、多人格会话登记与休眠唤醒）、LLM 响应与发后/流式结束钩子、`/心`（早于 `/心 umo` 提前分流）与 `/adult` 命令，以及主动出站全链路（常规主动、睡前晚安、表情包试探、互动选项投递与发送前终闸）。
+- **只读快照与热切换保护**　命中仅状态名单的群继续沿用 `fish_heart_capabilities`、`heartbeat_snapshot`、`sleep_snapshot`、`emotion_snapshot` 四个既有公开只读接口（零新增跨插件接口、零状态改写、零写盘、零随机、不建幽灵档）；`emotion_snapshot(umo=该群)` 正常返回一般情绪、作息与疲劳，但将 `intimate_ready` 置为未放行；支持热切换，切入时按群精准清理易失内存缓存，并通过单调代次阻止在途旧任务（含多人格异步解析、异步判责、问梦、主动草稿与选项投递）在切出后复活。
+
+### 改动
+
+- **WebUI、接口与 `/心 status` 作息全面防剧透**　`_sleep_public_payload()`、Web 面板芯片/主动卡及 `/心 status` 均不再暴露未来预计醒来/入睡时刻与偏移量（睡着、补睡、陪聊未睡均改报当下状态与「醒来后才可能开口 / 停聊后过一会儿会去睡」，`bedtime / wake / wake_ts` 固定回传经 `parse_clock()` 规范为 `HH:MM` 的平时基准作息，`show_daily_schedule` 恒为 `False`，偏移分钟数与 `chat_hold_until` 均清零防抓包反推）；`oversleep`（顺延）对齐 `sleep_snapshot()`，仅在真正跨过正常起床点且不早于平时配置起床点仍在睡时才显露，保留已发生的「早睡 / 熬夜 / 到点后顺延」简短标签与通宵欠觉提示，并同步更新 `_conf_schema.json` 作息组说明与 `README.md` 面板对照表。
+
+### 修复
+
+- **常规念头满权重越过群聊关系上限**　将 `_apply_thought_reward()` 中的 `GROUP_CAPS`（亲密 `70` / 依恋 `80`）封顶判定从 `weight != 1.0` 分支解耦为 `weight != 1.0 or is_group`，同时覆盖即时念头与延迟求助 `task` 奖励；保留鱼主对喜悦、责任感、疲惫等其他维度的满权重待遇，不压低原本已高于上限的旧值，私聊与按朋友相处的私人效果过滤均保持原样。
+- **普通群聊事件被上限拦住仍虚耗每日额度**　调整 `_apply_event()` 的正向增量结算顺序，先按 `0..100` 与群聊上限计算本轮真实可涨幅 `headroom`，再调用 `_clip_daily_gain()` 扣除每日额度——完全被上限拦住时不占额度，部分触顶仅扣实际涨幅，剩余额度更紧时仍受每日上限约束，保留原有跨日重置规则并确保后续私聊额度正常可用。
+- **「主动靠到你身边（`lean`）」小心愿跟着提示做无法完成**　收紧 `preference_growth.py` 中 `head` 词条对「顺势…肩头 / 脑袋」的误抢；补齐模型常见自然回应（「在你身旁坐下 + 靠在肩上 / 倚在肩头 / 靠一会儿」「靠进你怀里」「靠过来」）、用户自然邀请（「拍拍身旁 / 留个位置 / 靠在我肩上 / 坐我旁边」）与 15 分钟内跨轮补认（保留简短答应前的动作线索、覆盖「靠着 / 倚着 / 枕着」完成态），同时加固墙面/枕头/沙发/创可贴/第三方肩头等反例边界。
+- **动作旁白含「你」叠加「每次都 / 怎么又」自责误判中责**　新增 `_mask_blame_action_blocks()`（单行上限 200 字、等长空格替换保索引与外部分句一致），在 `_strip_third_party()`、`_hits_blame_hard()`、`_hits_blame_mid()` 与 `_hits_blame_mild()` 中于分句前先屏蔽括号/星号动作块，根治含逗号多短语旁白里的「你」或轻责词跨块触发误判；在 `_hits_blame_mid()` 的 `每次都 / 怎么又` 分支补齐同分句及紧邻分句自责（`都怪我 / 怪我 / 是我的错 / 是我不好`，排除 `每次都怪我 / 怎么又怪我 / 别怪我 / 怪我咯 / 惯着你`）与第一人称主语（`我每次都 / 我怎么又`，排除 `让我 / 害我 / 别怪我`）豁免，并修正显式第二人称匹配以豁免宾语 `让你每次都` 同时抓回 `你今天怎么又迟到了`、`你为什么每次都怪我`、`（冷笑）你每次都这样`、`（推开你，冷笑一声）滚开`、`每次都是我主动找你` 等真实责怪。
+
+### 兼容
+
+- 配置键总数由 140 增至 **141** 个。新增 `inject.status_only_groups`（默认 `[]`），默认留空对现有用户零影响。存档版本保持 **4**，无需手动迁移。继续兼容 AstrBot ≥ 4.24.2 与 4.30+，纯标准库零第三方依赖。
 
 ---
 
@@ -722,7 +747,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 
 ### 兼容
 
-- `STATE_VERSION` 维持 `4` 不变；`state.json` 新增 `adult_paused_until`、`adult_paused_day`、`adult_scene_last_ts`、`desire_drift_last_ts`、`desire_intimate_last_ts`、`desire_interrupted_ts`、`sleep_stay_up_reason`、`sleep_insomnia_set_ts` 与早睡/睡饱元气相关缺省自动补齐字段，老状态文件无缝迁移；`sleep` 分组新增 `sleep.early_sleep_chance`（默认 `0.15`，`tool_cfg_audit.py` 维持 111/111）。
+- `STATE_VERSION` 维持 `4` 不变；`state.json` 新增 `adult_paused_until`、`adult_paused_day`、`adult_scene_last_ts`、`desire_drift_last_ts`、`desire_intimate_last_ts`、`desire_interrupted_ts`、`sleep_stay_up_reason`、`sleep_insomnia_set_ts` 与早睡/睡饱元气相关缺省自动补齐字段，老状态文件无缝迁移；`sleep` 分组新增 `sleep.early_sleep_chance`（默认 `0.15`，工作区的 `tools/tool_cfg_audit.py` 维持 111/111）。
 
 ---
 
@@ -884,7 +909,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 
 - `STATE_VERSION` 仍为 `4`，旧状态缺失的 `doubt*`、`dream`、`sleep_last_nap_wake_ts`、`woken_hangover_src_day`、`extra_sleep`、`woken_scope`、`desire_inject_state`、`adult_doc_done_umos`、`chat_checkin`、`goodnight_notice` 等字段加载时自动补齐；怀疑模块零新增配置项，记忆桥接默认 `memory_remember=true` / `memory_recall=false`，私聊停聊轻问默认开启（`5–30` 分钟随机，区间与日上限隐藏在配置 JSON），作息新增 `sleep.timezone`（默认 `auto`）、`sleep.goodnight_enabled`（默认 `true`）、`sleep.group_ambient_wake_chance`（默认 `0.05`）与 `sleep.dream_enabled`（默认 `true`，含 3 个隐藏梦境调优键），`desire` 新增 `adult_allow_group`（默认 `false`）与 `adult_group_ids`（默认 `[]`），配置项共 108 键（71 项配置页可见、37 项隐藏调优；配置页可见项较 0.4.9 新增 10 项），旧版升级零迁移成本。
 
-> 验证：语法检查（10 个插件模块）、Schema JSON 校验、前后端同步检查、配置体检 108/108（0 隐藏开关 / 0 死配置）、全量 14 套回归探针 911/911（含新增 `probe_doubt.py` 90 项、`probe_memory_bridge.py` 41 项、`probe_adult_group.py` 57 项、`probe_chat_checkin.py` 52 项、`probe_bedtime_goodnight.py` 51 项、`probe_sleep_group_quiet.py` 54 项、`probe_dreams.py` 54 项及 `probe_046_features.py` 75 项专项测试）全部通过。
+> 验证：语法检查（10 个插件模块）、Schema JSON 校验、前后端同步检查、配置体检 108/108（0 隐藏开关 / 0 死配置）、全量 14 套回归探针 911/911（含新增 `probes/fish_heart/probe_doubt.py` 90 项、`probes/fish_heart/probe_memory_bridge.py` 41 项、`probes/fish_heart/probe_adult_group.py` 57 项、`probes/fish_heart/probe_chat_checkin.py` 52 项、`probes/fish_heart/probe_bedtime_goodnight.py` 51 项、`probes/fish_heart/probe_sleep_group_quiet.py` 54 项、`probes/fish_heart/probe_dreams.py` 54 项及 `probes/fish_heart/probe_046_features.py` 75 项专项测试）全部通过。
 
 ---
 
@@ -919,7 +944,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 
 - `STATE_VERSION` 仍为 `4`，旧状态缺失的 `sleep_chat_hold_*` 与 `guarantee_plan` 字段在加载时自动补齐；新增 1 个配置项 `sleep.chat_delay_minutes`（默认 `20`），其余 83 个配置键完全兼容，旧版升级零迁移成本
 
-> 验证：语法检查（7 模块）、Schema JSON 校验、前后端同步检查、配置体检 84/84（0 隐藏开关 / 0 死配置）、全量 7 套回归探针 500/500（含 `probe_049_features.py` 33 项专项测试）全部通过。
+> 验证：语法检查（7 模块）、Schema JSON 校验、前后端同步检查、配置体检 84/84（0 隐藏开关 / 0 死配置）、全量 7 套回归探针 500/500（含 `probes/fish_heart/probe_049_features.py` 33 项专项测试）全部通过。
 
 ---
 
@@ -939,7 +964,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 
 - `STATE_VERSION` 仍为 `4`，全部 83 个配置键路径、默认值与逻辑均未变动，旧状态与旧配置升级零迁移成本
 
-> 验证：语法检查、面板同步、配置体检 83/83、回归测试 466/466（含 `probe_046_features.py` 62 项）全部通过。
+> 验证：语法检查、面板同步、配置体检 83/83、回归测试 466/466（含 `probes/fish_heart/probe_046_features.py` 62 项）全部通过。
 
 ---
 
@@ -958,7 +983,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 
 - `STATE_VERSION` 仍为 `4`，所有底层状态键与配置键均未变更，旧状态与旧配置升级零迁移成本
 
-> 验证：语法检查、面板同步、配置体检 83/83、回归测试 466/466（含 `probe_046_features.py` 62 项）全部通过。
+> 验证：语法检查、面板同步、配置体检 83/83、回归测试 466/466（含 `probes/fish_heart/probe_046_features.py` 62 项）全部通过。
 
 ---
 
@@ -1070,7 +1095,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 - 无功能改动：`main.py` 逻辑、状态机、数值、前端、配置键均未改，`STATE_VERSION` 仍为 4，升级无需迁移
 - 自定义 `desire.adult_mode_doc` 指向的文件照旧生效，不受随包文件替换影响
 
-> 验证：`py_compile` + `sync_pages.py --check` 一致 + `tool_cfg_audit.py` 零隐藏开关零死配置 + `probe_041_review.py`（13 项）、`probe_blame_042.py`（21 项）、`probe_sage.py`（58 项）共 92/92 全过。
+> 验证：`py_compile` + `sync_pages.py --check` 一致 + 工作区的 `tools/tool_cfg_audit.py` 零隐藏开关零死配置 + `probe_041_review.py`（13 项）、`probe_blame_042.py`（21 项）、`probe_sage.py`（58 项）共 92/92 全过。
 
 ---
 
@@ -1110,7 +1135,7 @@ TA 可以主动向指定朋友问好，在允许的群里和参与者一起推�
 - 不升 `STATE_VERSION`（仍为 4）：`desire_unsatisfied` / `proactive_schedule_migrated` / `special_days` / `daily_vibe` / `promises` 由 `new_state()` 自动补齐
 - 旧配置里的 `proactive.daily_guarantee = true` 在首次启动时自动迁移为 `proactive.schedule_mode = "daily_guarantee"`，无需手动重配
 
-> 验证：`py_compile` + `sync_pages.py --check` 一致 + `tool_cfg_audit.py` 78/78 零隐藏开关零死配置 + `probe_p123.py`（129 项）、`probe_group_mode.py`（17 项）、`probe_new_features.py`（72 项）、`probe_special_days.py`（51 项）、`probe_phase2.py`（51 项）共 320/320 全过。
+> 验证：`py_compile` + `sync_pages.py --check` 一致 + 工作区的 `tools/tool_cfg_audit.py` 78/78 零隐藏开关零死配置 + `probes/fish_heart/probe_p123.py`（129 项）、`probes/fish_heart/probe_group_mode.py`（17 项）、`probes/fish_heart/probe_new_features.py`（72 项）、`probes/fish_heart/probe_special_days.py`（51 项）、`probes/fish_heart/probe_phase2.py`（51 项）共 320/320 全过。
 
 ## 0.4.1
 
